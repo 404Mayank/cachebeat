@@ -1280,6 +1280,19 @@ test('a call is one dim line in the transcript, its answer not drawn', async ($:
   expect(await draw($, toolRow('ToolResult', TOOL.state, {}))).toEqual([''])
 })
 
+test('a call\'s row has a blank line above it, as the engine\'s own tool rows do; its empty answer adds none', async ($: Engine, on: On) => {
+  await setup($, on)
+  for (const site of [toolRow('ToolUse', TOOL.state, {}), toolRow('ToolUse', TOOL.set, { session: { enabled: true } })]) {
+    const ui = await $.ui.mount(site)
+    const boxes = await ui.findAll({ type: 'Box' })
+    expect(boxes.filter(b => b.props?.marginTop === 1).map(b => b.text)).toEqual([expect.stringMatching(/^cachebeat · /)])
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount(toolRow('ToolResult', TOOL.set, {}))
+  expect((await ui.findAll({ type: 'Box' })).some(b => b.props?.marginTop !== undefined && b.props.marginTop !== 0)).toBe(false)
+  await ui.unmount()
+})
+
 // the cache's lifetime, by Claude Code's own order (code.claude.com/docs/en/prompt-caching)
 const TTL_CASES: [string, World, string, number][] = [
   ['a subscription within its usage', {}, '1h', 50],
@@ -3548,6 +3561,15 @@ test("Don't send, free text, and a dismissal each drop the message, saying why",
   expect([questions.length, sent]).toEqual([3, []])
   const { session } = await stateNow($)
   expect([session.coldGuardAsked, session.coldSends]).toEqual([3, 0])
+})
+
+// the dialog's own last two rows: text typed under 3 comes back as the answer, and 4 (Chat about this) is a refusal
+// carrying Claude Code's note to the model. Under a send-after wait, neither is taken for the wait running out
+test('typed text and Chat about this drop the message under if unanswered too', async ($: Engine, on: On) => {
+  const { questions, answers, sent } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
+  answers.push('yes please', { deny: 'The user wants to clarify these questions.' })
+  for (let i = 0; i < 2; i++) expect((await submit($)).drop).toBe(NOT_SENT)
+  expect([questions.length, sent]).toEqual([2, []])
 })
 
 test('a message sent while the question is open is dropped at once, with one dialog open', async ($: Engine, on: On) => {

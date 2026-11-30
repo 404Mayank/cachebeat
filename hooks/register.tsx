@@ -1501,19 +1501,20 @@ export const register: Register = on => {
     return { result: json(await answerSet($, before, change)) }
   })
 
-  // a call is one dim line in the transcript, and its answer, for the model alone, is not drawn
+  // a call is one dim line in the transcript, and its answer, for the model alone, is not drawn. The engine's own row
+  // carries the blank line above it, so a row drawn in its place adds it back: every tool row in the transcript has one
   on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__cachebeat__state' } }, async ($, e, next) => {
     if (e.props.isErrored) return next(e)
-    const { Text } = $.ui.resolve(e)
-    return <Text dimColor>{`cachebeat · ${readSummary((e.props.input as { only?: unknown } | undefined)?.only)}`}</Text>
+    const { Box, Text } = $.ui.resolve(e)
+    return <Box marginTop={1}><Text dimColor>{`cachebeat · ${readSummary((e.props.input as { only?: unknown } | undefined)?.only)}`}</Text></Box>
   })
 
   on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__cachebeat__set' } }, async ($, e, next) => {
     const change = parseSet((e.props.input ?? {}) as { session?: unknown; settings?: unknown; folder?: unknown })
     if (e.props.isErrored || 'error' in change) return next(e)
-    const { Text } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
     const { root: path } = await read($, folderAtom)
-    return <Text dimColor>{`cachebeat · ${summary(change, await read($, settingsAtom), cut(path, PATH))}`}</Text>
+    return <Box marginTop={1}><Text dimColor>{`cachebeat · ${summary(change, await read($, settingsAtom), cut(path, PATH))}`}</Text></Box>
   })
 
   on('ui.render', { component: 'ToolResult', props: { tool: 'mcp__cachebeat__state' } }, async ($, e, next) => {
