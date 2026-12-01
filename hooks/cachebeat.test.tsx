@@ -10,7 +10,7 @@ import { DEADLINE, IDLE, RETRY, STEP, clockText, coldOutcome, fmt, restored } fr
 import { beatAdd, statsText, addTo, dayAgo, dayKey, emptyDay, stripOf, signed, statsLines, keptAdd, factsFrom } from './stats'
 import type { StatusFacts } from './status'
 import { STATUS_NOTE, statusRows } from './status'
-import { DEFAULTS, EPISODE, SESSION_HELP, accept, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES } from './settings'
+import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES } from './settings'
 import { SET, STATE } from './tools'
 
 /** The tools as the model calls them: `mcp__<plugin>__<name>`, spelled out as register.tsx's matchers are. */
@@ -36,6 +36,7 @@ type World = {
   resetsAt?: string; contextPercent?: number; breakdown?: Record<string, unknown> // the rest of the engine's context figures, with `contextTokens`
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
+  sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it
   folders?: Record<string, unknown> // the store's folders, by path
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session
   id?: string // the session's id, as `$.session.id()` gives it: 's1' unless set
@@ -127,7 +128,7 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
   let chat = world.chat ?? [] // a new session's: empty
   on('session.messages', () => ({ value: chat.slice(-4096) }) as never) // the engine lists the newest 4096
   mock.env(on, world.env ?? {})
-  on('settings.read', () => ({ value: world.settingsFile ?? {} }) as never)
+  on('settings.read', (_$, e) => ({ value: e.source ? world.sources?.[e.source] ?? {} : world.settingsFile ?? {} }) as never)
   const prompts: string[] = []
   on('model.fork', async (_$, e) => {
     prompts.push(e.prompt)
@@ -159,18 +160,22 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('classic.PostModelSwitch', () => ({}))
   on('classic.SessionStart', () => ({}))
-  // the cold guard's question, answered from `answers` in turn: a label or free text, or a dismissal; with none queued, held
-  // open until `reply` answers it
+  // the cold guard's question, answered from `answers` in turn: a label or free text, a dismissal, or Claude Code's
+  // auto-continue after `afk` ms (with any text typed so far); with none queued, held open until `reply` answers it
   const questions: string[] = []
-  const answers: (string | { deny: string })[] = []
-  let replyTo: ((a: string | { deny: string }) => void) | null = null
+  const answers: Answer[] = []
+  let replyTo: ((a: Answer) => void) | null = null
   let isAsked: (() => void) | null = null
   on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const q = e.questions[0]!.question
     questions.push(q)
     isAsked?.()
-    const a = answers.length ? answers.shift()! : await new Promise<string | { deny: string }>(r => (replyTo = r))
-    if (typeof a !== 'string') return { deny: a.deny }
+    const a = answers.length ? answers.shift()! : await new Promise<Answer>(r => (replyTo = r))
+    if (typeof a !== 'string' && 'deny' in a) return { deny: a.deny }
+    if (typeof a !== 'string') {
+      const typed = a.typed === undefined ? {} : { [q]: a.typed }
+      return { result: { questions: e.questions, answers: typed, annotations: {}, afkTimeoutMs: a.afk }, text: `No response after ${a.afk / 1000}s — the user may be away from keyboard.` } as never
+    }
     return { result: { questions: e.questions, answers: { [q]: a }, annotations: {} } } as never
   })
   const sent: string[] = [] // the messages that went on to be sent
@@ -179,7 +184,7 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
   const start = () => $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   if (!world.isStartLeft) await start()
   return {
-    start, questions, answers, sent, reply: (a: string | { deny: string }) => replyTo?.(a),
+    start, questions, answers, sent, reply: (a: Answer) => replyTo?.(a),
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
@@ -190,6 +195,9 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
 }
 
 const said = (role: 'user' | 'assistant', text: string) => ({ role, text, toolUses: [] })
+
+/** An answer to the cold guard's question: a label or free text, a dismissal, or Claude Code's auto-continue after `afk` ms. */
+type Answer = string | { deny: string } | { afk: number; typed?: string }
 
 const cmd = async ($: Engine, args: string) =>
   (await $.command.run({ command: 'cachebeat', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })).text
@@ -221,6 +229,13 @@ const stored = (store: Map<string, unknown>) => normalize(store.get('settings'))
 
 test('fmt counts down by the minute, in hours past one', () => {
   expect([fmt(49.2 * M), fmt(10_000), fmt(60 * M), fmt(125 * M)]).toEqual(['50m', '1m', '1h', '2h 5m'])
+})
+
+test('fmt reads from 24 hours as days and hours, the minutes dropped, and never as 0d or 24h', () => {
+  const h = 60 * M
+  expect([fmt(23 * h + 59 * M), fmt(23 * h + 59.5 * M), fmt(24 * h), fmt(24 * h + 59 * M), fmt(24 * h + 60 * M), fmt(47 * h + 59 * M), fmt(48 * h), fmt(72 * h), fmt(1270 * h + 38 * M)])
+    .toEqual(['23h 59m', '1d', '1d', '1d', '1d 1h', '1d 23h', '2d', '3d', '52d 22h'])
+  expect([durationText(1439), durationText(1440), durationText(1500), durationText(2879), durationText(4320)]).toEqual(['23h 59m', '1d', '1d 1h', '1d 23h', '3d'])
 })
 
 test('every frame of a variant is as wide as the rest of it', () => {
@@ -1278,6 +1293,19 @@ test('a call is one dim line in the transcript, its answer not drawn', async ($:
   expect(await draw($, toolRow('ToolUse', TOOL.state, {}))).toEqual(['cachebeat · read the state'])
   expect(await draw($, toolRow('ToolResult', TOOL.set, change))).toEqual([''])
   expect(await draw($, toolRow('ToolResult', TOOL.state, {}))).toEqual([''])
+})
+
+test('a call\'s row has a blank line above it, as the engine\'s own tool rows do; its empty answer adds none', async ($: Engine, on: On) => {
+  await setup($, on)
+  for (const site of [toolRow('ToolUse', TOOL.state, {}), toolRow('ToolUse', TOOL.set, { session: { enabled: true } })]) {
+    const ui = await $.ui.mount(site)
+    const boxes = await ui.findAll({ type: 'Box' })
+    expect(boxes.filter(b => b.props?.marginTop === 1).map(b => b.text)).toEqual([expect.stringMatching(/^cachebeat · /)])
+    await ui.unmount()
+  }
+  const ui = await $.ui.mount(toolRow('ToolResult', TOOL.set, {}))
+  expect((await ui.findAll({ type: 'Box' })).some(b => b.props?.marginTop !== undefined && b.props.marginTop !== 0)).toBe(false)
+  await ui.unmount()
 })
 
 // the cache's lifetime, by Claude Code's own order (code.claude.com/docs/en/prompt-caching)
@@ -3550,6 +3578,15 @@ test("Don't send, free text, and a dismissal each drop the message, saying why",
   expect([session.coldGuardAsked, session.coldSends]).toEqual([3, 0])
 })
 
+// the dialog's own last two rows: text typed under 3 comes back as the answer, and 4 (Chat about this) is a refusal
+// carrying Claude Code's note to the model. Under a send-after wait, neither is taken for the wait running out
+test('typed text and Chat about this drop the message under if unanswered too', async ($: Engine, on: On) => {
+  const { questions, answers, sent } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
+  answers.push('yes please', { deny: 'The user wants to clarify these questions.' })
+  for (let i = 0; i < 2; i++) expect((await submit($)).drop).toBe(NOT_SENT)
+  expect([questions.length, sent]).toEqual([2, []])
+})
+
 test('a message sent while the question is open is dropped at once, with one dialog open', async ($: Engine, on: On) => {
   const { questions, sent, nextQuestion, reply } = await coldSetup($, on)
   const shown = nextQuestion()
@@ -3655,13 +3692,24 @@ test('a cache cold by its five-minute lifetime is asked about', async ($: Engine
   expect(questions).toEqual(['The cache has been cold for 15m, so this message caches 184k tokens again. Send it?'])
 })
 
-test('messages nobody here can be asked about are sent, said and counted: Remote Control, claude -p, channels and the rest', async ($: Engine, on: On) => {
+test('messages nobody can be asked about are sent, said and counted: claude -p, channels and the rest', async ($: Engine, on: On) => {
   const { questions, sent, logs } = await coldSetup($, on)
-  const kinds = ['bridge', 'sdk', 'channel', 'slack-ping', 'unclassified', 'task-notification', 'peer', 'plugin']
+  const kinds = ['sdk', 'channel', 'slack-ping', 'unclassified', 'task-notification', 'peer', 'plugin']
   for (const kind of kinds) expect((await submit($, kind)).drop).toBe(undefined)
   expect([questions, sent.length]).toEqual([[], kinds.length])
   expect(logs.filter(l => l === SENT_COLD).length).toBe(kinds.length)
   expect((await stateNow($)).session.coldSends).toBe(kinds.length)
+})
+
+test('a Remote Control message is asked about like the terminal\'s: Send sends it, Don\'t send drops it', async ($: Engine, on: On) => {
+  const { questions, answers, sent, logs } = await coldSetup($, on)
+  answers.push('Send', "Don't send")
+  expect((await submit($, 'bridge')).drop).toBe(undefined)
+  expect((await submit($, 'bridge')).drop).toBe(NOT_SENT)
+  expect([questions, sent]).toEqual([[ASK_COLD, ASK_COLD], ['go on']])
+  expect(logs.filter(l => l === SENT_COLD).length).toBe(1)
+  const { session } = await stateNow($)
+  expect([session.coldGuardAsked, session.coldSends]).toEqual([2, 1])
 })
 
 test('the guard off for all folders and on for the session asks; on for all folders and off for the session sends', async ($: Engine, on: On) => {
@@ -3691,6 +3739,143 @@ test("this folder's own if unanswered applies", async ($: Engine, on: On) => {
   await first
   expect(sent).toEqual(['go on'])
 })
+
+// Claude Code's auto-continue (askUserQuestionTimeout, CLAUDE_AFK_TIMEOUT_MS) closes the question with no answers and its time
+
+// its timeout counts only while nobody is at the terminal, so the question can be open longer: the time said is the time it was open
+test("Claude Code's auto-continue sends the message under if unanswered, saying how long it was open", async ($: Engine, on: On) => {
+  const { clock, sent, logs, nextQuestion, reply } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
+  const shown = nextQuestion()
+  const first = submit($)
+  await shown
+  await clock.advance(3 * M)
+  reply({ afk: 60_000 })
+  expect((await first).drop).toBe(undefined)
+  expect(sent).toEqual(['go on'])
+  expect(logs.at(-1)).toBe("sent on a cold cache after 3m unanswered, at Claude Code's auto-continue: cold for 2h 17m, 184k tokens cached again")
+})
+
+test("Claude Code's auto-continue drops the message under don't send, as unanswered, saying how long it was open", async ($: Engine, on: On) => {
+  const { clock, sent, nextQuestion, reply } = await coldSetup($, on)
+  const shown = nextQuestion()
+  const first = submit($)
+  await shown
+  await clock.advance(90_000)
+  reply({ afk: 30_000 })
+  expect((await first).drop).toBe("cachebeat: not sent. The question went unanswered for 90s, when Claude Code's auto-continue closed it. Send it again to be asked, or /cachebeat guard off.")
+  expect(sent).toEqual([])
+})
+
+test("an answer typed by Claude Code's auto-continue still decides", async ($: Engine, on: On) => {
+  const { answers, sent } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
+  answers.push({ afk: 60_000, typed: 'later' }, { afk: 60_000, typed: 'Send' })
+  expect((await submit($)).drop).toBe(NOT_SENT)
+  expect(sent).toEqual([])
+  await call($, 'set', { settings: { coldGuardUnanswered: 'drop' } })
+  expect((await submit($)).drop).toBe(undefined)
+  expect(sent).toEqual(['go on'])
+})
+
+test("the auto-continue's time belongs to its question: the next one, unanswered, waits for the guard's own timer", async ($: Engine, on: On) => {
+  const { clock, answers, sent, logs, nextQuestion } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
+  answers.push({ afk: 60_000 })
+  await submit($)
+  const shown = nextQuestion()
+  const second = submit($)
+  await shown
+  await clock.advance(5 * M)
+  expect((await second).drop).toBe(undefined)
+  expect(sent).toEqual(['go on', 'go on'])
+  expect(logs.at(-1)).toMatch(/^sent on a cold cache after 5m unanswered: /)
+})
+
+/** The pane's line under if unanswered, or undefined. */
+const cutLine = async ($: Engine) => {
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  await ui.press({ key: 'tab:limits' })
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '')
+  await ui.unmount()
+  return texts.find(x => x.includes('auto-continue'))?.trim()
+}
+
+test("the pane says under if unanswered when Claude Code's auto-continue cuts its wait short", async ($: Engine, on: On) => {
+  await setup($, on, { settings: { coldGuardUnanswered: 5 }, sources: { user: { askUserQuestionTimeout: '60s' } } })
+  expect(await cutLine($)).toBe("cut to 60s by Claude Code's auto-continue")
+})
+
+const NO_CUT: [string, World][] = [
+  ["don't send: dropped either way", { sources: { user: { askUserQuestionTimeout: '60s' } } }],
+  ['a wait under the auto-continue', { settings: { coldGuardUnanswered: 5 }, sources: { user: { askUserQuestionTimeout: '10m' } } }],
+  ['no auto-continue', { settings: { coldGuardUnanswered: 5 } }],
+]
+for (const [name, world] of NO_CUT) {
+  test(`the pane says nothing under if unanswered: ${name}`, async ($: Engine, on: On) => {
+    await setup($, on, world)
+    expect(await cutLine($)).toBe(undefined)
+  })
+}
+
+const CUT_NOTICE = "Claude Code's 30s auto-continue closes the cold guard's question before its 5m wait: unanswered, a cold message is sent once you've been away from the terminal 30s, unless Remote Control is on. To stop this notice: /cachebeat settings › Alerts › Auto-continue warning"
+
+test("a session's start says once when Claude Code's auto-continue cuts the guard's wait short; a reload doesn't say it again", async ($: Engine, on: On) => {
+  const { logs, start } = await setup($, on, { settings: { coldGuardUnanswered: 5 }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })
+  expect(logs.filter(l => l === CUT_NOTICE).length).toBe(1)
+  await start() // the hooks module reloaded
+  expect(logs.filter(l => l === CUT_NOTICE).length).toBe(1)
+})
+
+test('Auto-continue warning off keeps the notice back, and the pane still says it', async ($: Engine, on: On) => {
+  const off = await setup($, on, { settings: { coldGuardUnanswered: 5, autoContinueWarning: false }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })
+  expect(off.logs.some(l => l.includes('auto-continue'))).toBe(false)
+  expect(await cutLine($)).toBe("cut to 30s by Claude Code's auto-continue") // the pane says it all the same
+})
+
+test('the notice is not said with the guard off', async ($: Engine, on: On) => {
+  const guardOff = await setup($, on, { settings: { coldGuardUnanswered: 5, coldGuard: false }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })
+  expect(guardOff.logs.some(l => l.includes('auto-continue'))).toBe(false)
+})
+
+// the auto-continue is the terminal dialog's; the desktop app and a run with nobody at it have none of it
+const NO_NOTICE_STARTS: [string, { surface: 'desktop' | 'terminal'; isInteractive: boolean }][] = [
+  ['the desktop app', { surface: 'desktop', isInteractive: true }],
+  ['a run nobody answers', { surface: 'terminal', isInteractive: false }],
+]
+for (const [name, how] of NO_NOTICE_STARTS) {
+  test(`the notice is not said at the start of ${name}`, async ($: Engine, on: On) => {
+    const { logs } = await setup($, on, { isStartLeft: true, settings: { coldGuardUnanswered: 5 }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })
+    await $.session.start({ cwd: '/', ...how })
+    expect(logs.some(l => l.includes('auto-continue'))).toBe(false)
+  })
+}
+
+test('the notice goes as Notices says: a toast', async ($: Engine, on: On) => {
+  const { logs, toasts } = await setup($, on, { settings: { coldGuardUnanswered: 5, notices: 'toast' }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })
+  expect([logs.some(l => l.includes('auto-continue')), toasts]).toEqual([false, [`cachebeat ${CUT_NOTICE}`]])
+})
+
+// Claude Code's own order: CLAUDE_AFK_TIMEOUT_MS over the setting, `never` included; the setting from managed settings,
+// then --settings, then the user's file; a project's files ignored
+const AFK_CASES: [string, World, string | null][] = [
+  ['the setting in the user file', { sources: { user: { askUserQuestionTimeout: '60s' } } }, '60s'],
+  ['CLAUDE_AFK_TIMEOUT_MS over the setting', { env: { CLAUDE_AFK_TIMEOUT_MS: '90000' }, sources: { user: { askUserQuestionTimeout: '60s' } } }, '90s'],
+  ['CLAUDE_AFK_TIMEOUT_MS over never', { env: { CLAUDE_AFK_TIMEOUT_MS: '45000' }, sources: { user: { askUserQuestionTimeout: 'never' } } }, '45s'],
+  ['a CLAUDE_AFK_TIMEOUT_MS with no number, the setting', { env: { CLAUDE_AFK_TIMEOUT_MS: 'soon' }, sources: { user: { askUserQuestionTimeout: '60s' } } }, '60s'],
+  ['CLAUDE_AFK_TIMEOUT_MS as 1e4', { env: { CLAUDE_AFK_TIMEOUT_MS: '1e4' }, sources: {} }, '10s'],
+  ['CLAUDE_AFK_TIMEOUT_MS grouped as 30,000', { env: { CLAUDE_AFK_TIMEOUT_MS: '30,000' }, sources: {} }, '30s'],
+  ['a CLAUDE_AFK_TIMEOUT_MS of 0, the setting', { env: { CLAUDE_AFK_TIMEOUT_MS: '0' }, sources: { user: { askUserQuestionTimeout: '60s' } } }, '60s'],
+  ['managed settings over the user file', { sources: { policy: { askUserQuestionTimeout: '10m' }, user: { askUserQuestionTimeout: '60s' } } }, null],
+  ['--settings over the user file', { sources: { flag: { askUserQuestionTimeout: '60s' }, user: { askUserQuestionTimeout: '10m' } } }, '60s'],
+  ['a value Claude Code ignores, the next source', { sources: { flag: { askUserQuestionTimeout: '2m' }, user: { askUserQuestionTimeout: '60s' } } }, '60s'],
+  ['never', { sources: { user: { askUserQuestionTimeout: 'never' } } }, null],
+  ["a project's settings, ignored", { sources: { project: { askUserQuestionTimeout: '60s' }, local: { askUserQuestionTimeout: '60s' } }, settingsFile: { askUserQuestionTimeout: '60s' } }, null],
+]
+for (const [name, world, after] of AFK_CASES) {
+  test(`the auto-continue's time is read as Claude Code reads it: ${name}`, async ($: Engine, on: On) => {
+    const { logs } = await setup($, on, { ...world, settings: { coldGuardUnanswered: 5 } })
+    expect(logs.find(l => l.includes('auto-continue'))?.match(/^Claude Code's (\S+) auto-continue/)?.[1] ?? null).toBe(after)
+  })
+}
 
 test("a resumed conversation's first message is asked about when the resume hint says the cache is cold", async ($: Engine, on: On) => {
   const { questions, answers } = await setup($, on, { contextTokens: 184_000, chat: CHAT })
@@ -3770,12 +3955,15 @@ test('Cold guard turned off in another session applies to the next message here'
 // the review of step 5
 
 test('the cold guard decides by the answer first: any answer wins over its timer; with none, send after sends and don\'t send\'s ceiling drops', () => {
-  expect([coldOutcome('Send', null), coldOutcome('Send', 'wait'), coldOutcome('Send', 'ceiling')]).toEqual(['send', 'send', 'send'])
-  expect([coldOutcome('Sure', null), coldOutcome('Send it', null)]).toEqual(['drop', 'drop']) // free text: only the label sends
-  expect([coldOutcome("Don't send", 'wait'), coldOutcome('later', 'wait')]).toEqual(['drop', 'drop']) // answered as the wait ran out
-  expect([coldOutcome(null, 'wait'), coldOutcome(null, null)]).toEqual(['send-unanswered', 'drop'])
-  expect(coldOutcome(null, 'ceiling')).toBe('drop-unanswered') // don't send's question closed at its ceiling
-  expect([coldOutcome(null, 'left'), coldOutcome('Send', 'left')]).toEqual(['drop-left', 'send']) // closed by /clear or /resume
+  expect([coldOutcome('Send', null, 'drop'), coldOutcome('Send', 'wait', 5), coldOutcome('Send', 'ceiling', 'drop')]).toEqual(['send', 'send', 'send'])
+  expect([coldOutcome('Sure', null, 5), coldOutcome('Send it', null, 5)]).toEqual(['drop', 'drop']) // free text: only the label sends
+  expect([coldOutcome("Don't send", 'wait', 5), coldOutcome('later', 'wait', 5)]).toEqual(['drop', 'drop']) // answered as the wait ran out
+  expect([coldOutcome(null, 'wait', 5), coldOutcome(null, null, 5), coldOutcome(null, null, 'drop')]).toEqual(['send-unanswered', 'drop', 'drop'])
+  expect(coldOutcome(null, 'ceiling', 'drop')).toBe('drop-unanswered') // don't send's question closed at its ceiling
+  expect([coldOutcome(null, 'left', 5), coldOutcome('Send', 'left', 5)]).toEqual(['drop-left', 'send']) // closed by /clear or /resume
+  // Claude Code's auto-continue closed it: the wait ran out, sooner; an answer typed by then still decides
+  expect([coldOutcome(null, 'afk', 5), coldOutcome(null, 'afk', 'drop')]).toEqual(['send-unanswered', 'drop-unanswered'])
+  expect([coldOutcome('Send', 'afk', 'drop'), coldOutcome('later', 'afk', 5)]).toEqual(['send', 'drop'])
 })
 
 test('setting off, session on: the row shows both, its sub-rows show, and Enter visibly flips the setting', async ($: Engine, on: On) => {
@@ -3943,6 +4131,10 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   expect(rows({ ...facts, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }, { kind: 'seven_day', percentUsed: 18 }] } }).Usage)
     .toBe('five-hour 42% · seven-day 18% · beats stop at 90%')
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
+  // a long cold reads in days, but the interval a user typed keeps its hours
+  const long = rows({ ...facts, cache: { ...facts.cache, state: 'cold', coldForMinutes: 1270 * 60 + 38, lastReadMinutesAgo: 1271 * 60 + 38 }, lastMessageMinutesAgo: 49 * 60 })
+  expect([long.Cache, long['Last message']]).toEqual(['cold for 52d 22h (5m TTL, last read 52d 23h ago)', '2d 1h ago'])
+  expect(later({ intervalMinutes: 48 * 60 })).toContain('every 48h idle')
 })
 
 test('Status fits 40 rows: eleven rows with every figure, the note one line under the pane\'s 76 cells, the likeliest to be cut last', async ($: Engine, on: On) => {

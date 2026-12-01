@@ -38,6 +38,7 @@ export const DEFAULTS: BeatSettings = {
   onBeat: 'none',
   onStop: 'log',
   notices: 'log',
+  autoContinueWarning: true,
   onModelSwitch: 'wait',
 }
 
@@ -214,8 +215,22 @@ export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, tr
 /** A beat interval or a keep-alive time in words: 5m, 2h, 1h 30m. */
 export const minutesText = (m: number) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`)
 
-/** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m. */
-export const fmt = (ms: number) => minutesText(Math.max(1, Math.ceil(ms / 60_000)))
+/**
+ * Whole minutes of elapsed or remaining time, in words: 38m, 1h 52m, then from 24 hours days and hours with the minutes
+ * dropped (52d 22h, 3d). Not for settings, which `minutesText` renders as the user types them (48h).
+ */
+export const durationText = (m: number) => {
+  if (m < 24 * 60) return minutesText(m)
+  const days = Math.floor(m / (24 * 60))
+  const hours = Math.floor((m % (24 * 60)) / 60)
+  return `${days}d${hours ? ` ${hours}h` : ''}`
+}
+
+/** A wait Claude Code counts in seconds, in words: 30s and 60s as its own setting names them, from 2 minutes in minutes. */
+export const secondsText = (ms: number) => (ms < 120_000 ? `${Math.round(ms / 1000)}s` : durationText(Math.round(ms / 60_000)))
+
+/** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m, 2d 3h. */
+export const fmt = (ms: number) => durationText(Math.max(1, Math.ceil(ms / 60_000)))
 
 const DURATION_PART = '(\\d+(?:\\.\\d+)?)\\s*'
 const DURATION = new RegExp(`^(?:${DURATION_PART}(?:h|hr|hrs|hour|hours))?\\s*(?:${DURATION_PART}(?:m|min|mins|minute|minutes))?$`)
@@ -405,7 +420,11 @@ export const TABS: readonly Tab[] = [
     rows: [
       { key: 'onBeat', label: 'On a beat', values: ALERTS, fmt: alert, help: 'How a beat landing is told: a line in the transcript (log), a toast, both, or nothing.' },
       { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why.' },
-      { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send.' },
+      { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send, the auto-continue warning.' },
+      {
+        key: 'autoContinueWarning', label: 'Auto-continue warning', values: [true, false], fmt: onOff,
+        help: "At a session's start, says when Claude Code's question auto-continue would close the cold guard's question before its send-after wait, told as Notices says.",
+      },
     ],
   },
 ]

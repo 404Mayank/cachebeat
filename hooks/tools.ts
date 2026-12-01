@@ -16,9 +16,9 @@ const ABOUT: Record<keyof BeatSettings, string> = {
   onCold: "If the cache goes cold before a beat reaches it (the computer slept, or retries ran past its lifetime): wait, and beat again after the user's next message, or stop beating. Under interval auto, a beat the cache didn't serve (it lasts 5 minutes, not an hour) switches to beating every 4m under wait, and stops beating under stop.",
   skipSmall: 'Skips beating chats smaller than skipSmallTokens.',
   skipSmallTokens: "The smallest chat kept warm while skipSmall is on; setting it doesn't turn skipSmall on.",
-  coldGuard: "Asks the user before their message is sent to a session whose cache has gone cold, saying how long it's been cold, or that the model changed, and the tokens sending caches again. Only messages typed at the terminal are asked about; a session can override it (session.coldGuard).",
+  coldGuard: "Asks the user before their message is sent to a session whose cache has gone cold, saying how long it's been cold, or that the model changed, and the tokens sending caches again. Only messages the user types are asked about, at the terminal or from a Remote Control client (phone or web); scheduled tasks, other sessions, `claude -p` and channels are sent as usual. A session can override it (session.coldGuard).",
   coldGuardTokens: 'The smallest chat the cold guard asks about, in tokens.',
-  coldGuardUnanswered: "A cold guard question left unanswered: drop, the message isn't sent (the question closes after 5 minutes), or minutes after which it is sent. While it is open, other incoming messages wait for it.",
+  coldGuardUnanswered: "A cold guard question left unanswered: drop, the message isn't sent (the question closes after 5 minutes), or minutes after which it is sent. While it is open, other incoming messages wait for it. Claude Code's question auto-continue, when shorter, closes it first: the message is sent then, or under drop dropped.",
   coldGuardModel: "Whether the cold guard asks after /model too: the new model has none of the chat cached until a request on it writes it, so its first message caches the whole chat again. A beat that wrote the new model's cache (onModelSwitch warm) makes it warm, and the guard doesn't ask.",
   heartPlacement: 'The prompt heart: tail, at the end of the hint line, always dim; line, on its own line, in color. Terminal only.',
   variant: "The prompt heart's animation. Terminal only.",
@@ -41,7 +41,8 @@ const ABOUT: Record<keyof BeatSettings, string> = {
   lineTiming: "The turn line's heart: lubdub beats twice, then rests; linear plays evenly.",
   onBeat: 'How a beat is announced: a transcript line (log), a toast, both, or none.',
   onStop: 'How beating stopping on its own is announced.',
-  notices: "How the other lines are announced: beats waiting for the user's next turn, resuming, skipping a small chat or going on, the next beat writing a new model's cache and doing it, beats every 4m once auto finds the cache lasts 5 minutes, and a message sent on a cold cache.",
+  notices: "How the other lines are announced: beats waiting for the user's next turn, resuming, skipping a small chat or going on, the next beat writing a new model's cache and doing it, beats every 4m once auto finds the cache lasts 5 minutes, a message sent on a cold cache, and the auto-continue warning.",
+  autoContinueWarning: "At a session's start in the terminal, says (as notices says) when Claude Code's question auto-continue (askUserQuestionTimeout, or CLAUDE_AFK_TIMEOUT_MS) is shorter than coldGuardUnanswered's minutes, so an unanswered cold guard question closes and its message is sent at the auto-continue instead. Auto-continue doesn't run while Remote Control is on.",
   onModelSwitch: "After /model while idle: wait for the user's next turn, or have the next beat write the new model's cache (a full cache write, the one that turn would make).",
 }
 

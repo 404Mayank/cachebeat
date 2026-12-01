@@ -1,5 +1,5 @@
 // The Status page's rows: pure, from the figures `state` reports. No `$`, no imports but the formatters.
-import { fmt, minutesText, tokens } from './settings'
+import { durationText, fmt, minutesText, tokens } from './settings'
 
 /** The figures the page draws: what `state`'s `cache`, `session` and `context` sections and its settings report. */
 export type StatusFacts = {
@@ -37,7 +37,7 @@ export type StatusFacts = {
 export const usageName = (kind: string) => kind.replace('_', '-')
 
 /** Whole minutes as words (an age, floored); under a minute says so. A time still to come is `fmt`'s, rounded up. */
-const span = (m: number) => (m < 1 ? 'under 1m' : minutesText(m))
+const span = (m: number) => (m < 1 ? 'under 1m' : durationText(m))
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
