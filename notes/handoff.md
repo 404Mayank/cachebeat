@@ -18,8 +18,8 @@
 ## Open, for the user
 
 - **Owed live checks, which need the user's devices:**
-  - **G4:** does the cold guard's question reach a Remote Control client, and can it be answered there? Until then, `bridge` messages pass unasked.
-  - **G5:** does `$.ui.ask` draw in the desktop app? If it rejects at once, every cold send there drops until the guard is turned off. If its ask doesn't go through the AskUserQuestion `tool.call`, the 5m close can't close it, and queued messages wait until it's answered.
+  - **G4: done 2026-12-01** (mods-gotchas, "G4 and G5, live"): the question reaches web and phone and is answered there, but they never show cachebeat's `not sent` line. Whether to ask about `bridge` (and how to tell a remote user it wasn't sent) is the user's call, pending.
+  - **G5: done 2026-12-01:** the desktop app draws the question; Send, Don't send, Skip and the 5m close all work, and it shows the drop text.
   - **P6:** does dropping a skill's prompt undo its `command.run`?
   - **Resume (step 4):** that a resumed conversation's first turn reads a cache that beats kept warm. It needs a wait of over an hour. The resume line's "likely warm" and Claude Code's own `prompt_cache_likely_expired` both assume it does.
 - **Is 5 minutes right for closing an unanswered cold question?** Decided 2026-11-23 against the user's first answer ("stays open"): an open question holds every queued message, peer messages included, so it could stall the fleet for hours. Unanswered, the message isn't sent and stays in the composer. The alternatives were: keep it open and only document it, make a timed send the default, or close it when another message is queued (no API for that).
