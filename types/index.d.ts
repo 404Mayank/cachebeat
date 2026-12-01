@@ -90,6 +90,7 @@ export type BeatSettings = {
   onBeat: Alert
   onStop: Alert
   notices: Alert
+  autoContinueWarning: boolean // at a session's start, say when Claude Code's question auto-continue cuts the cold guard's send-after wait short
   onModelSwitch: 'wait' | 'warm' // after /model while idle: wait for the next turn, or have the next beat write the new model's cache
 }
 

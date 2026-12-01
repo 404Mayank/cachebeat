@@ -2,7 +2,7 @@ import type { Elements, RenderElement } from 'claude-code'
 import type { BeatSettings, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
 import type { Preview, Row, Span, Value } from './settings'
-import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, spans, tokens } from './settings'
+import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, spans, tokens } from './settings'
 import { STATUS_NOTE, statusRows } from './status'
 import type { StatusFacts } from './status'
 import { statsLines } from './stats'
@@ -39,6 +39,7 @@ export type View = {
   keepUntil: string | null // when this session's keep-alive time is up, as the clock reads it (/cachebeat 2h); null: no time limit
   guard: boolean | null // this session's own Cold guard (/cachebeat guard on|off), over the setting; null: none
   autoMinutes: number // what `auto` beats at for this session's cache
+  autoContinue: number | null // Claude Code's question auto-continue, in ms; null: it doesn't auto-continue
   isTerminal: boolean // the terminal's keys walk the pane; a desktop's Tab and clicks move its own focus
   notice: string // the last action's outcome, shown in the footer
   isResetArmed: boolean
@@ -130,6 +131,17 @@ function preview(els: Els, s: BeatSettings, kind: Preview, tick: number) {
       )}
     </Box>
   )
+}
+
+/**
+ * The line under `if unanswered` when Claude Code's auto-continue closes the question before its send-after wait.
+ * None under don't send: the message is dropped either way.
+ */
+const cutShort = (s: BeatSettings, v: View) => {
+  const wait = s.coldGuardUnanswered
+  if (wait === 'drop' || v.autoContinue === null || v.autoContinue >= wait * 60_000) return ''
+  const after = secondsText(v.autoContinue)
+  return `${' '.repeat(LABEL)}cut to ${after} by Claude Code's auto-continue`
 }
 
 /** What `Beat after idle` adds to its value: what `auto` comes to now. */
@@ -317,6 +329,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
           >
             {line(r.label, valueOf(r), isFlip(r) ? '' : ' ›')}
           </Button>
+          {r.key === 'coldGuardUnanswered' && cutShort(s, v) && <Text dimColor>{cutShort(s, v)}</Text>}
           {hexOf(r) && (
             <Input
               key={hexOf(r)!}

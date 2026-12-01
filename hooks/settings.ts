@@ -38,6 +38,7 @@ export const DEFAULTS: BeatSettings = {
   onBeat: 'none',
   onStop: 'log',
   notices: 'log',
+  autoContinueWarning: true,
   onModelSwitch: 'wait',
 }
 
@@ -224,6 +225,9 @@ export const durationText = (m: number) => {
   const hours = Math.floor((m % (24 * 60)) / 60)
   return `${days}d${hours ? ` ${hours}h` : ''}`
 }
+
+/** A wait Claude Code counts in seconds, in words: 30s and 60s as its own setting names them, from 2 minutes in minutes. */
+export const secondsText = (ms: number) => (ms < 120_000 ? `${Math.round(ms / 1000)}s` : durationText(Math.round(ms / 60_000)))
 
 /** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m, 2d 3h. */
 export const fmt = (ms: number) => durationText(Math.max(1, Math.ceil(ms / 60_000)))
@@ -416,7 +420,11 @@ export const TABS: readonly Tab[] = [
     rows: [
       { key: 'onBeat', label: 'On a beat', values: ALERTS, fmt: alert, help: 'How a beat landing is told: a line in the transcript (log), a toast, both, or nothing.' },
       { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why.' },
-      { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send.' },
+      { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send, the auto-continue warning.' },
+      {
+        key: 'autoContinueWarning', label: 'Auto-continue warning', values: [true, false], fmt: onOff,
+        help: "At a session's start, says when Claude Code's question auto-continue would close the cold guard's question before its send-after wait, told as Notices says.",
+      },
     ],
   },
 ]

@@ -5,7 +5,7 @@ import { TTL_MS, viewOf } from './cache'
 import type { CacheFacts, CacheView } from './cache'
 import { cells, loopIndex, slotText, slotWidths, statusFrame, variant } from './animations'
 import { PANE, cut, paint, settingsPane, shown, statusText } from './pane'
-import { AUTO, DEFAULTS, PAGES, READ_ONLY, TABS, changed, fmt, frameMs, glyphs, isLit, isObject, lookOf, minutesText, normalize, normalizeOwn, parseDuration, rowOf, spans, tabBeside, tokens } from './settings'
+import { AUTO, DEFAULTS, PAGES, READ_ONLY, TABS, changed, fmt, secondsText, frameMs, glyphs, isLit, isObject, lookOf, minutesText, normalize, normalizeOwn, parseDuration, rowOf, spans, tabBeside, tokens } from './settings'
 import type { Span, Value } from './settings'
 import { ratiosOf, sameModel } from './prices'
 import { usageName } from './status'
@@ -84,6 +84,7 @@ let rowPending = false // the turn just ended: its closing row is the next new o
 let isStatusOnBand = false // the desktop draws no closing row: the band above the prompt carries the countdown
 let paneSurface = 'terminal' // where the settings pane last drew: the terminal's keys are walked here, a desktop's its own
 let ttl: Ttl = '1h' // the main conversation's cache lifetime, as last read
+let autoContinue: number | null = null // Claude Code's question auto-continue, in ms, as last read; null: it doesn't auto-continue
 let scheduling = 0 // counts schedule() calls: one still awaiting when a newer starts leaves the timer to it
 let isCovered = false // the keep-alive time is set and the cache outlives it, so schedule() armed no beat
 const fullReads = new Set<string>() // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
@@ -130,6 +131,28 @@ async function cacheTtl($: EngineInterface): Promise<Ttl> {
   const { rateLimits } = await $.session.usage()
   return rateLimits.length > 0 && rateLimits.every(l => l.percentUsed < 100) ? '1h' : '5m'
 }
+
+/**
+ * How long Claude Code's questions in the terminal wait before they auto-continue, in ms; null when they don't. As it reads it:
+ * CLAUDE_AFK_TIMEOUT_MS, any whole number, turns it on over the setting, `never` included; else `askUserQuestionTimeout`,
+ * from managed settings, `--settings` or the user's file, the first that has it (a project's files are ignored).
+ */
+async function autoContinueMs($: EngineInterface): Promise<number | null> {
+  const fromEnv = await $.env.get('CLAUDE_AFK_TIMEOUT_MS')
+  if (fromEnv !== undefined) {
+    // Claude Code also takes `1e4` and `30,000`
+    const ms = Math.trunc(Number(fromEnv.trim().replaceAll(',', '')))
+    if (ms > 0) return ms
+  }
+  const policy = await $.settings.read({ source: 'policy' })
+  const flag = await $.settings.read({ source: 'flag' })
+  const user = await $.settings.read({ source: 'user' })
+  const set = [policy, flag, user].map(s => s.askUserQuestionTimeout).find(v => v === '60s' || v === '5m' || v === '10m' || v === 'never')
+  return set === '60s' ? MIN : set === '5m' ? 5 * MIN : set === '10m' ? 10 * MIN : null
+}
+
+/** Claude Code's auto-continue closes the cold guard's question before `wait`, a send-after wait, runs out. */
+const isCutShort = (wait: BeatSettings['coldGuardUnanswered'], afk: number | null) => wait !== 'drop' && afk !== null && afk < wait * MIN
 
 async function save($: EngineInterface) {
   const copy = { ...s }
@@ -1125,6 +1148,7 @@ async function openSettings($: EngineInterface, tab = 'beating') {
   const stored = await $.store.get('customs')
   customs = (stored as typeof customs | undefined) ?? {}
   ttl = await cacheTtl($)
+  autoContinue = await autoContinueMs($)
   notice = ''
   isResetArmed = false
   others = null // read afresh
@@ -1200,9 +1224,9 @@ const ASKED_ORIGINS: readonly string[] = ['composer', 'bridge']
 
 /**
  * The cold guard's question while it's open: its text, which the AskUserQuestion hook knows it by, and how to close it
- * unanswered, with the reason the ask then rejects with.
+ * unanswered, with the reason the ask then rejects with; `afkMs`, once Claude Code's auto-continue closed it, its timeout.
  */
-let asking: { text: string; close: ((reason: string) => void) | null } | null = null
+let asking: { text: string; close: ((reason: string) => void) | null; afkMs: number | null } | null = null
 
 // why the guard closed its own question: the ask's rejection carries it, so none is taken for the user's Esc
 const TIMED_OUT = 'unanswered: cachebeat sent the message'
@@ -1215,16 +1239,21 @@ const LEFT_BEHIND = 'the conversation changed: cachebeat dropped the message'
  */
 const DROP_AFTER = 5 * MIN
 
-/** How the guard's own timer closed its question: the wait under `send after`, or the ceiling under `don't send`. */
-export type Closed = 'wait' | 'ceiling' | 'left' | null
+/**
+ * How the question closed unanswered: the guard's own timer (the wait under `send after`, the ceiling under `don't send`),
+ * a change of conversation, or Claude Code's auto-continue (`afk`); null, dismissed.
+ */
+export type Closed = 'wait' | 'ceiling' | 'left' | 'afk' | null
 
 /**
  * What the cold guard does with its question's outcome: any answer decides (Send sends, anything else drops). With none,
- * the timer of `send after` sends; the ceiling of `don't send` drops, saying so; a dismissal drops.
+ * the timer of `send after` sends; the ceiling of `don't send` drops, saying so; a dismissal drops. Claude Code's
+ * auto-continue counts as the wait running out: it sends under `send after` and drops, unanswered, under `don't send`.
  */
-export const coldOutcome = (answer: string | null, closed: Closed): 'send' | 'send-unanswered' | 'drop' | 'drop-unanswered' | 'drop-left' =>
-  answer === 'Send' ? 'send' : answer !== null ? 'drop' : closed === 'wait' ? 'send-unanswered'
-    : closed === 'ceiling' ? 'drop-unanswered' : closed === 'left' ? 'drop-left' : 'drop'
+export const coldOutcome = (answer: string | null, closed: Closed, wait: 'drop' | number): 'send' | 'send-unanswered' | 'drop' | 'drop-unanswered' | 'drop-left' =>
+  answer === 'Send' ? 'send' : answer !== null ? 'drop'
+    : closed === 'wait' || (closed === 'afk' && wait !== 'drop') ? 'send-unanswered'
+    : closed === 'ceiling' || closed === 'afk' ? 'drop-unanswered' : closed === 'left' ? 'drop-left' : 'drop'
 
 /** Why the guard dropped a message, and the way to send it. */
 const dropped = (why: string) => `cachebeat: not sent. ${why} Send it again to be asked, or /cachebeat guard off.`
@@ -1262,7 +1291,7 @@ async function noteColdSend($: EngineInterface, how: string, isSaid = true) {
 
 /** Asks the cold guard's question; resolves the answer, or null when it was dismissed, closed unanswered, or couldn't be asked. */
 async function askCold($: EngineInterface, text: string, wait: 'drop' | number) {
-  const open: NonNullable<typeof asking> = { text, close: null }
+  const open: NonNullable<typeof asking> = { text, close: null, afkMs: null }
   asking = open
   let timer: { cancel: () => void } | undefined
   try {
@@ -1273,14 +1302,18 @@ async function askCold($: EngineInterface, text: string, wait: 'drop' | number) 
     timer = $.clock.after(wait === 'drop' ? DROP_AFTER : wait * MIN, () => open.close?.(wait === 'drop' ? LEFT_OPEN : TIMED_OUT))
     let answer: string | null = null
     let closed: Closed = null
+    let afkAfter: number | null = null
+    const askedAt = await $.clock.now()
     try {
       answer = await $.ui.ask(text, ['Send', "Don't send"])
     } catch (err) {
-      // dismissed (Esc), closed by the timer or a change of conversation, or nowhere to ask: only the timer's reason sends
+      // dismissed (Esc), closed by the timer, Claude Code's auto-continue or a change of conversation, or nowhere to ask
       const why = String(err)
-      closed = why.includes(TIMED_OUT) ? 'wait' : why.includes(LEFT_OPEN) ? 'ceiling' : why.includes(LEFT_BEHIND) ? 'left' : null
+      closed = open.afkMs !== null ? 'afk' : why.includes(TIMED_OUT) ? 'wait' : why.includes(LEFT_OPEN) ? 'ceiling' : why.includes(LEFT_BEHIND) ? 'left' : null
+      // its timeout counts only while nobody is at the terminal, so the question may have been open longer: how long it was
+      if (closed === 'afk') afkAfter = (await $.clock.now()) - askedAt
     }
-    return { answer, closed }
+    return { answer, closed, afkAfter }
   } finally {
     timer?.cancel()
     if (asking === open) asking = null
@@ -1315,6 +1348,15 @@ export const register: Register = on => {
       keepAs(id)
     }
     await schedule($)
+    // a new process, not a reload: said once, where Claude Code's auto-continue runs
+    if (!prev && e.isInteractive && e.surface === 'terminal' && cfg.autoContinueWarning && (s.guard ?? cfg.coldGuard)) {
+      const afk = await autoContinueMs($)
+      const wait = cfg.coldGuardUnanswered
+      if (isCutShort(wait, afk)) {
+        const after = secondsText(afk!)
+        tell($, `Claude Code's ${after} auto-continue closes the cold guard's question before its ${wait}m wait: unanswered, a cold message is sent once you've been away from the terminal ${after}, unless Remote Control is on. To stop this notice: /cachebeat settings › Alerts › Auto-continue warning`)
+      }
+    }
     await $.command.register({
       name: 'cachebeat',
       description: 'Keep the prompt cache warm while idle',
@@ -1399,23 +1441,33 @@ export const register: Register = on => {
     if (asking) return { drop: dropped('A question about the cold cache is open: answer it first.') }
     const wait = cfg.coldGuardUnanswered
     const said = `${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message caches ${tokens(size)} tokens again. Send it?`
-    const { answer, closed } = await askCold($, said, wait)
-    const then = coldOutcome(answer, closed)
-    if (then === 'drop-unanswered') return { drop: dropped(`The question went unanswered for ${fmt(DROP_AFTER)}.`) }
+    const { answer, closed, afkAfter } = await askCold($, said, wait)
+    const then = coldOutcome(answer, closed, wait)
+    // closed by Claude Code's auto-continue: after the time it was open, not the guard's wait
+    const afk = afkAfter === null ? null : secondsText(afkAfter)
+    if (then === 'drop-unanswered') {
+      return { drop: dropped(afk ? `The question went unanswered for ${afk}, when Claude Code's auto-continue closed it.` : `The question went unanswered for ${fmt(DROP_AFTER)}.`) }
+    }
     if (then === 'drop-left') return { drop: 'cachebeat: not sent. The conversation changed: send it again.' }
     if (then === 'drop') return { drop: dropped(`${why}, and sending caches ${tokens(size)} tokens again.`) }
-    await noteColdSend($, then === 'send' ? '' : ` after ${wait}m unanswered`)
+    await noteColdSend($, then === 'send' ? '' : afk ? ` after ${afk} unanswered, at Claude Code's auto-continue` : ` after ${wait}m unanswered`)
     return next(e)
   })
 
-  // the cold guard's own question: closed unanswered when its wait is up. Every other question, the model's own among them, passes
+  // the cold guard's own question: closed unanswered when its wait is up. Every other question, the model's own among them, passes.
+  // Claude Code's auto-continue closes it with no answers and its time set; the ask then rejects, and askCold reads the time here
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const open = asking
     if (!open || e.questions[0]?.question !== open.text) return next(e)
     const closed = new Promise<{ deny: string }>(resolve => {
       open.close = reason => resolve({ deny: reason })
     })
-    return Promise.race([next(e), closed])
+    const shown = next(e).then(r => {
+      const afk = (r.result as { afkTimeoutMs?: unknown } | undefined)?.afkTimeoutMs
+      if (typeof afk === 'number') open.afkMs = afk
+      return r
+    })
+    return Promise.race([shown, closed])
   })
 
   // typed over a running turn, the command runs at once but its reply is drawn only when the turn ends: the toast says it was taken.
@@ -1774,7 +1826,7 @@ export const register: Register = on => {
     const where = cut(place.root, PATH)
     const view = {
       page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: s.enabled, keepUntil: s.keepUntil === null ? null : clockText(s.keepUntil, now), guard: s.guard,
-      autoMinutes: AUTO[s.isCacheShort ? '5m' : ttl], notice, isResetArmed, isTerminal: e.surface === 'terminal', customs,
+      autoMinutes: AUTO[s.isCacheShort ? '5m' : ttl], autoContinue, notice, isResetArmed, isTerminal: e.surface === 'terminal', customs,
       own: place.own, path: where, editsFolder, allFolders: global,
     }
     const { tree, ring: walk } = settingsPane(els as never, shownSettings, view, {
