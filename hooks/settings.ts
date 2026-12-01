@@ -214,8 +214,19 @@ export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, tr
 /** A beat interval or a keep-alive time in words: 5m, 2h, 1h 30m. */
 export const minutesText = (m: number) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`)
 
-/** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m. */
-export const fmt = (ms: number) => minutesText(Math.max(1, Math.ceil(ms / 60_000)))
+/**
+ * Whole minutes of elapsed or remaining time, in words: 38m, 1h 52m, then from 24 hours days and hours with the minutes
+ * dropped (52d 22h, 3d). Not for settings, which `minutesText` renders as the user types them (48h).
+ */
+export const durationText = (m: number) => {
+  if (m < 24 * 60) return minutesText(m)
+  const days = Math.floor(m / (24 * 60))
+  const hours = Math.floor((m % (24 * 60)) / 60)
+  return `${days}d${hours ? ` ${hours}h` : ''}`
+}
+
+/** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m, 2d 3h. */
+export const fmt = (ms: number) => durationText(Math.max(1, Math.ceil(ms / 60_000)))
 
 const DURATION_PART = '(\\d+(?:\\.\\d+)?)\\s*'
 const DURATION = new RegExp(`^(?:${DURATION_PART}(?:h|hr|hrs|hour|hours))?\\s*(?:${DURATION_PART}(?:m|min|mins|minute|minutes))?$`)

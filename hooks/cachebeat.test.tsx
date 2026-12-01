@@ -10,7 +10,7 @@ import { DEADLINE, IDLE, RETRY, STEP, clockText, coldOutcome, fmt, restored } fr
 import { beatAdd, statsText, addTo, dayAgo, dayKey, emptyDay, stripOf, signed, statsLines, keptAdd, factsFrom } from './stats'
 import type { StatusFacts } from './status'
 import { STATUS_NOTE, statusRows } from './status'
-import { DEFAULTS, EPISODE, SESSION_HELP, accept, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES } from './settings'
+import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES } from './settings'
 import { SET, STATE } from './tools'
 
 /** The tools as the model calls them: `mcp__<plugin>__<name>`, spelled out as register.tsx's matchers are. */
@@ -221,6 +221,13 @@ const stored = (store: Map<string, unknown>) => normalize(store.get('settings'))
 
 test('fmt counts down by the minute, in hours past one', () => {
   expect([fmt(49.2 * M), fmt(10_000), fmt(60 * M), fmt(125 * M)]).toEqual(['50m', '1m', '1h', '2h 5m'])
+})
+
+test('fmt reads from 24 hours as days and hours, the minutes dropped, and never as 0d or 24h', () => {
+  const h = 60 * M
+  expect([fmt(23 * h + 59 * M), fmt(23 * h + 59.5 * M), fmt(24 * h), fmt(24 * h + 59 * M), fmt(24 * h + 60 * M), fmt(47 * h + 59 * M), fmt(48 * h), fmt(72 * h), fmt(1270 * h + 38 * M)])
+    .toEqual(['23h 59m', '1d', '1d', '1d', '1d 1h', '1d 23h', '2d', '3d', '52d 22h'])
+  expect([durationText(1439), durationText(1440), durationText(1500), durationText(2879), durationText(4320)]).toEqual(['23h 59m', '1d', '1d 1h', '1d 23h', '3d'])
 })
 
 test('every frame of a variant is as wide as the rest of it', () => {
@@ -3677,13 +3684,24 @@ test('a cache cold by its five-minute lifetime is asked about', async ($: Engine
   expect(questions).toEqual(['The cache has been cold for 15m, so this message caches 184k tokens again. Send it?'])
 })
 
-test('messages nobody here can be asked about are sent, said and counted: Remote Control, claude -p, channels and the rest', async ($: Engine, on: On) => {
+test('messages nobody can be asked about are sent, said and counted: claude -p, channels and the rest', async ($: Engine, on: On) => {
   const { questions, sent, logs } = await coldSetup($, on)
-  const kinds = ['bridge', 'sdk', 'channel', 'slack-ping', 'unclassified', 'task-notification', 'peer', 'plugin']
+  const kinds = ['sdk', 'channel', 'slack-ping', 'unclassified', 'task-notification', 'peer', 'plugin']
   for (const kind of kinds) expect((await submit($, kind)).drop).toBe(undefined)
   expect([questions, sent.length]).toEqual([[], kinds.length])
   expect(logs.filter(l => l === SENT_COLD).length).toBe(kinds.length)
   expect((await stateNow($)).session.coldSends).toBe(kinds.length)
+})
+
+test('a Remote Control message is asked about like the terminal\'s: Send sends it, Don\'t send drops it', async ($: Engine, on: On) => {
+  const { questions, answers, sent, logs } = await coldSetup($, on)
+  answers.push('Send', "Don't send")
+  expect((await submit($, 'bridge')).drop).toBe(undefined)
+  expect((await submit($, 'bridge')).drop).toBe(NOT_SENT)
+  expect([questions, sent]).toEqual([[ASK_COLD, ASK_COLD], ['go on']])
+  expect(logs.filter(l => l === SENT_COLD).length).toBe(1)
+  const { session } = await stateNow($)
+  expect([session.coldGuardAsked, session.coldSends]).toEqual([2, 1])
 })
 
 test('the guard off for all folders and on for the session asks; on for all folders and off for the session sends', async ($: Engine, on: On) => {
@@ -3965,6 +3983,10 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   expect(rows({ ...facts, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }, { kind: 'seven_day', percentUsed: 18 }] } }).Usage)
     .toBe('five-hour 42% · seven-day 18% · beats stop at 90%')
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
+  // a long cold reads in days, but the interval a user typed keeps its hours
+  const long = rows({ ...facts, cache: { ...facts.cache, state: 'cold', coldForMinutes: 1270 * 60 + 38, lastReadMinutesAgo: 1271 * 60 + 38 }, lastMessageMinutesAgo: 49 * 60 })
+  expect([long.Cache, long['Last message']]).toEqual(['cold for 52d 22h (5m TTL, last read 52d 23h ago)', '2d 1h ago'])
+  expect(later({ intervalMinutes: 48 * 60 })).toContain('every 48h idle')
 })
 
 test('Status fits 40 rows: eleven rows with every figure, the note one line under the pane\'s 76 cells, the likeliest to be cut last', async ($: Engine, on: On) => {

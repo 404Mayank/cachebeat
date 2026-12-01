@@ -1191,8 +1191,12 @@ async function guardCommand($: EngineInterface, word: string | undefined) {
   return `Cold guard ${s.guard ?? cfg.coldGuard ? 'on' : 'off'} (${from}) · usage: /cachebeat guard on|off`
 }
 
-/** Origins the cold guard asks about: a person at this terminal. Every other is sent, logged and counted. */
-const ASKED_ORIGINS: readonly string[] = ['composer']
+/**
+ * Origins the cold guard asks about: a person at this terminal (`composer`) or at a Remote Control client (`bridge`), where the
+ * question shows as a card. Every other is sent, logged and counted. A Remote Control client never shows the `not sent` line,
+ * so a message dropped there stays in its chat as if sent.
+ */
+const ASKED_ORIGINS: readonly string[] = ['composer', 'bridge']
 
 /**
  * The cold guard's question while it's open: its text, which the AskUserQuestion hook knows it by, and how to close it

@@ -18,7 +18,7 @@
 ## Open, for the user
 
 - **Owed live checks, which need the user's devices:**
-  - **G4: done 2026-12-01** (mods-gotchas, "G4 and G5, live"): the question reaches web and phone and is answered there, but they never show cachebeat's `not sent` line. Whether to ask about `bridge` (and how to tell a remote user it wasn't sent) is the user's call, pending.
+  - **G4: done 2026-12-01** (mods-gotchas, "G4 and G5, live"): the question reaches web and phone and is answered there, but they never show cachebeat's `not sent` line. The user decided 2026-12-01 to guard `bridge`, and it's done: `ASKED_ORIGINS` is `['composer', 'bridge']`, and the README says the phone and web don't show `not sent`.
   - **G5: done 2026-12-01:** the desktop app draws the question; Send, Don't send, Skip and the 5m close all work, and it shows the drop text.
   - **P6:** does dropping a skill's prompt undo its `command.run`?
   - **Resume (step 4):** that a resumed conversation's first turn reads a cache that beats kept warm. It needs a wait of over an hour. The resume line's "likely warm" and Claude Code's own `prompt_cache_likely_expired` both assume it does.
