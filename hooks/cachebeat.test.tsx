@@ -2714,6 +2714,25 @@ test('a hot reload mid-conversation is not a resume', async ($: Engine, on: On) 
   expect(forks).toEqual([3 * M])
 })
 
+test('an ending saved by a version before 0.11.2 (another hash) is not read as a rewind after the update', async ($: Engine, on: On) => {
+  let isOld = false
+  // the reload reads the state the version before saved: its tail in the old form, `length:hash`
+  on('state.get', async (_$, e, next) => {
+    const r = (await next(e)) as { value: { version: number; value?: { tail?: string | null } } }
+    const saved = r.value.value
+    return (isOld && e.key === 'saved' && saved?.tail ? { ...r, value: { ...r.value, value: { ...saved, tail: '2:1x2y3z' } } } : r) as never
+  })
+  const { clock, forks, logs, talk } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  talk('q')
+  await $.turn.complete(turn)
+  isOld = true
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true }) // the update's reload
+  await clock.advance(3 * M)
+  expect(logs.some(l => l.includes('rewound'))).toBe(false)
+  expect(forks).toEqual([3 * M])
+})
+
 test('a turn interrupted before any request: the count goes on from the last warm request', async ($: Engine, on: On) => {
   const { clock, forks } = await setup($, on, { settings: { interval: 3 } })
   await cmd($, 'on')
