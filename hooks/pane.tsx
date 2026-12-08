@@ -199,6 +199,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
             key="custom"
             label={`${isCustom ? '●' : ' '} ${'custom'.padEnd(LABEL)}`}
             placeholder={row.custom.placeholder}
+            // a value reads as it is typed, so Enter on it unchanged keeps it
             value={isCustom ? shown(row, s[key], s) : v.customs[key] !== undefined ? shown(row, v.customs[key]!, s) : ''}
             submitLabel="set"
             onSubmit={text => {

@@ -70,34 +70,18 @@ export function normalize(stored: unknown): BeatSettings {
   const from: Record<string, unknown> = isObject(stored) ? { ...stored } : {}
   // before 0.7.0 one look served both parts: each part takes it, unless it has its own
   for (const old of ['color', 'customColor', 'effect', 'animate', 'speed', 'timing'] as const) {
-    if (!(old in from)) continue
+    if (!Object.hasOwn(from, old)) continue
     for (const part of ['heart', 'line'] as const) from[LOOK_KEYS[part][old]] ??= from[old]
     delete from[old]
   }
-  for (const [k, v] of Object.entries(from)) {
-    const isNumberFor = (...keys: string[]) => keys.includes(k) && typeof v === 'number'
-    if (k in DEFAULTS && (typeof v === typeof DEFAULTS[k as keyof BeatSettings] || isNumberFor('heartSpeed', 'lineSpeed', 'interval', 'coldGuardUnanswered'))) s[k] = v
+  // each value as the menu or `set` would take it: a choice from its list, a custom value its reader accepts (in range),
+  // a hex for a custom color. One from a hand edit or a newer version falls back, so no clock runs on a speed it can't read
+  for (const k of Object.keys(DEFAULTS)) {
+    if (!Object.hasOwn(from, k)) continue
+    const v = accept(k, from[k])
+    if (v !== undefined) s[k] = v
   }
-  const out = s as BeatSettings
-  // a setting with a fixed list (no typed value) takes only one of its choices: a value from a hand edit or a newer version falls back
-  for (const key of Object.keys(DEFAULTS) as (keyof BeatSettings)[]) {
-    const row = rowOf(key)?.row
-    if (row && !row.custom && !row.values.includes(out[key])) (out as Record<string, unknown>)[key] = DEFAULTS[key]
-  }
-  if (!VARIANTS.some(v => v.id === out.variant)) out.variant = DEFAULTS.variant
-  if (!STATUS_HEARTS.includes(out.statusHeart)) out.statusHeart = DEFAULTS.statusHeart
-  if (!['below', 'spaced', 'off'].includes(out.statusLine)) out.statusLine = DEFAULTS.statusLine
-  for (const key of ['heartSpeed', 'lineSpeed'] as const) {
-    if (typeof out[key] === 'number' && parseFrameMs(`${out[key]}`) === undefined) out[key] = DEFAULTS[key]
-  }
-  if (out.interval !== 'auto' && (typeof out.interval !== 'number' || parseMinutes(`${out.interval}`) === undefined)) out.interval = DEFAULTS.interval
-  if (!['wait', 'warm'].includes(out.onModelSwitch)) out.onModelSwitch = DEFAULTS.onModelSwitch
-  if (!['wait', 'stop'].includes(out.onCold)) out.onCold = DEFAULTS.onCold
-  if (parseTokens(`${out.coldGuardTokens}`) === undefined) out.coldGuardTokens = DEFAULTS.coldGuardTokens
-  if (out.coldGuardUnanswered !== 'drop' && (typeof out.coldGuardUnanswered !== 'number' || parseWait(`${out.coldGuardUnanswered}`) === undefined)) {
-    out.coldGuardUnanswered = DEFAULTS.coldGuardUnanswered
-  }
-  return out
+  return s as BeatSettings
 }
 
 export const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
@@ -191,13 +175,14 @@ export function spans(text: string, s: Look, tick: number, lit: boolean): Span[]
 }
 
 /** Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. */
-export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number }
+/** `text` writes a value as the reader reads it back exactly: what the menu's custom field is filled with. */
+export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number; text: (n: number) => string }
 
 /**
  * Reads a typed number with an optional unit (`units` maps each to its scale; '' is none), kept
  * when it lands within [min, max]: '35k' → 35000 tokens, '90m' → 1.5 hours.
  */
-function reader(unit: string, units: Record<string, number>, min: number, max: number, isWhole: boolean): Reader {
+function reader(unit: string, units: Record<string, number>, min: number, max: number, isWhole: boolean, text: (n: number) => string): Reader {
   const read = (text: string): number | undefined => {
     const m = /^(\d+(?:\.\d+)?)\s*([a-z%]*)$/i.exec(text.trim().replaceAll(',', ''))
     const scale = m ? units[m[2]!.toLowerCase()] : undefined
@@ -206,11 +191,11 @@ function reader(unit: string, units: Record<string, number>, min: number, max: n
     const v = isWhole ? Math.round(n) : Math.round(n * 100) / 100
     return v >= min && v <= max ? v : undefined
   }
-  return Object.assign(read, { unit, min, max })
+  return Object.assign(read, { unit, min, max, text })
 }
 
-export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true)
-export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, true) // under the hour the cache lives
+export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true, n => (n >= 1e6 ? `${n / 1e6}M` : `${n / 1000}k`)) // 35.5k, never rounded
+export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, true, n => `${n}m`) // under the hour the cache lives
 
 /** A beat interval or a keep-alive time in words: 5m, 2h, 1h 30m. */
 export const minutesText = (m: number) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`)
@@ -244,11 +229,11 @@ export const parseDuration = Object.assign((text: string): number | undefined =>
   if (!m || (m[1] === undefined && m[2] === undefined)) return undefined
   const minutes = Math.round(Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0))
   return minutes >= 5 && minutes <= 2880 ? minutes : undefined
-}, { unit: 'minutes', min: 5, max: 2880 }) satisfies Reader
-export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false)
-export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true)
-export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true)
-export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true) // a cold guard's question left unanswered
+}, { unit: 'minutes', min: 5, max: 2880, text: minutesText }) satisfies Reader
+export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false, n => `${n}h`)
+export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true, n => `${n}%`)
+export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true, n => `${n}ms`)
+export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
 
 /** 184000 → 184k, 1250000 → 1.3M. */
 export const tokens = (n: number) =>
@@ -306,7 +291,7 @@ function lookRows(part: Part, what: string, shown: (s: BeatSettings) => boolean)
     },
     {
       key: k.speed, label: 'Speed', name: `${title} speed`, values: ['slow', 'normal', 'fast'], show: part === 'heart' ? (s: BeatSettings) => s[k.animate] as boolean : moving,
-      fmt: v => (typeof v === 'number' ? `${v}ms a frame` : `${v} · ${FRAME_MS[v as keyof typeof FRAME_MS]}ms`),
+      fmt: v => (typeof v === 'number' ? parseFrameMs.text(v) : `${v} · ${parseFrameMs.text(FRAME_MS[v as keyof typeof FRAME_MS])}`),
       help: `How fast ${what} plays: a speed, or a frame time.`,
       custom: { placeholder: 'e.g. 65ms', parse: parseFrameMs },
     },
@@ -324,7 +309,7 @@ export const TABS: readonly Tab[] = [
     rows: [
       { key: 'defaultOn', label: 'New sessions start', values: [false, true], fmt: onOff, help: 'Whether new sessions start beating. Open sessions keep what they have.' },
       {
-        key: 'interval', label: 'Beat after idle', values: ['auto', 4, 15, 30, 45, 55], fmt: v => (v === 'auto' ? 'auto' : `${v}m`),
+        key: 'interval', label: 'Beat after idle', values: ['auto', 4, 15, 30, 45, 55], fmt: v => (v === 'auto' ? 'auto' : parseMinutes.text(Number(v))),
         help: `How long you're idle before a beat. auto fits your cache: every ${AUTO['1h']}m on a one-hour cache, every ${AUTO['5m']}m on a five-minute one.`,
         custom: { placeholder: 'e.g. 35m', parse: parseMinutes },
       },
@@ -339,14 +324,14 @@ export const TABS: readonly Tab[] = [
     id: 'limits', title: 'Limits',
     rows: [
       {
-        key: 'stopAfterHours', label: 'Stop after idle', values: [1, 4, 8, 24], fmt: v => `${v}h`,
+        key: 'stopAfterHours', label: 'Stop after idle', values: [1, 4, 8, 24], fmt: v => parseHours.text(Number(v)),
         help: 'Beating stops after this long without a message from you. A session with its own keep-alive time (/cachebeat 2h) keeps to that instead.',
         custom: { placeholder: 'e.g. 10h or 90m', parse: parseHours },
       },
       {
         key: 'onCold', label: 'Cache gone cold', values: ['wait', 'stop'],
         fmt: v => (v === 'wait' ? 'start on your next message' : 'stop'),
-        help: 'If the cache goes cold before a beat (your computer slept, or auto found it lasts 5m): start again on your next message, or every 4m on auto; or stop.',
+        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message, or on auto beat on, every 4m once two in a row find it lasts 5m; or stop.',
       },
       {
         key: 'coldGuard', label: 'Cold guard', values: [true, false], fmt: onOff,
@@ -354,13 +339,13 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuardTokens', label: '  chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
-        fmt: v => `${tokens(Number(v))} tokens`,
+        fmt: v => parseTokens.text(Number(v)),
         help: 'The smallest chat the guard asks about: a smaller one is cheap to cache again.',
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
       },
       {
         key: 'coldGuardUnanswered', label: '  if unanswered', values: ['drop', 2, 5, 10], show: s => s.coldGuard,
-        fmt: v => (v === 'drop' ? "don't send (closes after 5m)" : `send after ${v}m`),
+        fmt: v => (v === 'drop' ? "don't send (closes after 5m)" : parseWait.text(Number(v))),
         help: "A question left unanswered: don't send the message (it closes after 5m, so other incoming messages wait at most 5m), or send it after this long.",
         custom: { placeholder: 'e.g. 3m', parse: parseWait },
       },
@@ -369,14 +354,14 @@ export const TABS: readonly Tab[] = [
         help: 'Asks too after /model, while the new model has no cache of this chat: its first message caches it all again.',
       },
       {
-        key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => `${v}%`,
+        key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => parsePercent.text(Number(v)),
         help: 'Beating stops once any of your usage limits reaches this.',
         custom: { placeholder: 'e.g. 85%', parse: parsePercent },
       },
       { key: 'skipSmall', label: 'Skip small chats', values: [false, true], fmt: onOff, help: "Doesn't beat chats smaller than the size below." },
       {
         key: 'skipSmallTokens', label: '  smaller than', values: [10_000, 20_000, 50_000, 100_000],
-        show: s => s.skipSmall, fmt: v => `${tokens(Number(v))} tokens`,
+        show: s => s.skipSmall, fmt: v => parseTokens.text(Number(v)),
         help: 'The smallest chat kept warm.',
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
       },

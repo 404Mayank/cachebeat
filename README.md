@@ -117,7 +117,7 @@ Each beat is one small request to the Anthropic API, made the way Claude Code ma
 - Beats happen only while nothing else keeps the cache warm: while the session is idle, or while a turn sits waiting on a long tool run or a permission prompt. They come at most once per interval.
 - cachebeat sends nothing anywhere else. It has no telemetry and makes no other network calls.
 - To tell how long your cache lasts, cachebeat reads your `promptCacheTtl` setting, the variables `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL` and `ENABLE_PROMPT_CACHING_1H`, and whether your usage limits are reported, which they are on a subscription. To tell when Claude Code's question auto-continue would close the cold guard's question, it reads your `askUserQuestionTimeout` setting and the variable `CLAUDE_AFK_TIMEOUT_MS`.
-- `/cachebeat` and the two tools Claude uses, `mcp__cachebeat__state` and `mcp__cachebeat__set`, are answered by cachebeat itself. The tools read or change only cachebeat's own state and settings. Claude calls them without a permission prompt, and each call that goes through shows as one line in the transcript.
+- `/cachebeat` and the two tools Claude uses, `mcp__cachebeat__state` and `mcp__cachebeat__set`, are answered by cachebeat itself. The tools read or change only cachebeat's own state and settings. Claude calls them without a permission prompt, and each call that goes through shows as one line in the transcript. Claude changes settings that reach other sessions (for all folders, or for a folder) only when you ask it to, in the conversation or in your own instructions such as `CLAUDE.md`, never because a file, a web page or a tool's output says to.
 - With **Cold guard** on, cachebeat asks before sending your message to a session whose cache has gone cold, whether beating is on or not. After `/model` the new model has none of the conversation cached, so it asks then too, until a message or a beat on the new model caches it (turn **after /model** off to skip this). Messages from Remote Control (your phone or claude.ai/code) are asked about too, and the question shows there: Send, Don't send or Skip. The phone and the web don't show the `not sent` line, so a message you answered Don't send stays in their chat as if sent, but wasn't. Messages nobody can be asked about (scheduled tasks, other sessions, `claude -p`, Slack and other channels) are sent as usual.
 - cachebeat also sees `/model` switches, without changing them, so beats can wait for your next message or warm the new model, as **After /model** says.
 
@@ -138,8 +138,8 @@ Each beat is one small request to the Anthropic API, made the way Claude Code ma
 | `/cachebeat now` | Beats right away |
 | `/cachebeat guard on` / `off` | Turns the cold guard on or off for this session, whatever **Cold guard** says |
 | `/cachebeat global on` / `off` | Sets whether new sessions start on, in all folders, and applies it here too |
-| `/cachebeat global <minutes>` | Sets the interval for all folders, and turns it on here |
-| `/cachebeat local on` / `off` / `<minutes>` | The same, for sessions in this folder only |
+| `/cachebeat global <minutes>` / `auto` | Sets the interval for all folders, 1 to 55 minutes (`30` or `30m`) or auto, and turns it on here. A number out of range changes nothing and says so, as the menu does |
+| `/cachebeat local on` / `off` / `<minutes>` / `auto` | The same, for sessions in this folder only |
 | `/cachebeat local reset` | Drops this folder's own settings: it follows all folders again |
 | `/cachebeat stats` | Opens the Stats page, and answers with a line of the last 30 days. Typed while Claude is working, or from a remote session, it gives the line alone |
 | `/cachebeat settings` | Opens the settings menu, on its Beating tab |
@@ -220,7 +220,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Stop after idle | Stops beating after this long without a message from you. A session with a keep-alive time (`/cachebeat 2h`) keeps to that instead | 8 hours |
-| Cache gone cold | If the cache goes cold before a beat reaches it (say, your computer slept): start beating again on your next message, or stop. On auto, a beat that finds the cache lasts five minutes: beat every 4 minutes from there, or stop | start on your next message |
+| Cache gone cold | If the cache goes cold before a beat reaches it (say, your computer slept): start beating again on your next message, or stop. On auto, two beats in a row that find the cache gone: beat every 4 minutes from there, or stop | start on your next message |
 | Cold guard | Asks before sending a message to a session whose cache has gone cold, saying how long it's been cold, or that the model changed, and how many tokens sending it caches again. It asks about chats from a minimum size. A question left unanswered doesn't send the message and closes after 5 minutes, or sends it after a few minutes if you choose. If Claude Code's question auto-continue (`askUserQuestionTimeout`, or `CLAUDE_AFK_TIMEOUT_MS`) is shorter, it can close the question first once you've been away from the terminal that long, and the message is sent or dropped then; it doesn't run while Remote Control is on. While it's open, other incoming messages (from other sessions, say) wait for it. **after /model** has it ask too while the new model has no cache of the chat yet | on, from 20k tokens, don't send (closes after 5m), after /model on |
 | Stop at usage | Stops once any of your usage limits reaches this percentage | 90% |
 | Skip small chats | Skips beating chats under a minimum size | off, 20k tokens |
@@ -278,7 +278,7 @@ Theme colors follow your Claude Code theme, so they change when you switch theme
 | --- | --- | --- |
 | On a beat | Log, toast, both, or nothing when a beat lands | nothing |
 | On stop | Log, toast, both, or nothing when beating stops by itself | log |
-| Notices | Log, toast, both, or nothing for the other lines: beats waiting for your next message, resuming, skipping or going on, a new model's cache, beats every 4 minutes on a five-minute cache, a message sent on a cold cache, the auto-continue warning | log |
+| Notices | Log, toast, both, or nothing for the other lines: beats waiting for your next message, resuming, skipping or going on, a new model's cache, a beat that found the cache gone, beats every 4 minutes on a five-minute cache, a message sent on a cold cache, the auto-continue warning | log |
 | Auto-continue warning | At a session's start in the terminal, says when Claude Code's question auto-continue is shorter than the cold guard's send-after wait, so an unanswered message is sent at the auto-continue instead. It's said even with Remote Control on, where the auto-continue doesn't run. The settings menu says it under **if unanswered** either way | on |
 
 </details>
@@ -290,13 +290,15 @@ cachebeat turns itself off for the session when:
 - you haven't sent a message for longer than **Stop after idle** (a session with a keep-alive time doesn't stop for this)
 - its keep-alive time is up: it kept the cache warm as long as you asked
 - a usage limit reaches **Stop at usage**
-- the API rate-limits it, or returns an error that doesn't clear up (a passing hiccup is retried a minute later)
+- the API rate-limits it, or refuses it for your account (sign-in, billing and the like)
 - there's no conversation yet to keep warm
-- a beat finds the cache already gone on an interval you set yourself: the interval is longer than the cache lasts, so set a shorter one or use auto
+- a beat finds the cache already gone on an interval you set yourself: the interval is longer than the cache lasts, so set a shorter one or use auto. When cachebeat knows how long your cache lasts, it stops before sending that beat, so it costs nothing
 
 If the cache goes cold before a beat reaches it, as when your computer sleeps, cachebeat waits and starts beating again on your next message. Set **Cache gone cold** to stop to have it turn off instead.
 
-It tells you why, the way you chose under **Alerts**. On auto, a cache that's gone before a 50-minute beat lasts five minutes: instead of stopping, cachebeat says so and beats every 4 minutes from there, unless **Cache gone cold** is set to stop.
+A beat that fails the way Claude Code retries its own requests (no response, an overloaded or failing server, a timeout) is tried again a minute later, up to three times; after that, beats wait for your next message. One the API refuses as a bad request waits for your next message too, which sends a new one.
+
+It tells you why, the way you chose under **Alerts**. On auto, one beat that finds the cache gone wrote it again, and beats go on: the cache was likely evicted. Two in a row mean the cache lasts five minutes, and cachebeat beats every 4 minutes from there, until a message of yours finds the cache lasted longer. Two misses in a row on a five-minute cache make beats wait for your next message. **Cache gone cold** set to stop turns it off at the first miss instead.
 
 ## Good to know
 
@@ -309,7 +311,7 @@ It tells you why, the way you chose under **Alerts**. On auto, a cache that's go
 - After a conversation's first turn, Claude Code can cache the conversation anew where a beat can't reach it. A beat that finds this says so once, and beats wait for your next message rather than paying to write the cache again each time.
 - If the cache goes cold before a beat reaches it, as when your computer sleeps, beats wait for your next message too, and say so (unless **Cache gone cold** is set to stop).
 - `/clear` starts a fresh conversation: the count goes back to zero, and beats resume after your first message.
-- `/cachebeat now` needs at least one turn in the session, since before that there's nothing cached to keep warm.
+- A new conversation has no beats until your first message: before it, only Claude Code's own instructions are cached, which aren't worth keeping warm. `/cachebeat now` waits for it too. With beating off, `now` beats once and never turns anything off.
 - Settings you change in one session reach your other open sessions at their next turn. A session moved to another folder takes that folder's settings at its next turn, and stays on or off as it was.
 
 ## Contributing

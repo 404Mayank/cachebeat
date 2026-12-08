@@ -5,7 +5,7 @@ import { TTL_MS, viewOf } from './cache'
 import type { CacheFacts, CacheView } from './cache'
 import { cells, loopIndex, slotText, slotWidths, statusFrame, variant } from './animations'
 import { PANE, cut, paint, settingsPane, shown, statusText } from './pane'
-import { AUTO, DEFAULTS, PAGES, READ_ONLY, TABS, changed, fmt, secondsText, frameMs, glyphs, isLit, isObject, lookOf, minutesText, normalize, normalizeOwn, parseDuration, rowOf, spans, tabBeside, tokens } from './settings'
+import { AUTO, DEFAULTS, PAGES, READ_ONLY, TABS, changed, fmt, secondsText, frameMs, glyphs, isLit, isObject, lookOf, minutesText, normalize, normalizeOwn, parseDuration, parseMinutes, rowOf, spans, tabBeside, tokens } from './settings'
 import type { Span, Value } from './settings'
 import { ratiosOf, sameModel } from './prices'
 import { usageName } from './status'
@@ -35,13 +35,13 @@ const focusAtom = atom({ plugin: 'cachebeat', key: 'focus' } as const, '')
 
 const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
-  isCacheShort: false, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
+  isCacheShort: false, missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
   guard: null, stats: {},
 }
 let s: Saved = { ...fresh }
 
 /** A saved state as this version reads it: the keys it has, so one a past version saved (the per-session `idle`) is dropped. */
-export const restored = (prev: Saved): Saved => ({ ...fresh, ...Object.fromEntries(Object.entries(prev).filter(([k]) => k in fresh)) })
+export const restored = (prev: Saved): Saved => ({ ...fresh, ...Object.fromEntries(Object.entries(prev).filter(([k]) => Object.hasOwn(fresh, k))) })
 let cfg: BeatSettings = DEFAULTS // as they apply here: this folder's own over those for all folders
 let global: BeatSettings = DEFAULTS // the settings for all folders
 let root = '' // this session's folder: where it started, or where /cd or a worktree move took it
@@ -84,6 +84,7 @@ let rowPending = false // the turn just ended: its closing row is the next new o
 let isStatusOnBand = false // the desktop draws no closing row: the band above the prompt carries the countdown
 let paneSurface = 'terminal' // where the settings pane last drew: the terminal's keys are walked here, a desktop's its own
 let ttl: Ttl = '1h' // the main conversation's cache lifetime, as last read
+let isTtlSet = false // that lifetime was chosen (a variable, the setting, or no subscription), not guessed from usage crossing into credits
 let autoContinue: number | null = null // Claude Code's question auto-continue, in ms, as last read; null: it doesn't auto-continue
 let scheduling = 0 // counts schedule() calls: one still awaiting when a newer starts leaves the timer to it
 let isCovered = false // the keep-alive time is set and the cache outlives it, so schedule() armed no beat
@@ -119,6 +120,7 @@ const isSet = (v: string | undefined) => v !== undefined && /^(1|true|yes|on)$/i
  * usage credits, an API key or a cloud provider (code.claude.com/docs/en/prompt-caching).
  */
 async function cacheTtl($: EngineInterface): Promise<Ttl> {
+  isTtlSet = true
   if (isSet(await $.env.get('FORCE_PROMPT_CACHING_5M'))) return '5m'
   const chosen = (v: unknown) => (v === '5m' || v === '1h' ? v : undefined)
   const fromEnv = chosen(await $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL'))
@@ -129,7 +131,10 @@ async function cacheTtl($: EngineInterface): Promise<Ttl> {
   if (isSet(await $.env.get('ENABLE_PROMPT_CACHING_1H'))) return '1h'
   // rate-limit windows are reported on a subscription alone; one used up means usage credits are paying
   const { rateLimits } = await $.session.usage()
-  return rateLimits.length > 0 && rateLimits.every(l => l.percentUsed < 100) ? '1h' : '5m'
+  if (rateLimits.length === 0) return '5m' // an API key or a cloud provider
+  // a subscription: credits are a guess from a window at 100%, so a beat is what tells
+  isTtlSet = false
+  return rateLimits.every(l => l.percentUsed < 100) ? '1h' : '5m'
 }
 
 /**
@@ -542,8 +547,30 @@ function armStep($: EngineInterface, call: number, now: number) {
   const at = Math.min(s.nextAt ?? Infinity, s.keepUntil ?? Infinity)
   if (at === Infinity) return
   const wait = Math.min(STEP, Math.max(0, at - now))
-  timer = $.clock.after(wait, () => void wallCheck($, call))
+  timer = $.clock.after(wait, () => void checkSafely($, call))
 }
+
+let isFaultSaid = false // a step check that threw was said once: said again only after a beat or a turn goes through
+
+/**
+ * A step check whose error would otherwise end the chain, with no timer left and the line still counting: said once,
+ * and checked again a minute later. The cold and Stop after idle checks still bound how long that goes on.
+ */
+async function checkSafely($: EngineInterface, call: number) {
+  try {
+    await wallCheck($, call)
+  } catch (err) {
+    if (!isFaultSaid) $.ui.log(`cachebeat: a beat check failed (${err instanceof Error ? err.message : String(err)}); trying again in a minute`)
+    isFaultSaid = true
+    if (call !== scheduling || !s.enabled) return
+    timer?.cancel()
+    timer = $.clock.after(RETRY, () => void checkSafely($, call))
+  }
+}
+
+/** Runs `job` from a timer, where nothing awaits it: a failure is logged rather than dropped. */
+const later = ($: EngineInterface, job: () => Promise<unknown>) => () =>
+  void job().catch(err => $.ui.log(`cachebeat: ${err instanceof Error ? err.message : String(err)}`))
 
 /**
  * The keep-alive time is up: this session turns off. It says "kept warm" only when the cache did last to the time;
@@ -654,6 +681,10 @@ async function pause($: EngineInterface, why: string, said: string) {
 const MODEL_CHANGED = 'the model changed'
 const COLD = 'the cache went cold'
 const REWOUND = 'the conversation was rewound'
+const REFUSED = 'the API refused the beat'
+const FAILING = 'beats kept failing'
+const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
+let retries = 0 // the failed beats in a row since the cache was last read or written
 // nothing of a resumed conversation is cached in this process, and Claude Code may warn it's uncached before the next
 // message re-reads it: a beat would pay for that re-read before the user chose to
 const RESUMED = 'this conversation was resumed'
@@ -751,8 +782,10 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const warmedAt = s.lastWarm
   // from the user's last message: a turn's start, or its end for one begun before cachebeat saw it
   const lastWord = Math.max(s.lastReal ?? now, s.asked ?? -Infinity)
+  // a beat asked for by hand while off (/cachebeat now) stops nothing: it says why none was sent
+  const end = (why: string) => (s.enabled ? stop($, why) : Promise.resolve(`${why}; no beat sent`))
   // a keep-alive time is what the user asked for, up to 48 hours: Stop after idle doesn't apply while one is set
-  if (s.keepUntil === null && now - lastWord >= cfg.stopAfterHours * 60 * MIN) return stop($, `${cfg.stopAfterHours}h since your last message`)
+  if (s.enabled && s.keepUntil === null && now - lastWord >= cfg.stopAfterHours * 60 * MIN) return end(`${cfg.stopAfterHours}h since your last message`)
   // A cache past its lifetime is cold when this beat is late (a sleeping or stalled process, or retries), or when the
   // interval is shorter than the lifetime, so an on-time beat came before it lapsed. Only an on-time beat on an interval
   // as long as the lifetime or longer finds it gone by design: that is "not served" below.
@@ -760,12 +793,19 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // credits since would read a warm one-hour cache as five minutes. A custom interval never reads it there unless a keep-alive time is set
   if (cfg.interval !== 'auto') ttl = await cacheTtl($)
   const isLate = since > idle() + 2 * STEP
-  const mayBeCold = isLate || idle() < TTL_MS[s.isCacheShort ? '5m' : ttl]
+  const outlives = idle() >= TTL_MS[lifetime()] // an on-time beat comes after the cache would lapse
+  // a lifetime that was chosen, or that beats found, is known: an interval outliving it would write the whole conversation
+  // for nothing. One guessed from usage crossing into credits may be wrong, and the beat is what tells
+  const mayBeCold = isLate || !outlives || isTtlSet || s.isCacheShort
   if (since >= MAX_TTL || (mayBeCold && viewOf(cacheFacts(null), now).state === 'cold')) {
     const said = `the cache went cold (${fmt(since)} since it was last read)`
     // asked for by hand with beating off (/cachebeat now): nothing to pause or stop
     if (!s.enabled) return `${said}; no beat sent`
-    if (cfg.onCold === 'stop') return stop($, said)
+    // every on-time beat would find it so: no beat is sent, and waiting for the next turn would only meet it again
+    if (outlives && !isLate && since < MAX_TTL) {
+      return end(`beating every ${fmt(idle())} outlasts this session's ${fmt(TTL_MS[lifetime()])} cache; set Beat after idle under ${fmt(TTL_MS[lifetime()])}, or to auto`)
+    }
+    if (cfg.onCold === 'stop') return end(said)
     await pause($, COLD, said)
     return `beats wait for your next turn: ${said}`
   }
@@ -773,7 +813,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const full = rateLimits.find(l => l.percentUsed >= cfg.stopAtUsage)
   if (full) {
     const kind = usageName(full.kind)
-    return stop($, cfg.stopAtUsage >= 100 ? `${kind} usage limit reached` : `${kind} usage at ${full.percentUsed}%, past ${cfg.stopAtUsage}%`)
+    return end(cfg.stopAtUsage >= 100 ? `${kind} usage limit reached` : `${kind} usage at ${full.percentUsed}%, past ${cfg.stopAtUsage}%`)
   }
   if (await smallContext($)) {
     await schedule($) // says so, and waits for a turn to grow it
@@ -809,9 +849,35 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // /clear or /resume while it was on its way: what it read was the conversation left behind's, none of this one's
   if (era !== convs) return 'the conversation changed while the beat was on its way; its answer is set aside'
   if (!r.isAnswered && r.reason !== 'empty-reply') {
-    if (r.reason === 'nothing-to-fork') return stop($, 'nothing to keep warm')
-    const isTransient = r.reason === 'aborted' || r.error === 'overloaded' || r.error === 'server_error' || r.status === null
-    if (!isTransient) return stop($, r.error === 'rate_limit' ? 'rate limited' : `API error (${r.error})`)
+    if (r.reason === 'nothing-to-fork') return end('nothing to keep warm')
+    const kind = r.reason === 'api-error' ? r.error : r.reason
+    // a fork whose first request was served read the cache before the failure: warm from it, and a retry would pay again
+    const read = r.usage.cache_read_input_tokens
+    if (read > MISSED) {
+      warmFrom(sentAt)
+      await countDay($, beatAdd(model, lifetime(), read, r.usage.cache_creation_input_tokens, false))
+      await schedule($)
+      return `${kind} after the cache was read; it counts as kept warm`
+    }
+    // retried as Claude Code retries a request: no response, a timeout or conflict (408, 409), a server error or overload.
+    // Never a refusal (auth, billing, a bad request), which the same request would meet again
+    const isTransient = r.reason === 'aborted' || r.error === 'overloaded' || r.error === 'server_error'
+      || (r.error === 'unknown' && (r.status === null || r.status === 408 || r.status === 409 || r.status >= 500))
+    if (!isTransient) {
+      // the request as last sent is at fault, not the account: the next turn sends another, and beats go on from it
+      if (r.error === 'invalid_request' || r.error === 'model_not_found') {
+        const said = `the API refused the beat (${r.status ?? 'no status'} ${r.error})`
+        await pause($, REFUSED, said)
+        return `beats wait for your next turn: ${said}`
+      }
+      return end(r.error === 'rate_limit' ? 'rate limited' : `API error (${r.error})`)
+    }
+    // a few tries, as Claude Code makes: past them the API isn't coming back soon, and the next turn starts beats again
+    if (s.enabled && ++retries > MAX_RETRIES) {
+      const said = `${kind} ${MAX_RETRIES + 1} times in a row`
+      await pause($, FAILING, said)
+      return `beats wait for your next turn: ${said}`
+    }
     // a request sent meanwhile warmed the cache: no retry, the next beat counts from it. That request's own schedule() may
     // have come due while this beat was on its way, and the guard above dropped the beat it brought: set it again here
     const isWarmedSince = s.lastWarm !== warmedAt
@@ -858,16 +924,32 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // read: no sign the cache lapsed
   if (got < wrote && wasIdle) {
     const why = `the cache was not served (${got.toLocaleString()} read, ${wrote.toLocaleString()} written)`
-    await countDay($, beatAdd(model, lifetime(), got, wrote, false)) // what it cost, though no beat of the count
+    // stamped before any await: the claim is released, and a beat entering meanwhile must count from this one
+    warmFrom(sentAt)
+    const shortBefore = lifetime()
+    await countDay($, beatAdd(model, shortBefore, got, wrote, false)) // what it cost, though no beat of the count
     // under auto, a cache gone before an hour's interval lives five minutes, whatever the signs said:
     // this beat wrote it afresh, so beat at that from here, unless a cache gone cold is to stop beating
-    if (cfg.interval !== 'auto' || s.isCacheShort || ttl === '5m' || cfg.onCold === 'stop') return stop($, why)
-    s.isCacheShort = true
-    warmFrom(sentAt)
-    tell($, `${why}: this session's cache lasts 5 minutes, so beats come every ${AUTO['5m']}m`)
-    await schedule($)
-    return `${why}; beating every ${AUTO['5m']}m`
+    if (cfg.interval !== 'auto' || cfg.onCold === 'stop') return end(why)
+    // the beat wrote the cache afresh, so it is warm from here. One miss is an eviction, or a prefix that changed; a
+    // second in a row on an hour's cache means it lasts five minutes, and on a five-minute one that beats aren't reaching it
+    s.missed++
+    if (s.missed === 1) {
+      tell($, `${why}: it was written afresh, and beats go on`)
+      await schedule($)
+      return `${why}; beats go on`
+    }
+    if (lifetime() === '1h') {
+      s.isCacheShort = true
+      tell($, `${why} again: this session's cache lasts 5 minutes, so beats come every ${AUTO['5m']}m`)
+      await schedule($)
+      return `${why}; beating every ${AUTO['5m']}m`
+    }
+    await pause($, COLD, why)
+    return `beats wait for your next turn: ${why}`
   }
+  s.missed = 0
+  isFaultSaid = false
   warmFrom(sentAt)
   // what the conversation's cache holds: a fork that tried a tool asks twice, and its usage counts both reads
   s.lastRead = cached > 0 ? Math.min(got, cached) : got
@@ -891,25 +973,29 @@ function scheduledBeat($: EngineInterface) {
 /** A beat asked for by hand: never one that would switch cachebeat off for having nothing to fork. */
 function beatNow($: EngineInterface) {
   if (busy) return Promise.resolve('a turn is running; the beat waits for it to end')
-  return s.lastReal === null ? Promise.resolve('nothing to keep warm until this session has a turn') : beat($)
+  // nothing cached yet (a new conversation, or a first message stopped before its request): a beat would write it all
+  if (s.lastWarm === null) return Promise.resolve(`nothing to keep warm yet: beats start after your ${firstOrNext()} message`)
+  return beat($)
 }
 
 const every = () => `every ${fmt(idle())} idle`
+/** A conversation with nothing cached and no message yet waits for its first; one whose message cached nothing, its next. */
+const firstOrNext = () => (s.lastWarm === null && s.turns === 0 && s.lastReal === null && s.paused === null ? 'first' : 'next') // a resumed one has messages
 const when = (ms: number | undefined) =>
   s.small ? `beats skip: ${s.small}`
-  : ms === undefined ? (stepping ? 'counts from when the request on its way was sent' : busy ? 'starts after this turn' : isCovered ? 'no beat needed' : 'starts after your next turn')
+  : ms === undefined ? (stepping ? 'counts from when the request on its way was sent' : busy ? 'starts after this turn' : isCovered ? 'no beat needed' : `starts after your ${firstOrNext() === 'first' ? 'first message' : 'next turn'}`)
   : `next beat ${untilNext(ms)}`
 
 /** Where the interval comes from: this folder's own, or the settings for all folders. */
 const intervalFrom = () => (own.interval !== undefined ? 'folder' : 'all folders')
 
-const isWhole = (word: string) => /^\d+$/.test(word)
 
 /**
  * A request sent at `at` read or wrote the cache. Its lifetime runs from a request's start, not the end of its answer,
  * so that is the time kept: the latest of them, as a beat can be answered after a request sent later than it.
  */
 const warmFrom = (at: number) => {
+  retries = 0
   s.lastWarm = Math.max(s.lastWarm ?? at, at)
 }
 
@@ -918,6 +1004,7 @@ const warmFrom = (at: number) => {
  * request's own model, not the session's once it is answered: a /model landing while it was on its way names another.
  */
 function markWarm(sentAt: number, model: string) {
+  isFaultSaid = false
   warmFrom(sentAt)
   s.warmModel = model
   s.paused = null
@@ -936,8 +1023,6 @@ async function anotherConversation($: EngineInterface) {
   await syncSettings($)
 }
 
-/** Minutes typed, kept under the hour the cache lives. */
-const minutesOf = (word: string) => Math.min(55, Math.max(1, Math.round(Number(word))))
 
 /** Where the paths of folders are shown cut to, in answers and in the menu alike. */
 const PATH = 24
@@ -986,13 +1071,17 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined) 
     await changeSettings($, { drop: 'all' })
     return `${where} follows all folders again · ${session()}`
   }
-  const isMinutes = word !== undefined && isWhole(word)
+  // the interval as the menu takes it: 1 to 55 minutes, a unit or none, or auto. Out of range it changes nothing and
+  // says why, as the menu does: the setting holds what was typed or nothing
+  const isMinutes = word !== undefined && (word === 'auto' || /^\d/.test(word))
+  const interval = !isMinutes ? undefined : word === 'auto' ? 'auto' : parseMinutes(word)
+  if (isMinutes && interval === undefined) return `nothing changed: Beat after idle takes ${parseMinutes.min}–${parseMinutes.max} minutes, or auto, not "${word}"`
   const wasOn = s.enabled
   if (word !== 'on' && word !== 'off' && !isMinutes) {
-    if (to === 'global') return `${where}: ${listed({ defaultOn: global.defaultOn, interval: global.interval })} · usage: /cachebeat global on|off|<minutes>`
-    return `${where}: ${Object.keys(own).length ? listed(own) : 'follows all folders'} · usage: /cachebeat local on|off|<minutes>|reset`
+    if (to === 'global') return `${where}: ${listed({ defaultOn: global.defaultOn, interval: global.interval })} · usage: /cachebeat global on|off|<minutes>|auto`
+    return `${where}: ${Object.keys(own).length ? listed(own) : 'follows all folders'} · usage: /cachebeat local on|off|<minutes>|auto|reset`
   }
-  const patch: Partial<BeatSettings> = isMinutes ? { interval: minutesOf(word) } : { defaultOn: word === 'on' }
+  const patch: Partial<BeatSettings> = interval !== undefined ? { interval } : { defaultOn: word === 'on' }
   if (word === 'off') {
     await setSettings($, patch, to)
     if (s.enabled) await stop($)
@@ -1002,9 +1091,10 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined) 
   const kept = to === 'global' && own[key] !== undefined ? ` · this folder keeps ${shown(rowOf(key)!.row, own[key]!, cfg)}` : ''
   // this session as it now is: `now` where the command turned it on or off, its interval unless it's the one just saved
   const now = s.enabled === wasOn ? '' : 'now '
-  const sameInterval = isMinutes && idle() === minutesOf(word) * MIN
+  const sameInterval = isMinutes && cfg.interval === interval // not when this folder keeps its own
   const state = s.enabled ? `${now}on${sameInterval ? '' : `, ${every()}`}` : `${now}off`
-  return `${where}: ${isMinutes ? `every ${patch.interval}m idle` : `new sessions start ${word}`}${kept} · this session: ${state}`
+  const saved = interval === 'auto' ? `auto, every ${fmt(AUTO[lifetime()] * MIN)} idle` : `every ${interval}m idle`
+  return `${where}: ${isMinutes ? saved : `new sessions start ${word}`}${kept} · this session: ${state}`
 }
 
 /** What the tools answer: this session's beating, the settings as they apply here, and this folder's own. */
@@ -1017,7 +1107,7 @@ async function sessionOf($: EngineInterface, now: number) {
     : stepping ? `${fmt(idle())} after the request on its way was sent`
     : busy ? 'after this turn'
     : isCovered ? 'none needed'
-    : 'after the next turn'
+    : firstOrNext() === 'first' ? 'after the first message' : 'after the next turn'
   const from = intervalFrom()
   const mine = sumOf([s.stats], new Set(Object.keys(s.stats)))
   return {
@@ -1321,7 +1411,7 @@ async function askCold($: EngineInterface, text: string, wait: 'drop' | number) 
 }
 
 const OPENED = 'settings opened'
-const USAGE = 'usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes · local reset'
+const USAGE = 'usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset'
 
 export const register: Register = on => {
   // also runs after every reload: pick up where the last load left off
@@ -1341,7 +1431,7 @@ export const register: Register = on => {
       // a new process with a conversation already in it: --resume, --continue. Claude Code's hint on it may come before
       // this or after, and is applied once both are in. The line waits for it, and is said once the conversation is drawn
       await restoreConversation($, id)
-      $.clock.after(SETTLE, () => void sayResumed($))
+      $.clock.after(SETTLE, later($, () => sayResumed($)))
     } else {
       // a reload keeps this session's choice; a new session starts as its folder's settings say
       s = prev ? restored(prev) : { ...fresh, enabled: cfg.defaultOn }
@@ -1371,10 +1461,13 @@ export const register: Register = on => {
 
   // a /clear goes on under a new session, with no session.start and its state empty: a new
   // conversation, so it starts its count afresh, keeping whether this session beats and how often
+  // The hand-over comes before next(e): Claude Code bounds a session's end (1.5s by default) and goes on to the new
+  // conversation's SessionStart once that runs out, so a hand-over after a slow or cut next(e) would land after it, and
+  // wipe the new conversation's id (no record written again) or never run (the new record holding the old counts)
   on('session.end', { reason: 'clear' }, async ($, e, next) => {
-    const r = await next(e)
     keepAs(null) // the record left behind keeps what it had: the new conversation's id comes with its start
     await anotherConversation($)
+    const r = await next(e)
     await schedule($)
     return r
   })
@@ -1382,11 +1475,11 @@ export const register: Register = on => {
   // /resume within a session: another conversation takes this one's place, with no session.start. A line logged here
   // would land in the conversation left behind: the resumed one's start says it
   on('session.end', { reason: 'resume' }, async ($, e, next) => {
-    const r = await next(e)
     keepAs(null) // the record left behind keeps what it had: the resumed conversation's own is read at its start
     await anotherConversation($)
     s.paused = RESUMED
     isResumeUnsaid = true
+    const r = await next(e)
     await schedule($)
     return r
   })
@@ -1409,7 +1502,7 @@ export const register: Register = on => {
         seedFromResume(hint)
         await schedule($)
         // the resumed conversation is drawn once this hook settles: a line logged before that is drawn over
-        $.clock.after(SETTLE, () => void sayResumed($))
+        $.clock.after(SETTLE, later($, () => sayResumed($)))
       } else if (isRestored) await takeHint($, hint)
       else resumeHint = hint // --resume, --continue, a fork: session.start is still restoring, and applies it
     }
@@ -1500,7 +1593,11 @@ export const register: Register = on => {
     const asked = rest.join('')
     if (/^\d/.test(asked)) {
       // a number alone was the interval of this session, before the interval became a setting: it changes nothing now
-      if (isWhole(asked)) return { text: `nothing changed: add a unit, like 30m · interval: /cachebeat global ${minutesOf(asked)}` }
+      if (/^\d+$/.test(asked)) {
+        const minutes = parseMinutes(asked)
+        const interval = minutes === undefined ? `/cachebeat global <${parseMinutes.min}–${parseMinutes.max}>` : `/cachebeat global ${minutes}`
+        return { text: `nothing changed: add a unit, like 30m · interval: ${interval}` }
+      }
       const keep = parseDuration(asked)
       if (keep === undefined) return { text: `nothing changed: /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m, not "${rest.join(' ')}".` }
       return { text: `this session: ${await turnOn($, undefined, keep)}` }
@@ -1593,7 +1690,7 @@ export const register: Register = on => {
       if (cfg.onModelSwitch === 'wait') {
         await pause($, MODEL_CHANGED, 'the new model has no cache yet')
         // the switch takes effect once this hook settles: a switch back finds the warmed model then
-        $.clock.after(SETTLE, () => void resumeIfWarmed($))
+        $.clock.after(SETTLE, later($, () => resumeIfWarmed($)))
       } else if (s.enabled) tell($, "the next beat writes the new model's cache")
     }
     return r
@@ -1657,6 +1754,14 @@ export const register: Register = on => {
         // request, or its end
         resent = got + MISSED < cached
         const wasCached = cached
+        // a request reading the whole cache more than five minutes after it was last read: it lasts longer than five
+        // minutes, whatever the beats that missed it found
+        if (s.isCacheShort && s.lastWarm !== null && sentAt - s.lastWarm > TTL_MS['5m'] + STEP && wasCached > 0 && !resent && got > MISSED
+          && s.warmModel !== null && sameModel(e.model, s.warmModel)) {
+          s.isCacheShort = false
+          s.missed = 0
+          tell($, `the cache outlasted 5 minutes: beats go back to every ${fmt(idle())}`)
+        }
         cached = got + wrote
         markWarm(sentAt, e.model)
         isTurnWarmed = true
