@@ -311,7 +311,7 @@ It tells you why, the way you chose under **Alerts**. On auto, one beat that fin
 - After a conversation's first turn, Claude Code can cache the conversation anew where a beat can't reach it. A beat that finds this says so once, and beats wait for your next message rather than paying to write the cache again each time.
 - If the cache goes cold before a beat reaches it, as when your computer sleeps, beats wait for your next message too, and say so (unless **Cache gone cold** is set to stop).
 - `/clear` starts a fresh conversation: the count goes back to zero, and beats resume after your first message.
-- `/cachebeat now` needs a turn that sent a request in this conversation, since before that there's nothing cached to keep warm. With beating off, it beats once and never turns anything off.
+- A new conversation has no beats until your first message: before it, only Claude Code's own instructions are cached, which aren't worth keeping warm. `/cachebeat now` waits for it too. With beating off, `now` beats once and never turns anything off.
 - Settings you change in one session reach your other open sessions at their next turn. A session moved to another folder takes that folder's settings at its next turn, and stays on or off as it was.
 
 ## Contributing

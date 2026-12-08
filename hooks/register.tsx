@@ -973,16 +973,17 @@ function scheduledBeat($: EngineInterface) {
 /** A beat asked for by hand: never one that would switch cachebeat off for having nothing to fork. */
 function beatNow($: EngineInterface) {
   if (busy) return Promise.resolve('a turn is running; the beat waits for it to end')
-  if (s.lastReal === null) return Promise.resolve('nothing to keep warm until this session has a turn')
-  // a turn stopped before its first request cached nothing: a beat would write the whole conversation
-  if (s.lastWarm === null) return Promise.resolve('nothing to keep warm until a request has cached this conversation')
+  // nothing cached yet (a new conversation, or a first message stopped before its request): a beat would write it all
+  if (s.lastWarm === null) return Promise.resolve(`nothing to keep warm yet: beats start after your ${firstOrNext()} message`)
   return beat($)
 }
 
 const every = () => `every ${fmt(idle())} idle`
+/** A conversation with nothing cached and no message yet waits for its first; one whose message cached nothing, its next. */
+const firstOrNext = () => (s.lastWarm === null && s.turns === 0 && s.lastReal === null && s.paused === null ? 'first' : 'next') // a resumed one has messages
 const when = (ms: number | undefined) =>
   s.small ? `beats skip: ${s.small}`
-  : ms === undefined ? (stepping ? 'counts from when the request on its way was sent' : busy ? 'starts after this turn' : isCovered ? 'no beat needed' : 'starts after your next turn')
+  : ms === undefined ? (stepping ? 'counts from when the request on its way was sent' : busy ? 'starts after this turn' : isCovered ? 'no beat needed' : `starts after your ${firstOrNext() === 'first' ? 'first message' : 'next turn'}`)
   : `next beat ${untilNext(ms)}`
 
 /** Where the interval comes from: this folder's own, or the settings for all folders. */
@@ -1106,7 +1107,7 @@ async function sessionOf($: EngineInterface, now: number) {
     : stepping ? `${fmt(idle())} after the request on its way was sent`
     : busy ? 'after this turn'
     : isCovered ? 'none needed'
-    : 'after the next turn'
+    : firstOrNext() === 'first' ? 'after the first message' : 'after the next turn'
   const from = intervalFrom()
   const mine = sumOf([s.stats], new Set(Object.keys(s.stats)))
   return {

@@ -194,7 +194,7 @@ function reader(unit: string, units: Record<string, number>, min: number, max: n
   return Object.assign(read, { unit, min, max, text })
 }
 
-export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true, n => `${n / 1000}k`) // 35.5k, never rounded
+export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true, n => (n >= 1e6 ? `${n / 1e6}M` : `${n / 1000}k`)) // 35.5k, never rounded
 export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, true, n => `${n}m`) // under the hour the cache lives
 
 /** A beat interval or a keep-alive time in words: 5m, 2h, 1h 30m. */
@@ -291,7 +291,7 @@ function lookRows(part: Part, what: string, shown: (s: BeatSettings) => boolean)
     },
     {
       key: k.speed, label: 'Speed', name: `${title} speed`, values: ['slow', 'normal', 'fast'], show: part === 'heart' ? (s: BeatSettings) => s[k.animate] as boolean : moving,
-      fmt: v => (typeof v === 'number' ? `${v}ms a frame` : `${v} · ${FRAME_MS[v as keyof typeof FRAME_MS]}ms`),
+      fmt: v => (typeof v === 'number' ? parseFrameMs.text(v) : `${v} · ${parseFrameMs.text(FRAME_MS[v as keyof typeof FRAME_MS])}`),
       help: `How fast ${what} plays: a speed, or a frame time.`,
       custom: { placeholder: 'e.g. 65ms', parse: parseFrameMs },
     },
@@ -309,7 +309,7 @@ export const TABS: readonly Tab[] = [
     rows: [
       { key: 'defaultOn', label: 'New sessions start', values: [false, true], fmt: onOff, help: 'Whether new sessions start beating. Open sessions keep what they have.' },
       {
-        key: 'interval', label: 'Beat after idle', values: ['auto', 4, 15, 30, 45, 55], fmt: v => (v === 'auto' ? 'auto' : `${v}m`),
+        key: 'interval', label: 'Beat after idle', values: ['auto', 4, 15, 30, 45, 55], fmt: v => (v === 'auto' ? 'auto' : parseMinutes.text(Number(v))),
         help: `How long you're idle before a beat. auto fits your cache: every ${AUTO['1h']}m on a one-hour cache, every ${AUTO['5m']}m on a five-minute one.`,
         custom: { placeholder: 'e.g. 35m', parse: parseMinutes },
       },
@@ -324,7 +324,7 @@ export const TABS: readonly Tab[] = [
     id: 'limits', title: 'Limits',
     rows: [
       {
-        key: 'stopAfterHours', label: 'Stop after idle', values: [1, 4, 8, 24], fmt: v => `${v}h`,
+        key: 'stopAfterHours', label: 'Stop after idle', values: [1, 4, 8, 24], fmt: v => parseHours.text(Number(v)),
         help: 'Beating stops after this long without a message from you. A session with its own keep-alive time (/cachebeat 2h) keeps to that instead.',
         custom: { placeholder: 'e.g. 10h or 90m', parse: parseHours },
       },
@@ -339,13 +339,13 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuardTokens', label: '  chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
-        fmt: v => `${tokens(Number(v))} tokens`,
+        fmt: v => parseTokens.text(Number(v)),
         help: 'The smallest chat the guard asks about: a smaller one is cheap to cache again.',
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
       },
       {
         key: 'coldGuardUnanswered', label: '  if unanswered', values: ['drop', 2, 5, 10], show: s => s.coldGuard,
-        fmt: v => (v === 'drop' ? "don't send (closes after 5m)" : `send after ${v}m`),
+        fmt: v => (v === 'drop' ? "don't send (closes after 5m)" : parseWait.text(Number(v))),
         help: "A question left unanswered: don't send the message (it closes after 5m, so other incoming messages wait at most 5m), or send it after this long.",
         custom: { placeholder: 'e.g. 3m', parse: parseWait },
       },
@@ -354,14 +354,14 @@ export const TABS: readonly Tab[] = [
         help: 'Asks too after /model, while the new model has no cache of this chat: its first message caches it all again.',
       },
       {
-        key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => `${v}%`,
+        key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => parsePercent.text(Number(v)),
         help: 'Beating stops once any of your usage limits reaches this.',
         custom: { placeholder: 'e.g. 85%', parse: parsePercent },
       },
       { key: 'skipSmall', label: 'Skip small chats', values: [false, true], fmt: onOff, help: "Doesn't beat chats smaller than the size below." },
       {
         key: 'skipSmallTokens', label: '  smaller than', values: [10_000, 20_000, 50_000, 100_000],
-        show: s => s.skipSmall, fmt: v => `${tokens(Number(v))} tokens`,
+        show: s => s.skipSmall, fmt: v => parseTokens.text(Number(v)),
         help: 'The smallest chat kept warm.',
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
       },

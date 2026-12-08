@@ -199,8 +199,8 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
             key="custom"
             label={`${isCustom ? '●' : ' '} ${'custom'.padEnd(LABEL)}`}
             placeholder={row.custom.placeholder}
-            // as its reader reads it back, so Enter on it unchanged keeps the value: not the list's wording (35.5k, not 36k tokens)
-            value={isCustom ? row.custom.parse.text(s[key] as number) : v.customs[key] !== undefined ? row.custom.parse.text(v.customs[key] as number) : ''}
+            // a value reads as it is typed, so Enter on it unchanged keeps it
+            value={isCustom ? shown(row, s[key], s) : v.customs[key] !== undefined ? shown(row, v.customs[key]!, s) : ''}
             submitLabel="set"
             onSubmit={text => {
               const r = row.custom!.parse
