@@ -699,13 +699,17 @@ const MISSED = 1000
  */
 async function tailOf($: EngineInterface) {
   const messages = await $.session.messages()
-  return `${messages.length}:${hashOf(messages.slice(-3))}`
+  return `${TAIL}:${messages.length}:${hashOf(messages.slice(-3))}`
 }
+
+/** The tail's form: one saved before it (another hash) can't be compared, so it reads as no rewind. */
+const TAIL = 't2'
 
 type Said = { role: string; text: string; toolUses: readonly unknown[] }
 
 const hashOf = (messages: readonly Said[]) => {
-  const said = messages.map(m => `${m.role}\u0000${m.text}\u0000${m.toolUses.length}`).join('\u0001')
+  // as JSON, so no two endings run together: each message's parts stay apart without separator characters
+  const said = JSON.stringify(messages.map(m => [m.role, m.text, m.toolUses.length]))
   let hash = 0x811c9dc5 // FNV-1a
   for (let i = 0; i < said.length; i++) hash = Math.imul(hash ^ said.charCodeAt(i), 0x01000193)
   return (hash >>> 0).toString(36)
@@ -719,8 +723,10 @@ const LISTED = 4096
  * Messages added since (a `! command`'s output, a notice) leave that ending where it was.
  */
 async function isRewound($: EngineInterface, tail: string) {
-  const [count, hash] = tail.split(':')
+  const [form, count, hash] = tail.split(':')
   const n = Number(count)
+  // another form, or one that doesn't read (a hand-edited or damaged state): nothing to compare, so no rewind
+  if (form !== TAIL || !Number.isInteger(n) || n < 0 || !hash) return false
   if (n >= LISTED) return false
   const messages = await $.session.messages()
   if (messages.length >= LISTED) return false // past n, the list starts later: the ending isn't at its place
