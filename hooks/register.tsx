@@ -724,8 +724,9 @@ const LISTED = 4096
  */
 async function isRewound($: EngineInterface, tail: string) {
   const [form, count, hash] = tail.split(':')
-  if (form !== TAIL) return false
   const n = Number(count)
+  // another form, or one that doesn't read (a hand-edited or damaged state): nothing to compare, so no rewind
+  if (form !== TAIL || !Number.isInteger(n) || n < 0 || !hash) return false
   if (n >= LISTED) return false
   const messages = await $.session.messages()
   if (messages.length >= LISTED) return false // past n, the list starts later: the ending isn't at its place

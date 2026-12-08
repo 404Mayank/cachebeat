@@ -2095,6 +2095,73 @@ test('after /rewind, beats wait for the next turn instead of warming the convers
   expect(forks).toHaveLength(2) // the next turn sends the rewound conversation, and beats follow it
 })
 
+// a /rewind that leaves the conversation as long as it was: only the hash of its last messages tells it
+for (const [what, before, after] of [
+  ['the last question asked again, differently', [['user', 'long question'], ['assistant', 'ok']], [['user', 'other question'], ['assistant', 'ok']]],
+  // joined plainly, role then text, both read `useraassistantbassistant`
+  ['parts that would run together joined plainly', [['user', 'aassistantb'], ['assistant', '']], [['user', 'a'], ['assistant', 'bassistant']]],
+  ['the same words, the roles swapped', [['user', 'x'], ['assistant', 'y']], [['assistant', 'x'], ['user', 'y']]],
+  ['one character apart, after quotes and newlines', [['user', 'say "hi"\n:'], ['assistant', 'ok']], [['user', 'say "hi"\n;'], ['assistant', 'ok']]],
+] as const) {
+  test(`a /rewind to an ending as long as the last is still a rewind: ${what}`, async ($: Engine, on: On) => {
+    const { clock, forks, logs, rewind, add } = await setup($, on, { settings: { interval: 3 } })
+    await cmd($, 'on')
+    for (const [role, text] of before) add(role, text)
+    await $.turn.complete(turn)
+    await clock.advance(3 * M)
+    expect(forks).toEqual([3 * M])
+    rewind(before.length)
+    for (const [role, text] of after) add(role, text)
+    await clock.advance(3 * M)
+    expect(forks).toEqual([3 * M])
+    expect(logs).toContain('beats wait for your next turn: the conversation was rewound')
+  })
+}
+
+test('an ending of any text (quotes, backslashes, colons, newlines, emoji, a long answer) is not misread as a rewind', async ($: Engine, on: On) => {
+  const { clock, forks, logs, add } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  add('user', 'path C:\\x: "quoted" \\" \n\t next: 🎉 \u2028 end')
+  add('assistant', `${'long answer: '.repeat(10_000)}\u0000-free`)
+  await $.turn.complete(turn)
+  await clock.advance(9 * M)
+  expect(forks).toEqual([3 * M, 6 * M, 9 * M])
+  expect(logs.some(l => l.includes('rewound'))).toBe(false)
+})
+
+test('an ending saved before a reload still tells a /rewind after it', async ($: Engine, on: On) => {
+  const { clock, forks, logs, rewind, talk } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  talk('question')
+  await $.turn.complete(turn)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true }) // a reload keeps the ending
+  rewind(2)
+  talk('asked again')
+  await clock.advance(3 * M)
+  expect(forks).toEqual([])
+  expect(logs).toContain('beats wait for your next turn: the conversation was rewound')
+})
+
+for (const tail of ['t2:abc:1x', 't2:5:', 't2:-1:1x', 't2:2.5:1x', '', 'garbage', '2:1x2y3z']) {
+  test(`an ending that doesn't read (${JSON.stringify(tail)}) is no rewind, and beats go on`, async ($: Engine, on: On) => {
+    let isPlanted = false
+    on('state.get', async (_$, e, next) => {
+      const r = (await next(e)) as { value: { version: number; value?: { tail?: string | null } } }
+      const saved = r.value.value
+      return (isPlanted && e.key === 'saved' && saved?.tail ? { ...r, value: { ...r.value, value: { ...saved, tail } } } : r) as never
+    })
+    const { clock, forks, logs, talk } = await setup($, on, { settings: { interval: 3 } })
+    await cmd($, 'on')
+    talk('q')
+    await $.turn.complete(turn)
+    isPlanted = true
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await clock.advance(3 * M)
+    expect(forks).toEqual([3 * M])
+    expect(logs.some(l => l.includes('rewound'))).toBe(false)
+  })
+}
+
 /** One request of a turn, sent and answered. */
 const step = async ($: Engine, turnId: string, index: number) => {
   const stream = $.turn.step({ turnId, index, model: OPUS, messageCount: 5 })
