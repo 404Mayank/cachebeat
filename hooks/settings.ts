@@ -70,34 +70,18 @@ export function normalize(stored: unknown): BeatSettings {
   const from: Record<string, unknown> = isObject(stored) ? { ...stored } : {}
   // before 0.7.0 one look served both parts: each part takes it, unless it has its own
   for (const old of ['color', 'customColor', 'effect', 'animate', 'speed', 'timing'] as const) {
-    if (!(old in from)) continue
+    if (!Object.hasOwn(from, old)) continue
     for (const part of ['heart', 'line'] as const) from[LOOK_KEYS[part][old]] ??= from[old]
     delete from[old]
   }
-  for (const [k, v] of Object.entries(from)) {
-    const isNumberFor = (...keys: string[]) => keys.includes(k) && typeof v === 'number'
-    if (k in DEFAULTS && (typeof v === typeof DEFAULTS[k as keyof BeatSettings] || isNumberFor('heartSpeed', 'lineSpeed', 'interval', 'coldGuardUnanswered'))) s[k] = v
+  // each value as the menu or `set` would take it: a choice from its list, a custom value its reader accepts (in range),
+  // a hex for a custom color. One from a hand edit or a newer version falls back, so no clock runs on a speed it can't read
+  for (const k of Object.keys(DEFAULTS)) {
+    if (!Object.hasOwn(from, k)) continue
+    const v = accept(k, from[k])
+    if (v !== undefined) s[k] = v
   }
-  const out = s as BeatSettings
-  // a setting with a fixed list (no typed value) takes only one of its choices: a value from a hand edit or a newer version falls back
-  for (const key of Object.keys(DEFAULTS) as (keyof BeatSettings)[]) {
-    const row = rowOf(key)?.row
-    if (row && !row.custom && !row.values.includes(out[key])) (out as Record<string, unknown>)[key] = DEFAULTS[key]
-  }
-  if (!VARIANTS.some(v => v.id === out.variant)) out.variant = DEFAULTS.variant
-  if (!STATUS_HEARTS.includes(out.statusHeart)) out.statusHeart = DEFAULTS.statusHeart
-  if (!['below', 'spaced', 'off'].includes(out.statusLine)) out.statusLine = DEFAULTS.statusLine
-  for (const key of ['heartSpeed', 'lineSpeed'] as const) {
-    if (typeof out[key] === 'number' && parseFrameMs(`${out[key]}`) === undefined) out[key] = DEFAULTS[key]
-  }
-  if (out.interval !== 'auto' && (typeof out.interval !== 'number' || parseMinutes(`${out.interval}`) === undefined)) out.interval = DEFAULTS.interval
-  if (!['wait', 'warm'].includes(out.onModelSwitch)) out.onModelSwitch = DEFAULTS.onModelSwitch
-  if (!['wait', 'stop'].includes(out.onCold)) out.onCold = DEFAULTS.onCold
-  if (parseTokens(`${out.coldGuardTokens}`) === undefined) out.coldGuardTokens = DEFAULTS.coldGuardTokens
-  if (out.coldGuardUnanswered !== 'drop' && (typeof out.coldGuardUnanswered !== 'number' || parseWait(`${out.coldGuardUnanswered}`) === undefined)) {
-    out.coldGuardUnanswered = DEFAULTS.coldGuardUnanswered
-  }
-  return out
+  return s as BeatSettings
 }
 
 export const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
@@ -346,7 +330,7 @@ export const TABS: readonly Tab[] = [
       {
         key: 'onCold', label: 'Cache gone cold', values: ['wait', 'stop'],
         fmt: v => (v === 'wait' ? 'start on your next message' : 'stop'),
-        help: 'If the cache goes cold before a beat (your computer slept, or auto found it lasts 5m): start again on your next message, or every 4m on auto; or stop.',
+        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message, or on auto beat on, every 4m once two in a row find it lasts 5m; or stop.',
       },
       {
         key: 'coldGuard', label: 'Cold guard', values: [true, false], fmt: onOff,

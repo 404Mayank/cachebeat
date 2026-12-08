@@ -1,3 +1,12 @@
 {
-  "extends": "./.claude-plugin/types/tsconfig.json"
+  // The declarations are Claude Code's: it writes them to .claude-plugin/types/ when a session loads this plugin,
+  // and CI copies the ones the plugin-authoring skill writes there. That folder isn't committed.
+  "compilerOptions": {
+    "target": "es2023", "lib": ["es2023"], "types": [],
+    "module": "esnext", "moduleResolution": "bundler",
+    "strict": true, "noUncheckedIndexedAccess": true,
+    "noEmit": true, "skipLibCheck": true,
+    "jsx": "react", "jsxFactory": "h", "jsxFragmentFactory": "Fragment"
+  },
+  "include": ["hooks", "types", ".claude-plugin/types/*.d.ts"]
 }

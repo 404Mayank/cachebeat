@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# one run per branch or pull request at a time: two pushes to main close together would race to tag the same release
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   floor:
     name: Oldest supported version
@@ -39,7 +44,9 @@ jobs:
         with:
           node-version: 22
       - name: Install Claude Code
-        run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }} && claude --version
+        env:
+          CLAUDE: ${{ matrix.claude }}
+        run: npm install -g "@anthropic-ai/claude-code@$CLAUDE" && claude --version
       - name: Validate the plugin and marketplace
         run: |
           claude plugin validate --strict .
@@ -47,25 +54,50 @@ jobs:
       - name: Test
         run: claude plugin test .
       - name: Type-check
+        env:
+          CLAUDE: ${{ matrix.claude }}
+          # pinned, so a new TypeScript can't turn CI red with no change here; move it on deliberately
+          TYPESCRIPT: 7.0.2
         run: |
-          # The plugin-authoring skill writes this version's declarations as it loads, before any request:
-          # no key is needed, and the request after it fails, which is expected.
-          ANTHROPIC_API_KEY=unused claude -p /plugin-authoring || true
-          types=$(find "${TMPDIR:-/tmp}" -path '*/bundled-skills/*/plugin-authoring/types/claude-code.d.ts' | head -n 1)
-          test -n "$types" || { echo "Claude Code ${{ matrix.claude }} wrote no plugin-authoring declarations"; exit 1; }
-          cat > "$RUNNER_TEMP/tsconfig.json" <<EOF
-          {
-            "compilerOptions": {
-              "target": "es2023", "lib": ["es2023"], "types": [],
-              "module": "esnext", "moduleResolution": "bundler",
-              "strict": true, "noUncheckedIndexedAccess": true,
-              "noEmit": true, "skipLibCheck": true,
-              "jsx": "react", "jsxFactory": "h", "jsxFragmentFactory": "Fragment"
-            },
-            "include": ["$types", "$GITHUB_WORKSPACE/hooks", "$GITHUB_WORKSPACE/types"]
-          }
-          EOF
-          npx -y -p typescript tsc -p "$RUNNER_TEMP"
+          # The plugin-authoring skill writes this version's declarations as it loads, before any request: no key is
+          # needed, and the request after it fails, which is expected. A fresh TMPDIR holds only this run's.
+          export TMPDIR="$(mktemp -d)"
+          out=$(ANTHROPIC_API_KEY=unused claude -p /plugin-authoring 2>&1) || true
+          found=$(find "$TMPDIR" -path '*/bundled-skills/*/plugin-authoring/types/claude-code.d.ts')
+          if [ "$(printf '%s' "$found" | grep -c .)" -ne 1 ]; then
+            echo "Claude Code $CLAUDE didn't write one set of plugin-authoring declarations (found: ${found:-none}). Its output:"
+            echo "$out"
+            exit 1
+          fi
+          # where a session that loads the plugin writes them, so CI checks with the repository's own tsconfig.json
+          mkdir -p .claude-plugin/types
+          cp "$found" .claude-plugin/types/claude-code.d.ts
+          npx -y -p "typescript@$TYPESCRIPT" tsc -p .
+
+  version:
+    name: Version bump
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: A change that ships raises the version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Claude Code updates an installed plugin only when its version changes: a change that ships without a new
+          # version would reach new installs and never the ones already out there. The tests and docs don't ship code
+          shipped=$(git diff --name-only "$BASE" HEAD -- hooks types .claude-plugin | grep -v '^hooks/cachebeat.test.tsx$' || true)
+          [ -z "$shipped" ] && { echo "Nothing that ships changed"; exit 0; }
+          old=$(git show "$BASE:.claude-plugin/plugin.json" | jq -r .version)
+          new=$(jq -r .version .claude-plugin/plugin.json)
+          if [ "$old" = "$new" ] || [ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]; then
+            echo "These ship, so .claude-plugin/plugin.json needs a version above $old (it has $new):"
+            echo "$shipped"
+            exit 1
+          fi
+          echo "$old -> $new"
 
   release:
     name: Release
@@ -76,14 +108,22 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Tag and release a new version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(jq -r .version .claude-plugin/plugin.json)
           tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag is already released"
+          # by the tag, not the release: a tag left without a release would make the release point at the old commit
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag is already tagged"
             exit 0
+          fi
+          latest=$(git tag --list 'v*' | sed 's/^v//' | sort -V | tail -n 1)
+          if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+            echo "$tag is below the latest release, v$latest: not released"
+            exit 1
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes

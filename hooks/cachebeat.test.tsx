@@ -36,6 +36,7 @@ type World = {
   resetsAt?: string; contextPercent?: number; breakdown?: Record<string, unknown> // the rest of the engine's context figures, with `contextTokens`
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
+  rateLimits?: { kind: string; percentUsed: number }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
   sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it
   folders?: Record<string, unknown> // the store's folders, by path
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session
@@ -43,6 +44,7 @@ type World = {
   stored?: Record<string, unknown> // more of the store as the session starts: conversations' records, by key
   isStartLeft?: boolean // the test raises session.start itself, through `start()`
   during?: (n: number) => Promise<void> // runs while beat n (from 1) is on its way: turn events can arrive meanwhile
+  endGate?: Promise<void> // a session's end, beneath the plugin, waits for this: a hook further down that runs long
   modelError?: string // `session.model` throws this while it is set: a beat fails after its checks begin, before its fork
 }
 
@@ -113,7 +115,7 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
         tokens: world.contextTokens, window: 200_000, ...(world.contextPercent === undefined ? {} : { percent: world.contextPercent }),
         ...(world.lastUsage || world.breakdown ? { breakdown: { ...(world.lastUsage ? { apiUsage: world.lastUsage } : {}), ...world.breakdown } } : {}),
       },
-      rateLimits: world.isSubscription === false ? [] : [{ kind: 'five_hour', percentUsed: world.percentUsed ?? 10, ...(world.resetsAt ? { resetsAt: world.resetsAt } : {}) }],
+      rateLimits: world.isSubscription === false ? [] : world.rateLimits ?? [{ kind: 'five_hour', percentUsed: world.percentUsed ?? 10, ...(world.resetsAt ? { resetsAt: world.resetsAt } : {}) }],
     },
   } as never
   })
@@ -156,7 +158,7 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
   const specs: unknown[] = []
   on('tool.register', (_$, e) => (specs.push(e), { value: { tool: e.name === 'state' ? 'mcp__cachebeat__state' : 'mcp__cachebeat__set' } }) as never)
   on('ui.focus', () => ({})) // the engine's ring; a move the test raises lands
-  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('session.end', async (_$, e) => (await world.endGate, { sessionId: e.sessionId }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('classic.PostModelSwitch', () => ({}))
   on('classic.SessionStart', () => ({}))
@@ -306,9 +308,16 @@ test('smaller than takes a custom count', async ($: Engine, on: On) => {
 test('settings from an older store fall back to the defaults one by one', () => {
   expect(normalize({ interval: 5, variant: 'gone', speed: 3, extra: 1, statusLine: 'inline' })).toEqual({ ...DEFAULTS, interval: 5 })
   expect(normalize(undefined)).toEqual(DEFAULTS)
-  // a fixed list's setting takes only its choices; one with a typed value keeps its own checks
+  // a fixed list's setting takes only its choices
   expect(normalize({ notices: 'loud', onBeat: 'toast', onStop: 'shout', lineTiming: 'swing', heartEffect: 'glow', heartPlacement: 'line' }))
     .toEqual({ ...DEFAULTS, onBeat: 'toast', heartPlacement: 'line' })
+  // a typed value keeps to its reader's range, as the menu and `set` do: out of it, or unreadable, it falls back
+  expect(normalize({ stopAtUsage: 0, stopAfterHours: -3, skipSmallTokens: 5, heartSpeed: 'turbo', lineSpeed: 'fast', heartHex: 'zz', lineHex: '#AABBCC' }))
+    .toEqual({ ...DEFAULTS, lineSpeed: 'fast', lineHex: '#aabbcc' })
+  expect(normalize({ stopAtUsage: 85, stopAfterHours: 12, skipSmallTokens: 35_000, heartSpeed: 65, interval: '30' }))
+    .toEqual({ ...DEFAULTS, stopAtUsage: 85, stopAfterHours: 12, skipSmallTokens: 35_000, heartSpeed: 65, interval: 30 })
+  // names every object has are no settings
+  expect(normalize(JSON.parse('{"toString": 1, "__proto__": {"interval": 7}, "constructor": "x"}'))).toEqual(DEFAULTS)
 })
 
 test('flow sweeps a highlight across the text; flash lights it on a full heart', () => {
@@ -520,14 +529,6 @@ test('a stop can log and toast both', async ($: Engine, on: On) => {
   expect(toasts).toEqual(['cachebeat stopped: five-hour usage limit reached'])
 })
 
-test('a beat can toast', async ($: Engine, on: On) => {
-  const { clock, toasts } = await setup($, on, { settings: { interval: 3, onBeat: 'toast' } })
-  await cmd($, 'on')
-  await $.turn.complete(turn)
-  await clock.advance(3 * M)
-  expect(toasts).toEqual(['♥ cache kept warm · 90k read'])
-})
-
 test('Notices on toast: a small chat\'s skip is a toast, not a line', async ($: Engine, on: On) => {
   const { logs, toasts } = await setup($, on, { contextTokens: 8_000, settings: { skipSmall: true, interval: 3, notices: 'toast' } })
   await $.turn.complete(turn)
@@ -565,13 +566,17 @@ test('Notices on none: beats wait for a new model and go on after a switch back,
   expect([...logs, ...toasts]).toEqual([])
 })
 
-test('Notices, not On stop, tells of beats every 4m once auto finds a five-minute cache', async ($: Engine, on: On) => {
-  const { clock, logs, toasts } = await setup($, on, { fork: [{ ...ok, usage: usage(0, 90_000) }, ok], settings: { onStop: 'none', notices: 'toast' } })
+test('Notices, not On stop, tells of a missed beat and of beats every 4m once auto finds a five-minute cache', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, logs, toasts } = await setup($, on, { fork: [miss, miss, ok], settings: { onStop: 'none', notices: 'toast' } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE)
+  await clock.advance(2 * IDLE)
   expect(logs).toEqual([])
-  expect(toasts).toEqual(["cachebeat the cache was not served (0 read, 90,000 written): this session's cache lasts 5 minutes, so beats come every 4m"])
+  expect(toasts).toEqual([
+    'cachebeat the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on',
+    "cachebeat the cache was not served (0 read, 90,000 written) again: this session's cache lasts 5 minutes, so beats come every 4m",
+  ])
 })
 
 test('Notices on none: a resumed conversation comes back without its line', async ($: Engine, on: On) => {
@@ -588,7 +593,9 @@ test('at a fixed interval, stops when the fork was not served from cache', async
   await clock.advance(IDLE * 3)
   expect(forks.length).toBe(1)
   expect(logs.at(-1)).toContain('stopped: the cache was not served')
-  expect(await cmd($, '')).toBe('off · cache cold for 1h 30m')
+  // the beat wrote the cache afresh at 50m: it lasted the hour from there
+  expect(await cmd($, '')).toBe('off · cache cold for 40m')
+  expect((await stateNow($)).session.enabled).toBe(false)
 })
 
 test('stops at the deadline after the last real turn', async ($: Engine, on: On) => {
@@ -665,11 +672,35 @@ test('the chat\'s size counts the last reply, which a beat reads too', async ($:
 
 test('stops on a rate limit', async ($: Engine, on: On) => {
   const err = { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit', usage: usage(0, 0) }
-  const { clock, logs } = await setup($, on, { fork: [err] })
+  const { clock, forks, logs } = await setup($, on, { fork: [err] })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(IDLE)
   expect(logs.at(-1)).toBe('stopped: rate limited')
+  expect((await stateNow($)).session.enabled).toBe(false)
+  await clock.advance(2 * IDLE)
+  expect(forks).toEqual([IDLE]) // not retried
+})
+
+test('a beat with nothing to fork stops beating', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { fork: [{ isAnswered: false, reason: 'nothing-to-fork' }] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * IDLE)
+  expect(forks).toEqual([IDLE])
+  expect(logs.at(-1)).toBe('stopped: nothing to keep warm')
+  expect((await stateNow($)).session.enabled).toBe(false)
+})
+
+test('any usage window past Stop at usage stops beating, the seven-day one too', async ($: Engine, on: On) => {
+  const rateLimits = [{ kind: 'five_hour', percentUsed: 40 }, { kind: 'seven_day', percentUsed: 92 }, { kind: 'seven_day_opus', percentUsed: 95 }]
+  const { clock, forks, logs } = await setup($, on, { rateLimits })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([])
+  expect(logs.at(-1)).toBe('stopped: seven-day usage at 92%, past 90%') // the first window past it
+  expect((await stateNow($)).session.enabled).toBe(false)
 })
 
 test('retries a transient error a minute later', async ($: Engine, on: On) => {
@@ -681,26 +712,100 @@ test('retries a transient error a minute later', async ($: Engine, on: On) => {
   expect(forks).toEqual([IDLE, IDLE + RETRY])
 })
 
-test('gives up retrying once the cache must have expired', async ($: Engine, on: On) => {
+test('retries a failing beat three times, a minute apart, then waits for the next turn', async ($: Engine, on: On) => {
   const err = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
-  const { clock, forks, logs } = await setup($, on, { fork: [err] })
+  const { clock, forks, logs } = await setup($, on, { fork: [err, err, err, err, ok] })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(2 * IDLE)
-  expect(forks.length).toBe(10) // minutes 50..59; at 60 the cache is gone, so no fork
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache went cold (1h since it was last read)')
-  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the cache went cold' })
+  expect(forks).toEqual([IDLE, IDLE + RETRY, IDLE + 2 * RETRY, IDLE + 3 * RETRY])
+  expect(logs.at(-1)).toBe('beats wait for your next turn: overloaded 4 times in a row')
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'beats kept failing' })
+  // the next turn starts beats again, the retries counted afresh
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks.at(-1)).toBe(2 * IDLE + IDLE)
+  expect((await stateNow($)).session.paused).toBe(null)
 })
 
-test('with Cache gone cold set to stop, retrying past the hour switches it off', async ($: Engine, on: On) => {
+test('a beat that goes through counts the retries afresh', async ($: Engine, on: On) => {
   const err = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
-  const { clock, forks, logs } = await setup($, on, { fork: [err], settings: { onCold: 'stop' } })
+  const { clock, forks } = await setup($, on, { fork: [err, err, ok, err, err, err, ok] })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(2 * IDLE)
-  expect(forks.length).toBe(10)
-  expect(logs.at(-1)).toBe('stopped: the cache went cold (1h since it was last read)')
-  expect((await stateNow($)).session.enabled).toBe(false)
+  await clock.advance(IDLE + 2 * RETRY)
+  await clock.advance(IDLE + 2 * RETRY)
+  expect(forks).toEqual([IDLE, IDLE + RETRY, IDLE + 2 * RETRY, 2 * IDLE + 2 * RETRY, 2 * IDLE + 3 * RETRY, 2 * IDLE + 4 * RETRY])
+})
+
+for (const [what, status, error] of [
+  ['a dropped connection', null, 'unknown'], ['a timeout', 408, 'unknown'], ['a conflict', 409, 'unknown'], ['a server error', 500, 'server_error'],
+] as const) {
+  test(`${what} is retried a minute later`, async ($: Engine, on: On) => {
+    const err = { isAnswered: false, reason: 'api-error', status, error, usage: usage(0, 0) }
+    const { clock, forks, logs } = await setup($, on, { fork: [err, ok] })
+    await cmd($, 'on')
+    await $.turn.complete(turn)
+    await clock.advance(IDLE + RETRY)
+    expect(forks).toEqual([IDLE, IDLE + RETRY])
+    expect(logs.at(-1)).toContain('cache renewed')
+  })
+}
+
+test('an aborted beat is retried a minute later', async ($: Engine, on: On) => {
+  const { clock, forks } = await setup($, on, { fork: [{ isAnswered: false, reason: 'aborted', usage: usage(0, 0) }, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + RETRY)
+  expect(forks).toEqual([IDLE, IDLE + RETRY])
+})
+
+for (const [status, error] of [[401, 'authentication_failed'], [null, 'cloud_credential_error'], [402, 'billing_error']] as const) {
+  test(`${error} stops beating, and no beat follows`, async ($: Engine, on: On) => {
+    const { clock, forks, logs } = await setup($, on, { fork: [{ isAnswered: false, reason: 'api-error', status, error, usage: usage(0, 0) }] })
+    await cmd($, 'on')
+    await $.turn.complete(turn)
+    await clock.advance(IDLE + 5 * RETRY)
+    expect(forks).toEqual([IDLE])
+    expect(logs.at(-1)).toBe(`stopped: API error (${error})`)
+    expect((await stateNow($)).session.enabled).toBe(false)
+  })
+}
+
+test('a refused request waits for the next turn, which sends another, and beats go on from it', async ($: Engine, on: On) => {
+  const bad = { isAnswered: false, reason: 'api-error', status: 400, error: 'invalid_request', usage: usage(0, 0) }
+  const { clock, forks, logs } = await setup($, on, { fork: [bad, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + 5 * RETRY)
+  expect(forks).toEqual([IDLE])
+  expect(logs.at(-1)).toBe('beats wait for your next turn: the API refused the beat (400 invalid_request)')
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the API refused the beat' })
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE, IDLE + 5 * RETRY + IDLE])
+})
+
+test('a beat that failed after the cache was read counts as kept warm, and is not retried', async ($: Engine, on: On) => {
+  const late = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(90_000, 0) }
+  const { clock, forks, logs } = await setup($, on, { fork: [late, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + 5 * RETRY)
+  expect(forks).toEqual([IDLE])
+  expect(logs.some(l => l.includes('retry'))).toBe(false)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE, 2 * IDLE])
+})
+
+test('an empty reply is a beat: the request read the cache', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { fork: [{ isAnswered: false, reason: 'empty-reply', usage: usage(90_000, 10) }] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE])
+  expect(logs.at(-1)).toBe('♥ cache renewed (90,000 read, 10 written)')
+  expect((await stateNow($)).session.beats).toBe(1)
 })
 
 test('the heart rides the hint row as its dim tail: still while waiting, beating once armed', async ($: Engine, on: On) => {
@@ -1048,6 +1153,9 @@ test('a call with any bad value is refused whole, saying what each takes', async
   expect(await deny({ settings: { variant: 'nope' } })).toStartWith('nothing changed: settings.variant takes classic, pulse,')
   expect(await deny({ settings: { skipSmallTokens: 5 } })).toBe('nothing changed: settings.skipSmallTokens takes 1000–1000000 tokens or null, not 5')
   expect(await deny({ settings: { bogus: 1 }, session: 'on' })).toBe('nothing changed: session is an object, not "on"; settings has no bogus')
+  // names every object has are refused like any other, not read off Object.prototype
+  expect(await deny({ settings: { toString: null, constructor: 1 } })).toBe('nothing changed: settings has no toString; settings has no constructor')
+  expect(await deny(JSON.parse('{"folder": {"__proto__": 1, "hasOwnProperty": null}}'))).toBe('nothing changed: folder has no __proto__; folder has no hasOwnProperty')
   expect(await deny({ session: { keepAliveMinutes: 20 }, settings: { interval: 30, stopAtUsage: 5, heartTiming: 'fast' } }))
     .toBe('nothing changed: settings.stopAtUsage takes 10–100 percent or null, not 5; settings.heartTiming takes lubdub, linear, or null, not "fast"')
   expect(store.has('settings')).toBe(false)
@@ -1337,18 +1445,47 @@ test('auto beats at 4m on a five-minute cache', async ($: Engine, on: On) => {
   expect(forks).toEqual([4 * M, 8 * M])
 })
 
-test('under auto, a cache gone before the hour beats every 4m from there, and stops if that misses too', async ($: Engine, on: On) => {
+test('under auto, one beat the cache did not serve goes on at the hour: it was an eviction, not the lifetime', async ($: Engine, on: On) => {
   const miss = { ...ok, usage: usage(0, 90_000) }
-  const { clock, forks, logs } = await setup($, on, { fork: [miss, ok, miss] })
+  const { clock, forks, logs } = await setup($, on, { fork: [miss, ok] })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE)
-  expect(logs.at(-1)).toBe("the cache was not served (0 read, 90,000 written): this session's cache lasts 5 minutes, so beats come every 4m")
+  await clock.advance(2 * IDLE)
+  expect(forks).toEqual([IDLE, 2 * IDLE])
+  expect(logs).toContain('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on')
+  expect((await stateNow($)).cache.ttl).toBe('1h')
+})
+
+test('under auto, two beats in a row the cache did not serve beat every 4m from there, and two more misses wait for the next turn', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, forks, logs } = await setup($, on, { fork: [miss, miss, ok, miss, miss] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * IDLE)
+  expect(logs.at(-1)).toBe("the cache was not served (0 read, 90,000 written) again: this session's cache lasts 5 minutes, so beats come every 4m")
   expect(await cmd($, '')).toBe('on, every 4m idle · 0 beats · next beat in 4m · cache warm, 5m left')
   expect((await stateNow($)).cache.ttl).toBe('5m')
-  await clock.advance(8 * M)
-  expect(forks).toEqual([IDLE, IDLE + 4 * M, IDLE + 8 * M])
-  expect(logs.at(-1)).toContain('stopped: the cache was not served')
+  await clock.advance(12 * M)
+  expect(forks).toEqual([IDLE, 2 * IDLE, 2 * IDLE + 4 * M, 2 * IDLE + 8 * M, 2 * IDLE + 12 * M])
+  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache was not served (0 read, 90,000 written)')
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
+test('a request reading the whole cache past five minutes undoes the five-minute finding', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, logs } = await setup($, on, { fork: [miss, miss] })
+  await cmd($, 'on')
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await step($, 't', 0)
+  await $.turn.complete(turn)
+  await clock.advance(2 * IDLE)
+  expect((await stateNow($)).cache.ttl).toBe('5m')
+  await cmd($, 'off')
+  await clock.advance(20 * M) // no beats, and the whole cache read 20m on
+  await $.turn.start({ text: 'and now?', turnId: 't2' })
+  await step($, 't2', 0)
+  expect(logs.at(-1)).toBe('the cache outlasted 5 minutes: beats go back to every 50m')
+  expect((await stateNow($)).cache.ttl).toBe('1h')
 })
 
 test('under auto with Cache gone cold set to stop, a cache gone before the hour stops beating there', async ($: Engine, on: On) => {
@@ -2381,6 +2518,23 @@ test('a conversation\'s record is written when its on/off, keep-alive time or be
   expect(store.get('session:s1')).toMatchObject({ enabled: false, keepUntil: null, beats: 1 })
 })
 
+test("a /clear whose end runs past Claude Code's bound still keeps the new conversation's record, from zero", async ($: Engine, on: On) => {
+  // a hook further down the end runs long: Claude Code cuts it at its bound and starts the new conversation meanwhile
+  let open!: () => void
+  const { clock, store } = await setup($, on, { settings: { interval: 3 }, endGate: new Promise<void>(r => (open = r)) })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M) // a beat: this conversation's count is 1
+  const ending = $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
+  expect(store.get('session:s3')).toMatchObject({ enabled: true, beats: 0, stats: {} }) // not the count left behind
+  open()
+  await ending
+  await cmd($, 'off')
+  expect(store.get('session:s3')).toMatchObject({ enabled: false }) // its id kept: the change is saved
+  expect(store.get('session:s1')).toMatchObject({ enabled: true, beats: 1 })
+})
+
 test('/clear and /resume leave the record of the conversation left behind as it was', async ($: Engine, on: On) => {
   const { clock, store } = await setup($, on, { settings: { interval: 3 }, stored: { 'session:s2': { ...on2, beats: 5 } } })
   await cmd($, 'on')
@@ -2407,7 +2561,7 @@ test('/resume keeps what this session found of its cache: a five-minute one stay
   const { clock } = await setup($, on, { fork: [{ ...ok, usage: usage(0, 90_000) }], stored: { 'session:s2': on2 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE)
+  await clock.advance(2 * IDLE)
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
   await $.classic.SessionStart(hintOf(60, 's2'))
   expect((await stateNow($)).cache.ttl).toBe('5m')
@@ -2679,13 +2833,14 @@ test('a five-minute cache that a sleep let lapse is cold, not written afresh by 
   expect(logs).toEqual(['beats wait for your next turn: the cache went cold (12m since it was last read)'])
 })
 
-test('a beat on time for an interval past the cache\'s lifetime still finds the cache not served', async ($: Engine, on: On) => {
+test('an interval past a known lifetime stops at its first beat, without sending one to the cache gone cold', async ($: Engine, on: On) => {
   const { clock, forks, logs } = await setup($, on, { settings: { interval: 10 }, env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [{ ...ok, usage: usage(0, 90_000) }] })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(10 * M)
-  expect(forks).toEqual([10 * M])
-  expect(logs.at(-1)).toBe('stopped: the cache was not served (0 read, 90,000 written)')
+  expect(forks).toEqual([])
+  expect(logs.at(-1)).toBe('stopped: beating every 10m outlasts this session\'s 5m cache; set Beat after idle under 5m, or to auto')
+  expect((await stateNow($)).session.enabled).toBe(false)
 })
 
 test('a sleep that leaves the cache warm still beats, within a step of waking', async ($: Engine, on: On) => {
@@ -3123,7 +3278,9 @@ test('a keep-alive time under a set interval judges the cache by its lifetime no
   // through the tool: the command reads the lifetime itself. The hour it was would reach past 55m, the five minutes does not
   expect((await set($, { session: { keepAliveMinutes: 55 } })).session.nextBeat).toBe('in 30m')
   await clock.advance(30 * M)
-  expect(forks).toEqual([30 * M])
+  // the beat comes due and finds the five-minute cache long gone: nothing is sent
+  expect(forks).toEqual([])
+  expect((await stateNow($)).session.enabled).toBe(false)
 })
 
 test('the turn line and the status show the time left, moving with the countdown', async ($: Engine, on: On) => {
@@ -3281,11 +3438,11 @@ test('a beat warming a new model counts from when it was sent, however long it t
 
 test('a beat finding the short cache counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
   const miss = { ...ok, usage: usage(0, 90_000) }
-  const t = await setup($, on, { fork: [miss, ok], during: async n => { if (n === 1) t.sleep(1 * M) } })
+  const t = await setup($, on, { fork: [miss, miss, ok], during: async n => { if (n === 2) t.sleep(1 * M) } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await t.clock.advance(IDLE + 3 * M)
-  expect(t.forks).toEqual([IDLE, IDLE + 3 * M]) // sent at 50m, answered at 51m; the next at 54m on the wall, not 55m
+  await t.clock.advance(2 * IDLE + 3 * M)
+  expect(t.forks).toEqual([IDLE, 2 * IDLE, 2 * IDLE + 3 * M]) // sent at 100m, answered at 101m; the next at 104m on the wall, not 105m
 })
 
 test('a beat answered after a request sent later than it keeps the later one', async ($: Engine, on: On) => {
@@ -3388,6 +3545,22 @@ test('a beat that fails before its fork leaves the next one free to go', async (
   world.modelError = undefined
   expect(await cmd($, 'now')).toBe('♥ cache renewed (90,000 read, 0 written)') // a claim left behind would answer "a beat is on its way"
   expect(forks.length).toBe(1)
+})
+
+test('a beat check that throws is said once and tried again a minute later, not left with no timer', async ($: Engine, on: On) => {
+  const world: World = { settings: { interval: 3 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  world.modelError = 'no model'
+  await clock.advance(3 * M + 2 * RETRY)
+  expect(forks).toEqual([])
+  const said = logs.filter(l => l.includes('failed'))
+  expect(said).toHaveLength(1) // once, though it failed at every try
+  expect(said[0]).toMatch(/^cachebeat: a beat check failed \(.+\); trying again in a minute$/)
+  world.modelError = undefined
+  await clock.advance(RETRY)
+  expect(forks).toEqual([3 * M + 3 * RETRY])
 })
 
 test("a beat finishing after a newer one has entered leaves that one's claim alone", async ($: Engine, on: On) => {
