@@ -138,8 +138,8 @@ Each beat is one small request to the Anthropic API, made the way Claude Code ma
 | `/cachebeat now` | Beats right away |
 | `/cachebeat guard on` / `off` | Turns the cold guard on or off for this session, whatever **Cold guard** says |
 | `/cachebeat global on` / `off` | Sets whether new sessions start on, in all folders, and applies it here too |
-| `/cachebeat global <minutes>` | Sets the interval for all folders, and turns it on here |
-| `/cachebeat local on` / `off` / `<minutes>` | The same, for sessions in this folder only |
+| `/cachebeat global <minutes>` / `auto` | Sets the interval for all folders, 1 to 55 minutes (`30` or `30m`) or auto, and turns it on here. A number out of range changes nothing and says so, as the menu does |
+| `/cachebeat local on` / `off` / `<minutes>` / `auto` | The same, for sessions in this folder only |
 | `/cachebeat local reset` | Drops this folder's own settings: it follows all folders again |
 | `/cachebeat stats` | Opens the Stats page, and answers with a line of the last 30 days. Typed while Claude is working, or from a remote session, it gives the line alone |
 | `/cachebeat settings` | Opens the settings menu, on its Beating tab |
@@ -311,7 +311,7 @@ It tells you why, the way you chose under **Alerts**. On auto, one beat that fin
 - After a conversation's first turn, Claude Code can cache the conversation anew where a beat can't reach it. A beat that finds this says so once, and beats wait for your next message rather than paying to write the cache again each time.
 - If the cache goes cold before a beat reaches it, as when your computer sleeps, beats wait for your next message too, and say so (unless **Cache gone cold** is set to stop).
 - `/clear` starts a fresh conversation: the count goes back to zero, and beats resume after your first message.
-- `/cachebeat now` needs at least one turn in the session, since before that there's nothing cached to keep warm.
+- `/cachebeat now` needs a turn that sent a request in this conversation, since before that there's nothing cached to keep warm. With beating off, it beats once and never turns anything off.
 - Settings you change in one session reach your other open sessions at their next turn. A session moved to another folder takes that folder's settings at its next turn, and stays on or off as it was.
 
 ## Contributing

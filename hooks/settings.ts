@@ -175,13 +175,14 @@ export function spans(text: string, s: Look, tick: number, lit: boolean): Span[]
 }
 
 /** Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. */
-export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number }
+/** `text` writes a value as the reader reads it back exactly: what the menu's custom field is filled with. */
+export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number; text: (n: number) => string }
 
 /**
  * Reads a typed number with an optional unit (`units` maps each to its scale; '' is none), kept
  * when it lands within [min, max]: '35k' → 35000 tokens, '90m' → 1.5 hours.
  */
-function reader(unit: string, units: Record<string, number>, min: number, max: number, isWhole: boolean): Reader {
+function reader(unit: string, units: Record<string, number>, min: number, max: number, isWhole: boolean, text: (n: number) => string): Reader {
   const read = (text: string): number | undefined => {
     const m = /^(\d+(?:\.\d+)?)\s*([a-z%]*)$/i.exec(text.trim().replaceAll(',', ''))
     const scale = m ? units[m[2]!.toLowerCase()] : undefined
@@ -190,11 +191,11 @@ function reader(unit: string, units: Record<string, number>, min: number, max: n
     const v = isWhole ? Math.round(n) : Math.round(n * 100) / 100
     return v >= min && v <= max ? v : undefined
   }
-  return Object.assign(read, { unit, min, max })
+  return Object.assign(read, { unit, min, max, text })
 }
 
-export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true)
-export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, true) // under the hour the cache lives
+export const parseTokens = reader('tokens', { '': 1, k: 1e3, m: 1e6 }, 1_000, 1_000_000, true, n => `${n / 1000}k`) // 35.5k, never rounded
+export const parseMinutes = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 55, true, n => `${n}m`) // under the hour the cache lives
 
 /** A beat interval or a keep-alive time in words: 5m, 2h, 1h 30m. */
 export const minutesText = (m: number) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`)
@@ -228,11 +229,11 @@ export const parseDuration = Object.assign((text: string): number | undefined =>
   if (!m || (m[1] === undefined && m[2] === undefined)) return undefined
   const minutes = Math.round(Number(m[1] ?? 0) * 60 + Number(m[2] ?? 0))
   return minutes >= 5 && minutes <= 2880 ? minutes : undefined
-}, { unit: 'minutes', min: 5, max: 2880 }) satisfies Reader
-export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false)
-export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true)
-export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true)
-export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true) // a cold guard's question left unanswered
+}, { unit: 'minutes', min: 5, max: 2880, text: minutesText }) satisfies Reader
+export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false, n => `${n}h`)
+export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true, n => `${n}%`)
+export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true, n => `${n}ms`)
+export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
 
 /** 184000 → 184k, 1250000 → 1.3M. */
 export const tokens = (n: number) =>

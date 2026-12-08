@@ -132,7 +132,8 @@ const LABEL = 23
 /** The columns' widths: the last one wider, so "This session" stands two cells clear of "30 days". */
 const COLS = [13, 13, 13, 14]
 const cells = (texts: readonly string[]) => texts.map((t, i) => t.padStart(COLS[i]!)).join('')
-const both = (n: number, figure: string) => (n === 0 ? '0' : `${n} · ${figure}`)
+/** A count and its figure, or 0 for neither: a figure with no count (a paid write no beat of the count) still shows. */
+const both = (n: number, amount: number) => (n === 0 && Math.round(amount) === 0 ? '0' : `${n} · ${tokens(Math.round(amount))}`)
 
 /** The page's lines, each its own row: the spans as columns, in the order of use. The note says so when a figure used the common rates. */
 export function statsLines(f: StatsFacts): { header: string; rows: string[]; strip: string; note: string } {
@@ -142,14 +143,14 @@ export function statsLines(f: StatsFacts): { header: string; rows: string[]; str
   return {
     header: `${''.padEnd(LABEL)}${cells(['Today', '7 days', '30 days', 'This session'])}`,
     rows: [
-      row('Beats · cost', d => both(d.beats, tokens(Math.round(d.beatCost)))),
-      row('Kept warm · avoided', d => both(d.kept, tokens(Math.round(d.avoided)))),
+      row('Beats · cost', d => both(d.beats, d.beatCost)),
+      row('Kept warm · avoided', d => both(d.kept, d.avoided)),
       row('Net', d => signed(net(d))),
-      row('Cold sends · re-cached', d => both(d.cold, tokens(d.coldTokens))),
+      row('Cold sends · re-cached', d => both(d.cold, d.coldTokens)),
       row('Guard asked', d => `${d.held}`),
     ],
     strip: `${'Beats by day'.padEnd(LABEL)}${stripOf(f.strip)} 30 days ago → today`,
-    note: common ? 'A model missing from the price table was weighed at the common rates.' : "Input-token equivalents: each request weighed by its model's cache rates.",
+    note: common ? "A model missing from the price table was weighed at a nearby model's rates or the common ones." : "Input-token equivalents: each request weighed by its model's cache rates.",
   }
 }
 

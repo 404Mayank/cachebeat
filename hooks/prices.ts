@@ -1,5 +1,6 @@
 // How dear a cached token is next to an input token, per model: one pure place, for weighing tokens by their price.
-// Nothing here is shown to a user. No `$`. An id this table doesn't have gets the common ratios, flagged.
+// Nothing here is shown to a user. No `$`. An id this table doesn't have gets its family's nearest older model's ratios,
+// or the common ones, flagged either way.
 
 // $ per million tokens, from https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-11-09. Only the
 // ratios leave this file. Cache writes are 1.25× input for five minutes and 2× for an hour everywhere. Reads are not
@@ -45,15 +46,42 @@ export const sameModel = (a: string, b: string) => keyOf(a) === keyOf(b)
 
 const find = (model: string): Rates | undefined => (Object.hasOwn(TABLE, keyOf(model)) ? TABLE[keyOf(model)] : undefined)
 
+/** A first-party id's family and version: `claude-opus-5-5` → opus, [5, 5]; `claude-sonnet-6` → sonnet, [6, 0]. */
+const versionOf = (key: string) => {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?$/.exec(key)
+  return m ? { family: m[1]!, version: [Number(m[2]), Number(m[3] ?? 0)] as const } : undefined
+}
+
+/**
+ * A model newer than the table: its family's newest listed model at or below its version, whose pricing a new release
+ * most often keeps. Read ratios move between versions within a family, so it is still not the model's own.
+ */
+const nearest = (model: string): Rates | undefined => {
+  const want = versionOf(keyOf(model))
+  if (!want) return undefined
+  const [major, minor] = want.version
+  let best: { rates: Rates; version: readonly [number, number] } | undefined
+  for (const [key, rates] of Object.entries(TABLE)) {
+    const v = versionOf(key)
+    if (!v || v.family !== want.family) continue
+    const [a, b] = v.version
+    if (a > major || (a === major && b > minor)) continue
+    if (!best || a > best.version[0] || (a === best.version[0] && b > best.version[1])) best = { rates, version: v.version }
+  }
+  return best?.rates
+}
+
 /** What a cached token costs next to an input token: a read, a five-minute write and a one-hour write. */
 export type Ratios = { read: number; write5m: number; write1h: number; isListed: boolean }
 
 /**
- * The model's cache ratios to its input price. A model the table lacks gets the common ones (reads 0.1, writes 1.25
- * and 2) and `isListed` false, so whoever weighs tokens by them can say they are not the model's own.
+ * The model's cache ratios to its input price. A model the table lacks takes its family's nearest older one's, or the
+ * common ones (reads 0.1, writes 1.25 and 2), with `isListed` false, so whoever weighs tokens by them can say they are
+ * not the model's own.
  */
 export function ratiosOf(model: string): Ratios {
-  const t = find(model)
+  const listed = find(model)
+  const t = listed ?? nearest(model)
   if (!t) return { read: READ, write5m: WRITE_5M, write1h: WRITE_1H, isListed: false }
-  return { read: Math.round((t.read / t.input) * 1e6) / 1e6, write5m: WRITE_5M, write1h: WRITE_1H, isListed: true }
+  return { read: Math.round((t.read / t.input) * 1e6) / 1e6, write5m: WRITE_5M, write1h: WRITE_1H, isListed: listed !== undefined }
 }

@@ -10,7 +10,7 @@ import { DEADLINE, IDLE, RETRY, STEP, clockText, coldOutcome, fmt, restored } fr
 import { beatAdd, statsText, addTo, dayAgo, dayKey, emptyDay, stripOf, signed, statsLines, keptAdd, factsFrom } from './stats'
 import type { StatusFacts } from './status'
 import { STATUS_NOTE, statusRows } from './status'
-import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES } from './settings'
+import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES, TABS } from './settings'
 import { SET, STATE } from './tools'
 
 /** The tools as the model calls them: `mcp__<plugin>__<name>`, spelled out as register.tsx's matchers are. */
@@ -291,6 +291,35 @@ test('custom numbers through the pane: an interval, a frame time', async ($: Eng
   await ui.unmount()
 })
 
+test('every reader reads back the text it writes, across its range', () => {
+  for (const r of [parseTokens, parseMinutes, parseHours, parsePercent, parseFrameMs, parseDuration]) {
+    for (const n of [r.min, r.max, (r.min + r.max) / 2, r.min + 1, 35_501, 10.25, 7]) {
+      const v = r(String(n)) ?? r(r.text(n)) // a value the reader takes, as typed or with its unit
+      if (v === undefined) continue
+      expect([r.unit, r.text(v), r(r.text(v))]).toEqual([r.unit, r.text(v), v])
+    }
+  }
+  expect([parseTokens.text(35_500), parseHours.text(10.5), parseDuration.text(90)]).toEqual(['35.5k', '10.5h', '1h 30m'])
+})
+
+test('every custom value is one Enter from coming back: its field reads back as the same value', async ($: Engine, on: On) => {
+  const values: Record<string, number> = { interval: 35, stopAfterHours: 10.5, stopAtUsage: 85, skipSmallTokens: 35_500, coldGuardTokens: 35_500, coldGuardUnanswered: 7, heartSpeed: 65, lineSpeed: 65 }
+  const rows = TABS.flatMap(tab => tab.rows.filter(r => r.custom).map(r => [tab.id, r.key] as const))
+  expect(rows.map(([, key]) => key).sort()).toEqual(Object.keys(values).sort()) // a new row with a typed value joins this list
+  const { store } = await setup($, on, { settings: { ...values, skipSmall: true, coldGuard: true } })
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  for (const [tab, key] of rows) {
+    await ui.press({ key: `tab:${tab}` })
+    await ui.press({ key: `row:${key}` })
+    const field = (await ui.find({ key: 'custom' }))?.props.value as string
+    await ui.input({ key: 'custom', text: field })
+    const refused = (await ui.findAll({ type: 'Text' })).map(x => x.text).filter(x => x.includes(' takes '))
+    expect({ key, field, refused, value: stored(store)[key] }).toEqual({ key, field, refused: [], value: values[key] })
+  }
+  await ui.unmount()
+})
+
 test('smaller than takes a custom count', async ($: Engine, on: On) => {
   const { store } = await setup($, on, { settings: { skipSmall: true } })
   await cmd($, 'settings')
@@ -364,7 +393,7 @@ test('commands answer for the state they find', async ($: Engine, on: On) => {
   expect(await cmd($, 'on')).toBe('this session: on, every 50m idle · starts after your next turn')
   expect(await cmd($, 'on')).toBe('this session: already on, every 50m idle · starts after your next turn')
   expect(await cmd($, 'off')).toBe('this session: off')
-  expect(await cmd($, 'bogus')).toBe('usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes · local reset')
+  expect(await cmd($, 'bogus')).toBe('usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset')
 })
 
 test('a global default on starts a new session beating', async ($: Engine, on: On) => {
@@ -376,11 +405,24 @@ test('a global default on starts a new session beating', async ($: Engine, on: O
 
 test('global on sets the default and turns this session on; global off the reverse', async ($: Engine, on: On) => {
   const { store } = await setup($, on)
-  expect(await cmd($, 'global')).toBe('all folders: New sessions start off, Beat after idle auto · usage: /cachebeat global on|off|<minutes>')
+  expect(await cmd($, 'global')).toBe('all folders: New sessions start off, Beat after idle auto · usage: /cachebeat global on|off|<minutes>|auto')
   expect(await cmd($, 'global on')).toBe('all folders: new sessions start on · this session: now on, every 50m idle')
   expect(stored(store).defaultOn).toBe(true)
   expect(await cmd($, 'global off')).toBe('all folders: new sessions start off · this session: now off')
   expect(stored(store).defaultOn).toBe(false)
+})
+
+test('global and local minutes keep to the menu\'s range, take a unit, and auto, and an out-of-range number changes nothing', async ($: Engine, on: On) => {
+  const { store } = await setup($, on)
+  expect(await cmd($, 'global 90')).toBe('nothing changed: Beat after idle takes 1–55 minutes, or auto, not "90"')
+  expect(await cmd($, 'local 0')).toBe('nothing changed: Beat after idle takes 1–55 minutes, or auto, not "0"')
+  expect(store.get('folders')).toBeUndefined()
+  expect(stored(store).interval).toBe('auto')
+  expect(await cmd($, 'local 30m')).toContain('): every 30m idle')
+  expect(await cmd($, 'global 20')).toStartWith('all folders: every 20m idle')
+  expect(stored(store).interval).toBe(20)
+  expect(await cmd($, 'global auto')).toStartWith('all folders: auto, every 50m idle')
+  expect(stored(store).interval).toBe('auto')
 })
 
 test('global minutes set the interval for all folders, which this session follows', async ($: Engine, on: On) => {
@@ -404,6 +446,25 @@ test('on mid-idle beats at lastTurn + IDLE, then every IDLE', async ($: Engine, 
   await clock.advance(IDLE)
   expect(forks.length).toBe(2)
   expect(await cmd($, '')).toBe('on, every 50m idle · 2 beats · next beat in 50m · cache warm, 1h left')
+})
+
+test('now sends nothing when no request has cached anything yet: a first turn stopped before it sent one', async ($: Engine, on: On) => {
+  const { forks, logs } = await setup($, on)
+  await cmd($, 'on')
+  const { usage: _, ...unsent } = turn
+  await $.turn.complete(unsent) // interrupted before its first request: nothing cached
+  expect(await cmd($, 'now')).toBe('nothing to keep warm until a request has cached this conversation')
+  expect(forks).toEqual([])
+  expect(logs.filter(l => l.startsWith('stopped'))).toEqual([])
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
+test('now on a session that is off never announces a stop: it was never on', async ($: Engine, on: On) => {
+  const { clock, logs, toasts } = await setup($, on, { settings: { onStop: 'both' } })
+  await $.turn.complete(turn)
+  await clock.advance(9 * 60 * M) // past Stop after idle, and past the cache's hour
+  expect(await cmd($, 'now')).toBe('the cache went cold (9h since it was last read); no beat sent')
+  expect([...logs, ...toasts].filter(l => l.includes('stopped'))).toEqual([])
 })
 
 test('now beats at once and reschedules from it', async ($: Engine, on: On) => {
@@ -1622,7 +1683,7 @@ test('every form of the command typed over a running turn toasts its reply, a mi
   const replies: string[] = []
   for (const form of forms) replies.push((await cmd($, form))!)
   expect(toasts).toEqual(replies.map(r => `cachebeat: ${r}`))
-  expect(replies).toContain(`usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes · local reset`) // banana
+  expect(replies).toContain(`usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset`) // banana
 })
 
 test('the settings command typed over a running turn toasts nothing: the pane it opens holds toasts until it closes', async ($: Engine, on: On) => {
@@ -1797,7 +1858,7 @@ test('r takes the focused setting back to its default; a custom value stays in i
   await ui.unmount()
 })
 
-const USAGE = 'usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes · local reset'
+const USAGE = 'usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset'
 
 test('a folder\'s own settings win over all folders\', for starting on and the interval', async ($: Engine, on: On) => {
   const { clock, forks } = await setup($, on, { folders: { [HOME]: { defaultOn: true, interval: 5 } } })
@@ -1836,12 +1897,12 @@ test('another session\'s change to the interval moves the next beat at once', as
 test('local and global commands save for this folder or all folders, and apply here too', async ($: Engine, on: On) => {
   const { store } = await setup($, on)
   store.set('folders', { [OTHER]: { interval: 9 } }) // another session's
-  expect(await cmd($, 'local')).toBe(`this folder (${HOME}): follows all folders · usage: /cachebeat local on|off|<minutes>|reset`)
+  expect(await cmd($, 'local')).toBe(`this folder (${HOME}): follows all folders · usage: /cachebeat local on|off|<minutes>|auto|reset`)
   expect(await cmd($, 'local on')).toBe(`this folder (${HOME}): new sessions start on · this session: now on, every 50m idle`)
   expect(stored(store).defaultOn).toBe(false)
   expect(await cmd($, 'local 45')).toBe(`this folder (${HOME}): every 45m idle · this session: on`)
   expect(store.get('folders')).toEqual({ [OTHER]: { interval: 9 }, [HOME]: { defaultOn: true, interval: 45 } })
-  expect(await cmd($, 'local')).toBe(`this folder (${HOME}): New sessions start on, Beat after idle 45m · usage: /cachebeat local on|off|<minutes>|reset`)
+  expect(await cmd($, 'local')).toBe(`this folder (${HOME}): New sessions start on, Beat after idle 45m · usage: /cachebeat local on|off|<minutes>|auto|reset`)
   expect(await cmd($, 'global 30')).toBe('all folders: every 30m idle · this folder keeps 45m · this session: on, every 45m idle')
   expect(stored(store).interval).toBe(30)
   expect(await cmd($, 'local off')).toBe(`this folder (${HOME}): new sessions start off · this session: now off`)
@@ -3053,6 +3114,14 @@ test('ratiosOf: a model id is matched as Claude Code writes it; any other gets t
   expect(ratiosOf('claude-future-9')).toEqual(common)
   expect(ratiosOf('constructor')).toEqual(common)
   expect(ratiosOf('toString')).toEqual(common)
+})
+
+test('ratiosOf: a newer model the table lacks takes its family\'s newest listed one at or below it, still flagged', () => {
+  expect(ratiosOf('claude-opus-5-6')).toEqual({ ...ratiosOf('claude-opus-5-5'), isListed: false }) // 0.05, not the common 0.1
+  expect(ratiosOf('claude-fable-5-3-20270101[1m]')).toEqual({ ...ratiosOf('claude-fable-5-2'), isListed: false })
+  expect(ratiosOf('claude-sonnet-6')).toEqual({ ...ratiosOf('claude-sonnet-5-5'), isListed: false })
+  expect(ratiosOf('claude-opus-4-10')).toEqual({ ...ratiosOf('claude-opus-4-8'), isListed: false }) // 10 after 8, not before
+  expect(ratiosOf('claude-haiku-3')).toEqual({ read: 0.1, write5m: 1.25, write1h: 2, isListed: false }) // nothing at or below it
 })
 
 test('nothing a user or Claude reads carries a dollar figure', async ($: Engine, on: On) => {
@@ -4547,11 +4616,19 @@ test('the Stats page with no records at all is zeros, and no NaN', async ($: Eng
   await ui.unmount()
 })
 
+test('the Stats page shows what beats cost on a day whose only paid write was no beat of the count', () => {
+  const f = factsFrom([], { [dayKey(0)]: day({ beats: 0, beatCost: 12_000 }) }, 0) // a beat that found the cache gone, or a new model's first
+  const cost = statsLines(f).rows[0]!
+  expect(cost).toContain('0 · 12k')
+  expect(statsLines(f).rows[2]).toContain('−12k')
+  expect(statsLines(factsFrom([], {}, 0)).rows[0]!.trim().split(/\s+/).slice(-4)).toEqual(['0', '0', '0', '0']) // nothing at all: 0
+})
+
 test('the Stats page says when a figure used the common rates', async ($: Engine, on: On) => {
   await setup($, on, { stored: { 'session:other': { ...on2, stats: { [dayKey(0)]: day({ beats: 1, beatCost: 100, common: true }) } } } })
   await cmd($, 'stats')
   const ui = await $.ui.mount(STATS_PANE)
-  expect((await statsTexts(ui)).some(x => x === 'A model missing from the price table was weighed at the common rates.')).toBe(true)
+  expect((await statsTexts(ui)).some(x => x === "A model missing from the price table was weighed at a nearby model's rates or the common ones.")).toBe(true)
   await ui.unmount()
 })
 
