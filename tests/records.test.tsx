@@ -211,6 +211,20 @@ test('/resume carries nothing beats found of the cache: its lifetime is read afr
   expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on') // a first miss, not a second
 })
 
+test("a resume counts from the recorded request, not Claude Code's hint, which counts from the answer's end", async ($: Engine, on: On) => {
+  // the last request was sent 10m ago, and its answer ended 9m ago: the cache lives from the request
+  await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, ttl: '1h', turnAt: -10 * M, warm: -10 * M } } })
+  await $.classic.SessionStart(hintOf(9 * 60))
+  const { cache } = await stateNow($)
+  expect([cache.lastReadMinutesAgo, cache.minutesLeft]).toEqual([10, 50])
+})
+
+test("a resume whose record has no request time still takes the hint", async ($: Engine, on: On) => {
+  await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, ttl: '1h' } } })
+  await $.classic.SessionStart(hintOf(9 * 60))
+  expect((await stateNow($)).cache.lastReadMinutesAgo).toBe(9)
+})
+
 test('a resume reads the cache as the beats left it: the hint counts from the last response, which a beat doesn\'t move', async ($: Engine, on: On) => {
   const { clock, logs } = await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, beats: 2, warm: -20 * M } } })
   await $.classic.SessionStart(hintOf(70 * 60)) // the last turn: cold by itself

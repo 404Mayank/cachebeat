@@ -158,7 +158,12 @@ export async function takeHint($: EngineInterface, hint: ResumeHint) {
  */
 export function seedFromResume(hint: ResumeHint) {
   rt.resumeHint = null
-  if (hint.secondsSince !== undefined) warmFrom(hint.at - hint.secondsSince * 1000)
+  if (hint.secondsSince === undefined) return
+  const answered = hint.at - hint.secondsSince * 1000
+  // the record's own request time is when that response's request was sent, earlier than its answer's end: the cache
+  // lives from it, so the later hint would keep it warm too long. The record's beats (`warm`) were applied already
+  if (rt.s.turnAt !== null && answered > rt.s.turnAt) return
+  warmFrom(answered)
 }
 
 /** The resume line: when beats start, and whether the cache is likely still warm, as far as the resume hint said. */
