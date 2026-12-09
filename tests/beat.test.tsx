@@ -2,6 +2,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { classifyBeat, missOutcome } from '../hooks/beat'
+import type { BeatContext, Fork } from '../hooks/beat'
 import { IDLE, RETRY } from '../hooks/scheduler'
 import { cmd, draw, M, ok, row, secondTurn, setup, stateNow, step, SWITCH, turn, usage } from './harness'
 import type { World } from './harness'
@@ -268,4 +270,55 @@ test('a turn whose end was skipped leaves the next turn its own start, if none o
   await $.turn.complete({ ...turn, turnId: 't3', durationMs: 2 * M }) // begun at 10m, none of its requests seen
   await clock.advance(1 * M)
   expect(forks).toEqual([3 * M, 6 * M, 9 * M, 13 * M]) // not at 12m: t3 counts from its start
+})
+
+// ---- classifyBeat: what a beat's answer comes to, with nothing done about it ----
+
+/** An idle beat on the model the cache was warmed on, after a later turn, the cache read 50m ago. */
+const IDLE_BEAT: BeatContext = { isStale: false, isEnabled: true, retries: 0, wasIdle: true, wasFirst: false, wasCached: 90_000, isNewModel: false, since: 50 * M }
+const failed = (more: Record<string, unknown>) => ({ isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0), ...more }) as unknown as Fork
+const answered = (read: number, wrote: number) => ({ ...ok, usage: usage(read, wrote) }) as unknown as Fork
+
+test('classifyBeat: an answer read from the cache renews it; one after /clear or /resume is set aside, whatever it says', () => {
+  expect(classifyBeat(answered(90_000, 10), IDLE_BEAT)).toEqual({ kind: 'renewed', got: 90_000, wrote: 10 })
+  expect(classifyBeat(answered(90_000, 10), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
+  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
+  // an empty reply read the cache all the same
+  expect(classifyBeat({ isAnswered: false, reason: 'empty-reply', usage: usage(90_000, 0) } as unknown as Fork, IDLE_BEAT).kind).toBe('renewed')
+})
+
+test('classifyBeat: failures stop, wait for the next turn, or retry, as the error says', () => {
+  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'nothing to keep warm' })
+  expect(classifyBeat(failed({ status: 429, error: 'rate_limit' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'rate limited' })
+  expect(classifyBeat(failed({ status: 401, error: 'authentication_failed' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'API error (authentication_failed)' })
+  expect(classifyBeat(failed({ status: 400, error: 'invalid_request' }), IDLE_BEAT)).toEqual({ kind: 'refused', said: 'the API refused the beat (400 invalid_request)' })
+  // read before it failed: kept warm, and not retried
+  expect(classifyBeat(failed({ usage: usage(90_000, 0) }), IDLE_BEAT)).toEqual({ kind: 'read-then-failed', label: 'overloaded', read: 90_000, wrote: 0 })
+  expect(classifyBeat(failed({}), IDLE_BEAT)).toEqual({ kind: 'retry', label: 'overloaded' })
+  expect(classifyBeat(failed({ error: 'unknown', status: 408 }), IDLE_BEAT)).toEqual({ kind: 'retry', label: 'unknown' })
+  expect(classifyBeat(failed({ reason: 'aborted', error: undefined, status: undefined }), IDLE_BEAT).kind).toBe('retry')
+  // the fourth failure in a row waits for the next turn; while off, nothing counts the retries
+  expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 2 }).kind).toBe('retry')
+  expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3 })).toEqual({ kind: 'failing', said: 'overloaded 4 times in a row' })
+  expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3, isEnabled: false }).kind).toBe('retry')
+})
+
+test('classifyBeat: out of reach after the first turn, a new model\'s cache written, a lapsed cache not served', () => {
+  // within five minutes of the first turn's request the cache can't have lapsed: what it wrote, it couldn't reach
+  const first = { ...IDLE_BEAT, wasFirst: true, since: 2 * M }
+  expect(classifyBeat(answered(5_000, 85_000), first)).toEqual({ kind: 'out-of-reach' })
+  expect(classifyBeat(answered(5_000, 85_000), { ...first, since: 50 * M }).kind).toBe('not-served')
+  // on a new model the write is that model's cache, not a cache out of reach
+  expect(classifyBeat(answered(5_000, 85_000), { ...first, isNewModel: true })).toEqual({ kind: 'new-model', got: 5_000, wrote: 85_000 })
+  expect(classifyBeat(answered(5_000, 85_000), IDLE_BEAT)).toEqual({ kind: 'not-served', got: 5_000, wrote: 85_000 })
+  // mid-turn, writing more than it read is the turn's own growth
+  expect(classifyBeat(answered(5_000, 85_000), { ...IDLE_BEAT, wasIdle: false }).kind).toBe('renewed')
+})
+
+test('missOutcome: a set interval or stop on cold stops; under auto one miss goes on, a second shortens an hour\'s cache, then waits', () => {
+  expect(missOutcome({ interval: 30, onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('stop')
+  expect(missOutcome({ interval: 'auto', onCold: 'stop', missed: 1, lifetime: '1h' })).toBe('stop')
+  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('go-on')
+  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '1h' })).toBe('short')
+  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '5m' })).toBe('cold')
 })
