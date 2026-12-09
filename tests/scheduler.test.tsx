@@ -217,7 +217,7 @@ test('a retry while a step is being checked leaves one chain of steps, not two',
     settings: { interval: 5 },
     during: async n => { // beat 1 is on its way: a new interval arms a chain, whose first check waits on the time
       if (n !== 1) return
-      await cmd($, 'global 3')
+      await call($, 'set', { settings: { interval: 3 } }) // the tool reschedules at once, a beat on its way or not
       t.holdNow(new Promise<void>(r => (release = r)))
       await t.clock.settle()
     },

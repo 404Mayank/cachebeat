@@ -188,7 +188,7 @@ test('a beat that can\'t reach what the last request cached waits for the next t
   expect(logs).toContain('beats wait for your next turn: Claude Code cached this conversation anew, out of a beat\'s reach')
   await clock.advance(9 * M)
   expect(forks).toHaveLength(1) // no beat writing the same again
-  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next turn · cache warm, 48m left')
+  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message · cache warm, 48m left')
 })
 
 test('soon after a request, a beat writing more than it read missed the cache\'s place, not the cache: it waits, never stops', async ($: Engine, on: On) => {
@@ -315,7 +315,7 @@ test('/resume within a session waits for the next turn, and never switches beati
   expect(logs).toContain('beats resume after your next message')
   await clock.advance(9 * M)
   expect(forks).toEqual([]) // the beat set before the /resume does not come
-  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next turn')
+  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
   expect(forks).toEqual([13 * M + 1000])

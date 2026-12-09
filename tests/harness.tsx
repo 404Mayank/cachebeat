@@ -160,16 +160,21 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('session.end', async (_$, e) => (await world.endGate, { sessionId: e.sessionId }))
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('classic.PostModelSwitch', () => ({}))
+  on('classic.PreModelSwitch', () => ({}))
   on('classic.SessionStart', () => ({}))
   // the cold guard's question, answered from `answers` in turn: a label or free text, a dismissal, or Claude Code's
   // auto-continue after `afk` ms (with any text typed so far); with none queued, held open until `reply` answers it
-  const questions: string[] = []
+  const questions: string[] = [] // as asked, less the `cachebeat: ` it starts with and the clock time it acts at unanswered
+  const asked: string[] = [] // whole
+  const offered: string[][] = [] // each question's options
   const answers: Answer[] = []
   let replyTo: ((a: Answer) => void) | null = null
   let isAsked: (() => void) | null = null
   on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const q = e.questions[0]!.question
-    questions.push(q)
+    asked.push(q)
+    offered.push((e.questions[0]!.options as { label: string }[]).map(o => o.label))
+    questions.push(q.replace(/^cachebeat: /, '').replace(/ Unanswered, [^.]*\.(?= Send it\?$)/, '')) // the deadline, a clock time, is read through `asked`
     isAsked?.()
     const a = answers.length ? answers.shift()! : await new Promise<Answer>(r => (replyTo = r))
     if (typeof a !== 'string' && 'deny' in a) return { deny: a.deny }
@@ -180,12 +185,14 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     return { result: { questions: e.questions, answers: { [q]: a }, annotations: {} } } as never
   })
   const sent: string[] = [] // the messages that went on to be sent
+  const fills: string[] = [] // what the plugin put in the prompt box
+  on('prompt.fill', (_$, e) => (fills.push(e.text), { isFilled: true }))
   on('prompt.submit', (_$, e) => (sent.push(e.text), { text: e.text }))
   on('session.compact', () => ({ messages: [said('user', 'summary')] }))
   const start = () => $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   if (!world.isStartLeft) await start()
   return {
-    start, questions, answers, sent, reply: (a: Answer) => replyTo?.(a),
+    start, questions, asked, offered, answers, sent, fills, reply: (a: Answer) => replyTo?.(a),
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
@@ -200,8 +207,16 @@ export const said = (role: 'user' | 'assistant', text: string) => ({ role, text,
 /** An answer to the cold guard's question: a label or free text, a dismissal, or Claude Code's auto-continue after `afk` ms. */
 type Answer = string | { deny: string } | { afk: number; typed?: string }
 
-export const cmd = async ($: Engine, args: string) =>
+/** `/cachebeat <args>`'s answer as it reads in full, its echo of the words (`2h → …`) included. */
+export const cmdEchoed = async ($: Engine, args: string) =>
   (await $.command.run({ command: 'cachebeat', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })).text
+
+/** `/cachebeat <args>`'s answer after its echo: what the command did. */
+export const cmd = async ($: Engine, args: string) => {
+  const text = await cmdEchoed($, args)
+  const echo = `${args.trim().toLowerCase().split(/\s+/).filter(Boolean).join(' ')} → `
+  return text?.startsWith(echo) ? text.slice(echo.length) : text
+}
 
 export const HINT = {
   plugin: 'cachebeat', surface: 'terminal', component: 'PromptHint',
@@ -349,7 +364,9 @@ export const secondTurn = async ($: Engine) => {
 // the cold guard (step 5 of 0.10.0): a message to a session whose cache has gone cold is asked about first
 
 export const ASK_COLD = 'The cache has been cold for 2h 14m, so this message caches 184k tokens again. Send it?'
-export const NOT_SENT = 'cachebeat: not sent. The cache has been cold for 2h 14m, and sending caches 184k tokens again. Send it again to be asked, or /cachebeat guard off.'
+export const NOT_SENT = 'cachebeat: not sent. The cache has been cold for 2h 14m, and sending caches 184k tokens again. Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.'
+/** The drop under typed text: the message is back in the prompt with the words under it. */
+export const TYPED_BACK = 'cachebeat: not sent. Your message is back in the prompt with what you typed under it: edit it, and Enter asks again.'
 export const SENT_COLD = 'sent on a cold cache: cold for 2h 14m, 184k tokens cached again'
 /** A message as Claude Code raises it: every guard test names its origin, or the hook is skipped and it passes for the wrong reason. */
 export const submit = ($: Engine, kind = 'composer', more: Record<string, unknown> = {}) =>

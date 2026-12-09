@@ -371,7 +371,7 @@ test('/resume starts another conversation: its count and its first-turn hold fro
   await clock.advance(3 * M)
   expect(forks).toEqual([3 * M])
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
-  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next turn')
+  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message')
   await $.turn.start({ text: 'build', turnId: 't2' }) // the resumed conversation's first turn here
   await step($, 't2', 0)
   await clock.advance(9 * M)

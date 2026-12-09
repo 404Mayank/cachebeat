@@ -5,7 +5,7 @@ import type { On } from 'claude-code'
 import { cells, slotText, slotWidths, variant, VARIANTS } from '../hooks/animations'
 import { IDLE } from '../hooks/scheduler'
 import { DEFAULTS, glyphs, lookOf, normalize, spans } from '../hooks/settings'
-import { BAND, bandTexts, BEAT, BLAST, call, cmd, draw, HINT, M, move, OPUS, row, set, SETTINGS_PANE, setup, stateNow, step, stored, SWITCH, TICK, turn, usage, WORKING } from './harness'
+import { BAND, bandTexts, BEAT, BLAST, call, cmd, cmdEchoed, draw, HINT, M, move, OPUS, row, set, SETTINGS_PANE, setup, stateNow, step, stored, SWITCH, TICK, turn, usage, WORKING } from './harness'
 
 test('the heart rides the hint row as its dim tail: still while waiting, beating once armed', async ($: Engine, on: On) => {
   const { clock, tails } = await setup($, on)
@@ -116,7 +116,7 @@ test('on the desktop the band keeps its line through a turn', async ($: Engine, 
 test('a command typed over a running turn takes effect at once, and a toast gives its reply', async ($: Engine, on: On) => {
   const { toasts } = await setup($, on)
   await $.turn.start({ text: 'hi', turnId: 't1' })
-  const reply = await cmd($, 'on')
+  const reply = await cmdEchoed($, 'on')
   expect((await stateNow($)).session.enabled).toBe(true)
   expect(toasts).toEqual([`cachebeat: ${reply}`])
   await cmd($, '')
@@ -131,9 +131,10 @@ test('every form of the command typed over a running turn toasts its reply, a mi
   await $.turn.start({ text: 'hi', turnId: 't1' })
   const forms = ['on', '30m', '30', 'now', 'banana', 'global 20', 'off', '']
   const replies: string[] = []
-  for (const form of forms) replies.push((await cmd($, form))!)
+  for (const form of forms) replies.push((await cmdEchoed($, form))!)
   expect(toasts).toEqual(replies.map(r => `cachebeat: ${r}`))
-  expect(replies).toContain(`usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset`) // banana
+  expect(replies).toContain('didn\'t understand "banana" · /cachebeat help lists the commands')
+  expect(replies).toContain('30m → this session: on until 12:30 AM (30m), every 50m idle; counts from when the request on its way was sent') // what it understood first
 })
 
 test('the settings command typed over a running turn toasts nothing: the pane it opens holds toasts until it closes', async ($: Engine, on: On) => {

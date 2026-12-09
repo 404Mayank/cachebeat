@@ -111,9 +111,11 @@ declare module 'claude-code' {
   interface McpToolInputs {
     mcp__cachebeat__state: { only?: readonly Section[] } // the sections to read; none named: all of them
     mcp__cachebeat__set: {
-      session?: { enabled?: boolean; keepAliveMinutes?: number | null; coldGuard?: boolean | null }
+      session?: { enabled?: boolean; keepAliveMinutes?: number | null; keepAliveUntil?: string; coldGuard?: boolean | null }
       settings?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // null resets to the default
       folder?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
+      global?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
+      local?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // and for folder
     }
   }
   interface PluginState {
@@ -128,6 +130,10 @@ declare module 'claude-code' {
       tick: number // the settings pane's preview clock
       page: PanePage
       focus: string // the key of the pane's focused element, or ''
+      cloudNoted: boolean // the cloud note was said in full in this session: one line after
+      nudge: string // the hint while beating is off and the cache is about to go cold, or ''
+      nudged: boolean // that hint was shown in this session: once is enough
+      away: string // what beats did while the person was away, said on their return, or ''
     }
   }
 }

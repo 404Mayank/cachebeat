@@ -24,3 +24,40 @@ export const intervalFrom = () => (rt.own.interval !== undefined ? 'folder' : 'a
 
 /** Where the paths of folders are shown cut to, in answers and in the menu alike. */
 export const PATH = 24
+
+/** A time of day as `/cachebeat until` and the set tool's `keepAliveUntil` take it. */
+export type ClockTime = { hour: number; minute: number }
+
+/**
+ * A clock time, strictly: `5pm`, `5:30pm`, `5:30 pm`, `12am` (midnight), `12pm` (noon), or 24-hour `17:30`, `0:05`, any
+ * case. Anything else, ambiguous or not a time (`5`, `5:7`, `25:00`, `13pm`, `tomorrow`), is undefined.
+ */
+export function parseClock(text: string): ClockTime | undefined {
+  const t = text.trim().toLowerCase().replace(/\s+/g, ' ')
+  const twelve = /^(\d{1,2})(?::(\d{2}))? ?(am|pm)$/.exec(t)
+  if (twelve) {
+    const h = Number(twelve[1])
+    const m = twelve[2] === undefined ? 0 : Number(twelve[2])
+    if (h < 1 || h > 12 || m > 59) return undefined
+    return { hour: (h % 12) + (twelve[3] === 'pm' ? 12 : 0), minute: m }
+  }
+  const day = /^(\d{1,2}):(\d{2})$/.exec(t)
+  if (!day) return undefined
+  const h = Number(day[1])
+  const m = Number(day[2])
+  return h > 23 || m > 59 ? undefined : { hour: h, minute: m }
+}
+
+/**
+ * The next time `at` comes, from `now`, by the local calendar: today, or tomorrow once today's has passed. Set through
+ * the local Date, so a daylight-saving change between now and then is the clock's, not a fixed 24 hours.
+ */
+export function nextClock(at: ClockTime, now: number) {
+  const d = new Date(now)
+  d.setHours(at.hour, at.minute, 0, 0)
+  if (d.getTime() <= now) {
+    d.setDate(d.getDate() + 1)
+    d.setHours(at.hour, at.minute, 0, 0)
+  }
+  return d.getTime()
+}

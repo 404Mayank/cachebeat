@@ -42,7 +42,7 @@ test('a keep-alive time can be typed with a space, or after on', async ($: Engin
 
 test('a bare number changes nothing and says what it means now', async ($: Engine, on: On) => {
   const { store } = await setup($, on)
-  const said = 'nothing changed: add a unit, like 30m · interval: /cachebeat global 30'
+  const said = 'nothing changed: "30" needs a unit, like 30m · for the interval: /cachebeat global 30'
   expect(await cmd($, '30')).toBe(said)
   expect(await cmd($, '')).toBe('off')
   await cmd($, '2h')
@@ -53,7 +53,7 @@ test('a bare number changes nothing and says what it means now', async ($: Engin
 
 test('a time out of range, or without sense, is refused with what it takes', async ($: Engine, on: On) => {
   await setup($, on)
-  const takes = (said: string) => `nothing changed: /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m, not "${said}".`
+  const takes = (said: string) => `nothing changed: didn't understand "${said}" · /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m`
   expect(await cmd($, '1m')).toBe(takes('1m'))
   expect(await cmd($, '72h')).toBe(takes('72h'))
   expect(await cmd($, '2x')).toBe(takes('2x'))

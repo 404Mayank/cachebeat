@@ -19,7 +19,7 @@ test('commands answer for the state they find', async ($: Engine, on: On) => {
   expect(await cmd($, 'on')).toBe('this session: on, every 50m idle · starts after your first message')
   expect(await cmd($, 'on')).toBe('this session: already on, every 50m idle · starts after your first message')
   expect(await cmd($, 'off')).toBe('this session: off')
-  expect(await cmd($, 'bogus')).toBe('usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset')
+  expect(await cmd($, 'bogus')).toBe('didn\'t understand "bogus" · /cachebeat help lists the commands')
 })
 
 test('a global default on starts a new session beating', async ($: Engine, on: On) => {

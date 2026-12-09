@@ -1,6 +1,7 @@
 // A cloud session, and a new process before its first response reading the lifetime from the record.
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { CLOUD_POINTER } from '../hooks/commands'
 import type { On } from 'claude-code'
 import { CHAT, CLOUD, cmd, hintOf, M, on2, RESTORED, SETTINGS_PANE, setup, stateNow, statusOf, step, submit, turn } from './harness'
 import type { World } from './harness'
@@ -106,10 +107,11 @@ test('in a cloud session, /cachebeat says what beats can\'t do there, and a rest
   await ui.unmount()
 })
 
-test('in a cloud session, turning beats on or setting a keep-alive time says it too', async ($: Engine, on: On) => {
+test('in a cloud session, turning beats on or setting a keep-alive time says it too: in full once, then in a line', async ($: Engine, on: On) => {
   await setup($, on, { env: CLOUD })
   expect(await cmd($, 'on')).toContain('\nFor keep-alive over longer breaks, use Remote Control')
-  expect(await cmd($, '2h')).toContain('\nBeats only run while the session is awake')
+  expect(await cmd($, '2h')).toEndWith(`\n${CLOUD_POINTER}`)
+  expect(await cmd($, '')).toEndWith(`\n${CLOUD_POINTER}`)
   expect(await cmd($, 'off')).not.toContain('cloud') // turning off needs no notice
 })
 
@@ -123,7 +125,7 @@ for (const [what, env] of [['unset', {}], ['anything but true', { CLAUDE_CODE_RE
     const { clock, logs } = await setup($, on, { env, isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true } } })
     await clock.advance(6 * M)
     expect(logs).toEqual(['beats resume after your next message · cache likely warm for 1h more'])
-    expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · starts after your next turn · cache warm, 54m left')
+    expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · starts after your next message · cache warm, 54m left')
     expect((await stateNow($)).session.paused).toBe('this conversation was resumed')
     expect(await cmd($, 'on')).not.toContain('cloud')
   })

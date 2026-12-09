@@ -1,4 +1,5 @@
 // `/cachebeat` and its words: what each does, and the line it answers with.
+import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings } from '../types'
 import { cut } from './pane'
@@ -13,9 +14,12 @@ import type { Target } from './config'
 import { openSettings } from './paneController'
 import { save, statsFacts } from './records'
 import { schedule, stop } from './scheduler'
-import { clockText, firstOrNext, intervalFrom, keepLeft, PATH, PAUSED_WITH, untilNext } from './text'
+import { clockText, firstOrNext, intervalFrom, keepLeft, nextClock, parseClock, PATH, PAUSED_WITH, untilNext } from './text'
 import { idle, lifetime, readTtl } from './ttl'
 import { cacheNow, coldText } from './warmth'
+
+// the drawn state this module reads or writes: an atom is declared where it is used (see runtime.ts)
+const cloudNoted = atom({ plugin: 'cachebeat', key: 'cloudNoted' } as const, false)
 
 const every = () => `every ${fmt(idle())} idle`
 
@@ -31,13 +35,24 @@ const cloudNote = () => [
   "Settings saved with /cachebeat (like global on) stay on this cloud machine and don't carry to a new cloud session.",
 ].join('\n')
 
-/** A line, with the cloud note under it in a cloud session. */
-const withCloud = (text: string) => (rt.isCloud ? `${text}\n${cloudNote()}` : text)
+/** The cloud note's one line, once the whole note was said in this session. */
+export const CLOUD_POINTER = 'cloud session: beats run only while this cloud machine is awake, which it stops being a few minutes after your last message'
+
+/**
+ * A line, with the cloud note under it in a cloud session: in full the first time this session says it, then one line,
+ * as five lines under every answer would bury it. Kept in an atom, so a reload of the module doesn't say it again.
+ */
+async function withCloud($: EngineInterface, text: string) {
+  if (!rt.isCloud) return text
+  if (await read($, cloudNoted)) return `${text}\n${CLOUD_POINTER}`
+  await update($, cloudNoted, () => true)
+  return `${text}\n${cloudNote()}`
+}
 
 const when = (ms: number | undefined) =>
   rt.s.small ? `beats skip: ${rt.s.small}`
   : ms === undefined && rt.isCloud && rt.s.paused === RESUMED ? `${PAUSED_WITH} · starts after your next message`
-  : ms === undefined ? (rt.stepping ? 'counts from when the request on its way was sent' : rt.busy ? 'starts after this turn' : rt.isCovered ? 'no beat needed' : `starts after your ${firstOrNext() === 'first' ? 'first message' : 'next turn'}`)
+  : ms === undefined ? (rt.stepping ? 'counts from when the request on its way was sent' : rt.busy ? 'starts after this turn' : rt.isCovered ? 'no beat needed' : `starts after your ${firstOrNext() === 'first' ? 'first' : 'next'} message`)
   : `next beat ${untilNext(ms)}`
 const here = () => `this folder (${cut(rt.root, PATH)})`
 
@@ -72,32 +87,38 @@ export async function turnOn($: EngineInterface, change?: () => Promise<void>, k
 const listed = (settings: Partial<BeatSettings>) =>
   (Object.entries(settings) as [keyof BeatSettings, Value][]).map(([k, v]) => `${label(k)} ${shown(rowOf(k)!.row, v, rt.cfg)}`).join(', ')
 
+/** A command's answer; an error isn't echoed, as it names the word it didn't take. */
+type Reply = { text: string; isError?: boolean }
+
 /**
- * `/cachebeat global …` and `local …`: whether new sessions start on, or the interval, saved for all
- * folders or this one, and applied to this session too.
+ * `/cachebeat global …` and `local …`: whether new sessions start on, saved for all folders or this one and applied
+ * to this session too, or the interval, which changes only the interval.
  */
-async function scoped($: EngineInterface, to: Target, word: string | undefined) {
+async function scoped($: EngineInterface, to: Target, word: string | undefined): Promise<Reply> {
   await syncSettings($)
   const where = to === 'folder' ? here() : 'all folders'
   const session = () => `this session: ${rt.s.enabled ? `on, ${every()}` : 'off'}`
+  const usage = to === 'global' ? 'usage: /cachebeat global on|off|<minutes>|auto' : 'usage: /cachebeat local on|off|<minutes>|auto|reset'
   if (to === 'folder' && word === 'reset') {
     await changeSettings($, { drop: 'all' })
-    return `${where} follows all folders again · ${session()}`
+    return { text: `${where} follows all folders again · ${session()}` }
   }
   // the interval as the menu takes it: 1 to 55 minutes, a unit or none, or auto. Out of range it changes nothing and
   // says why, as the menu does: the setting holds what was typed or nothing
   const isMinutes = word !== undefined && (word === 'auto' || /^\d/.test(word))
   const interval = !isMinutes ? undefined : word === 'auto' ? 'auto' : parseMinutes(word)
-  if (isMinutes && interval === undefined) return `nothing changed: Beat after idle takes ${parseMinutes.min}–${parseMinutes.max} minutes, or auto, not "${word}"`
+  if (isMinutes && interval === undefined) return { text: `nothing changed: Beat after idle takes ${parseMinutes.min}–${parseMinutes.max} minutes, or auto, not "${word}"`, isError: true }
   const wasOn = rt.s.enabled
-  if (word !== 'on' && word !== 'off' && !isMinutes) {
-    if (to === 'global') return `${where}: ${listed({ defaultOn: rt.global.defaultOn, interval: rt.global.interval })} · usage: /cachebeat global on|off|<minutes>|auto`
-    return `${where}: ${Object.keys(rt.own).length ? listed(rt.own) : 'follows all folders'} · usage: /cachebeat local on|off|<minutes>|auto|reset`
+  if (word === undefined) {
+    if (to === 'global') return { text: `${where}: ${listed({ defaultOn: rt.global.defaultOn, interval: rt.global.interval })} · ${usage}` }
+    return { text: `${where}: ${Object.keys(rt.own).length ? listed(rt.own) : 'follows all folders'} · ${usage}` }
   }
+  if (word !== 'on' && word !== 'off' && !isMinutes) return { text: `didn't understand "${word}" · ${usage}`, isError: true }
   const patch: Partial<BeatSettings> = interval !== undefined ? { interval } : { defaultOn: word === 'on' }
-  if (word === 'off') {
+  // the interval is a setting alone: it moves this session's beats if it beats, and turns nothing on
+  if (word === 'off' || isMinutes) {
     await setSettings($, patch, to)
-    if (rt.s.enabled) await stop($)
+    if (word === 'off' && rt.s.enabled) await stop($)
   } else await turnOn($, () => setSettings($, patch, to))
   const key = isMinutes ? 'interval' : 'defaultOn'
   // what this folder sets for itself, that a change for all folders doesn't reach here
@@ -107,23 +128,74 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined) 
   const sameInterval = isMinutes && rt.cfg.interval === interval // not when this folder keeps its own
   const state = rt.s.enabled ? `${now}on${sameInterval ? '' : `, ${every()}`}` : `${now}off`
   const saved = interval === 'auto' ? `auto, every ${fmt(AUTO[lifetime()] * MIN)} idle` : `every ${interval}m idle`
-  return `${where}: ${isMinutes ? saved : `new sessions start ${word}`}${kept} · this session: ${state}`
+  return { text: `${where}: ${isMinutes ? saved : `new sessions start ${word}`}${kept} · this session: ${state}` }
 }
 
 /** `/cachebeat guard on|off`: this session's own Cold guard, over the setting's; bare, how it stands. */
-async function guardCommand($: EngineInterface, word: string | undefined) {
+async function guardCommand($: EngineInterface, word: string | undefined): Promise<Reply> {
   if (word === 'on' || word === 'off') {
     rt.s.guard = word === 'on'
     await save($)
-    return `this session: Cold guard ${word}`
+    return { text: `this session: Cold guard ${word}` }
   }
+  if (word !== undefined) return { text: `didn't understand "${word}" · usage: /cachebeat guard on|off`, isError: true }
   await syncSettings($)
   const from = rt.s.guard !== null ? 'this session' : rt.own.coldGuard !== undefined ? 'this folder' : 'all folders'
-  return `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · usage: /cachebeat guard on|off`
+  return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · usage: /cachebeat guard on|off` }
 }
 
 const OPENED = 'settings opened'
-const USAGE = 'usage: on, off, a time like 2h, now, guard on|off, stats, settings · global or local: on, off, minutes, auto · local reset'
+
+/** `/cachebeat help`: every word, with an example each. */
+export const HELP = [
+  '/cachebeat                 on or off here, the cache, the next beat (also: status)',
+  "/cachebeat on | off        keep this session's cache warm with no time limit, or stop",
+  '/cachebeat 2h              keep it warm that long, then off: 45m, 2h, 1h30m (5m to 48h)',
+  '/cachebeat until 5pm       keep it warm until a time: 5pm, 5:30pm, 17:30 (past today: tomorrow)',
+  '/cachebeat now             beat right away',
+  '/cachebeat guard on | off  the cold guard, for this session',
+  '/cachebeat global on | off new sessions start on or off, in all folders, and this one too',
+  '/cachebeat global 30       beat after 30 minutes idle, in all folders (1–55, or auto)',
+  '/cachebeat local …         the same for this folder alone; local reset drops its own',
+  '/cachebeat stats           the last 30 days',
+  '/cachebeat settings        the menu',
+  'Or ask Claude in your own words: "keep the cache warm while I\'m at lunch".',
+].join('\n')
+
+/** The words `/cachebeat until` takes, for its refusal. */
+const CLOCKS = 'takes 5pm, 5:30pm, 5:30 pm or 17:30'
+
+/** What a command with words does, before its echo. */
+async function answer($: EngineInterface, words: string[]): Promise<Reply> {
+  if (words[0] === 'help') return { text: HELP }
+  if (words[0] === 'now') return { text: await beatNow($) }
+  if (words[0] === 'guard') return guardCommand($, words.slice(1).join(' ') || undefined)
+  if (words[0] === 'global' || words[0] === 'local') return scoped($, words[0] === 'local' ? 'folder' : 'global', words.slice(1).join(' ') || undefined)
+  if (words[0] === 'off') return { text: `this session: ${rt.s.enabled ? await stop($) : 'already off'}` }
+  if (words[0] === 'until') {
+    const asked = words.slice(1).join(' ')
+    const at = parseClock(asked)
+    if (!at) return { text: `nothing changed: ${asked ? `didn't understand "${asked}" as a time` : 'until needs a time'} · /cachebeat until ${CLOCKS}`, isError: true }
+    const now = await $.clock.now()
+    const ms = nextClock(at, now) - now
+    if (ms < parseDuration.min * MIN) return { text: `nothing changed: ${clockText(now + ms, now)} is under ${parseDuration.min} minutes away`, isError: true }
+    return { text: await withCloud($, `this session: ${await turnOn($, undefined, ms / MIN)}`) }
+  }
+  // `on` (no time limit), a keep-alive time (`2h`, `1h 30m`), or both
+  const rest = words[0] === 'on' ? words.slice(1) : words
+  if (words[0] === 'on' && !rest.length) return { text: await withCloud($, `this session: ${await turnOn($, undefined, null)}`) }
+  const asked = rest.join('')
+  if (!/^\d/.test(asked)) return { text: `didn't understand "${rest[0]}" · /cachebeat help lists the commands`, isError: true }
+  // a number alone was the interval of this session, before the interval became a setting: it changes nothing now
+  if (/^\d+$/.test(asked)) {
+    const minutes = parseMinutes(asked)
+    const interval = minutes === undefined ? `/cachebeat global <${parseMinutes.min}–${parseMinutes.max}>` : `/cachebeat global ${minutes}`
+    return { text: `nothing changed: "${asked}" needs a unit, like ${asked}m · for the interval: ${interval}`, isError: true }
+  }
+  const keep = parseDuration(asked)
+  if (keep === undefined) return { text: `nothing changed: didn't understand "${rest.join(' ')}" · /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m`, isError: true }
+  return { text: await withCloud($, `this session: ${await turnOn($, undefined, keep)}`) }
+}
 
 /** `/cachebeat` and its words. */
 export function commandHooks(on: On) {
@@ -147,26 +219,11 @@ export function commandHooks(on: On) {
       if (!rt.busy && e.origin.kind === 'composer') await openSettings($, 'stats')
       return { text: statsText(await statsFacts($)) }
     }
-    if (words[0] === 'now') return { text: await beatNow($) }
-    if (words[0] === 'guard') return { text: await guardCommand($, words[1]) }
-    if (words[0] === 'global' || words[0] === 'local') return { text: await scoped($, words[0] === 'local' ? 'folder' : 'global', words[1]) }
-    if (words[0] === 'off') return { text: `this session: ${rt.s.enabled ? await stop($) : 'already off'}` }
-    // `on` (no time limit), a keep-alive time (`2h`, `1h 30m`), or both
-    const rest = words[0] === 'on' ? words.slice(1) : words
-    if (words[0] === 'on' && !rest.length) return { text: withCloud(`this session: ${await turnOn($, undefined, null)}`) }
-    const asked = rest.join('')
-    if (/^\d/.test(asked)) {
-      // a number alone was the interval of this session, before the interval became a setting: it changes nothing now
-      if (/^\d+$/.test(asked)) {
-        const minutes = parseMinutes(asked)
-        const interval = minutes === undefined ? `/cachebeat global <${parseMinutes.min}–${parseMinutes.max}>` : `/cachebeat global ${minutes}`
-        return { text: `nothing changed: add a unit, like 30m · interval: ${interval}` }
-      }
-      const keep = parseDuration(asked)
-      if (keep === undefined) return { text: `nothing changed: /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m, not "${rest.join(' ')}".` }
-      return { text: withCloud(`this session: ${await turnOn($, undefined, keep)}`) }
+    if (words.length && !(words[0] === 'status' && words.length === 1)) {
+      // the transcript shows the command without its words (`❯ /cachebeat`): an answer starts with what it understood
+      const r = await answer($, words)
+      return { text: r.isError || words[0] === 'help' ? r.text : `${words.join(' ')} → ${r.text}` }
     }
-    if (words.length) return { text: USAGE }
     // the pane opens on Status, and the line is the answer all the same: the transcript keeps it, and so do a remote client, a -p
     // run and the toast of a command typed mid-turn. Mid-turn the pane stays shut: it holds toasts, and the line is the feedback.
     // Nor does one open for a command that isn't the person's at this terminal (a Remote Control client, a -p run): no one is at its keys
@@ -175,7 +232,7 @@ export function commandHooks(on: On) {
     const view = await cacheNow($)
     const cache = view.state === 'warm' ? ` · cache warm, ${fmt(view.expiresAt! - view.at)} left` : view.state === 'cold' ? ` · cache ${coldText(view)}`
       : view.lastWarm !== null ? ` · cache last read ${fmt(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
-    if (!rt.s.enabled) return { text: withCloud(`off${cache}`) }
+    if (!rt.s.enabled) return { text: await withCloud($, `off${cache}`) }
     const now = await $.clock.now()
     const at = rt.s.nextAt
     const ms = at === null ? undefined : Math.max(0, at - now)
@@ -183,6 +240,6 @@ export function commandHooks(on: On) {
     const source = from === 'all folders' ? '' : ` (this ${from}'s)`
     const left = rt.s.keepUntil === null ? '' : ` · ${keepLeft(rt.s.keepUntil, now)}`
     const upcoming = rt.s.keepUntil !== null && rt.s.keepUntil <= now ? '' : ` · ${when(ms)}` // past the time, no beat is coming
-    return { text: withCloud(`on, ${every()}${source}${left} · ${rt.s.beats} beat${rt.s.beats === 1 ? '' : 's'}${upcoming}${cache}`) }
+    return { text: await withCloud($, `on, ${every()}${source}${left} · ${rt.s.beats} beat${rt.s.beats === 1 ? '' : 's'}${upcoming}${cache}`) }
   })
 }

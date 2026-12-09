@@ -3,8 +3,9 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { coldOutcome } from '../hooks/guard'
+import { clockText } from '../hooks/text'
 import { IDLE } from '../hooks/scheduler'
-import { AFK_CASES, ASK_COLD, ASK_MODEL, call, CHAT, cmd, coldSetup, CUT_NOTICE, cutLine, hintOf, HOME, M, move, NO_CUT, NO_NOTICE_STARTS, NOT_SENT, ok, on2, onSonnet, OPUS, SENT_COLD, SETTINGS_PANE, setup, stateNow, statusOf, step, submit, SWITCH, switchedSetup, turn, usage } from './harness'
+import { AFK_CASES, ASK_COLD, ASK_MODEL, call, CHAT, cmd, coldSetup, CUT_NOTICE, cutLine, hintOf, HOME, M, move, NO_CUT, NO_NOTICE_STARTS, NOT_SENT, ok, on2, onSonnet, OPUS, SENT_COLD, SETTINGS_PANE, setup, stateNow, statusOf, step, submit, SWITCH, switchedSetup, turn, TYPED_BACK, usage } from './harness'
 
 test('Notices on none: a send on a cold cache goes and is counted, unsaid', async ($: Engine, on: On) => {
   const { answers, sent, logs, toasts } = await coldSetup($, on, { settings: { notices: 'none' } })
@@ -30,7 +31,7 @@ test('after /model the guard asks once, saying the model changed; the first mess
 test('after /model, Don\'t send drops the message, saying the model changed', async ($: Engine, on: On) => {
   const { answers } = await switchedSetup($, on)
   answers.push("Don't send")
-  expect((await submit($)).drop).toBe('cachebeat: not sent. The model changed, and sending caches 184k tokens again. Send it again to be asked, or /cachebeat guard off.')
+  expect((await submit($)).drop).toBe('cachebeat: not sent. The model changed, and sending caches 184k tokens again. Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.')
 })
 
 test('after /model with its toggle off, the guard doesn\'t ask, and the send is counted quietly', async ($: Engine, on: On) => {
@@ -117,10 +118,15 @@ test('cold and big: the question says how long it has been cold and the tokens; 
   expect([session.coldGuardAsked, session.coldSends, session.coldSendTokens]).toEqual([1, 1, 184_000])
 })
 
-test("Don't send, free text, and a dismissal each drop the message, saying why", async ($: Engine, on: On) => {
-  const { questions, answers, sent } = await coldSetup($, on)
-  answers.push("Don't send", 'send', { deny: 'dismissed' })
-  for (let i = 0; i < 3; i++) expect((await submit($)).drop).toBe(NOT_SENT)
+test("Don't send, free text, and a dismissal each drop the message, saying why; free text goes into the prompt with it", async ($: Engine, on: On) => {
+  const { clock, questions, answers, sent, fills } = await coldSetup($, on)
+  answers.push("Don't send", { deny: 'dismissed' }, 'send')
+  expect((await submit($)).drop).toBe(NOT_SENT)
+  expect((await submit($)).drop).toBe(NOT_SENT)
+  expect((await submit($)).drop).toBe(TYPED_BACK)
+  expect(fills).toEqual([]) // once Claude Code has put the message back
+  await clock.advance(250)
+  expect(fills).toEqual(['go on\nsend'])
   expect([questions.length, sent]).toEqual([3, []])
   const { session } = await stateNow($)
   expect([session.coldGuardAsked, session.coldSends]).toEqual([3, 0])
@@ -131,7 +137,8 @@ test("Don't send, free text, and a dismissal each drop the message, saying why",
 test('typed text and Chat about this drop the message under if unanswered too', async ($: Engine, on: On) => {
   const { questions, answers, sent } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
   answers.push('yes please', { deny: 'The user wants to clarify these questions.' })
-  for (let i = 0; i < 2; i++) expect((await submit($)).drop).toBe(NOT_SENT)
+  expect((await submit($)).drop).toBe(TYPED_BACK)
+  expect((await submit($)).drop).toBe(NOT_SENT)
   expect([questions.length, sent]).toEqual([2, []])
 })
 
@@ -140,7 +147,7 @@ test('a message sent while the question is open is dropped at once, with one dia
   const shown = nextQuestion()
   const first = submit($)
   await shown
-  expect((await submit($)).drop).toBe('cachebeat: not sent. A question about the cold cache is open: answer it first. Send it again to be asked, or /cachebeat guard off.')
+  expect((await submit($)).drop).toBe('cachebeat: not sent. A question about the cold cache is open: answer it first. Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.')
   expect(questions.length).toBe(1)
   reply('Send')
   await first
@@ -155,7 +162,7 @@ test("unanswered, under the default (don't send), it is never sent, and the ques
   await clock.advance(5 * M - 1)
   expect(sent).toEqual([])
   await clock.advance(1)
-  expect((await first).drop).toBe('cachebeat: not sent. The question went unanswered for 5m. Send it again to be asked, or /cachebeat guard off.')
+  expect((await first).drop).toBe('cachebeat: not sent. The question went unanswered for 5m. Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.')
   expect(sent).toEqual([])
   answers.push('Send') // the question is closed: the next message is asked anew
   await submit($)
@@ -310,14 +317,14 @@ test("Claude Code's auto-continue drops the message under don't send, as unanswe
   await shown
   await clock.advance(90_000)
   reply({ afk: 30_000 })
-  expect((await first).drop).toBe("cachebeat: not sent. The question went unanswered for 90s, when Claude Code's auto-continue closed it. Send it again to be asked, or /cachebeat guard off.")
+  expect((await first).drop).toBe("cachebeat: not sent. The question went unanswered for 90s, when Claude Code's auto-continue closed it. Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.")
   expect(sent).toEqual([])
 })
 
 test("an answer typed by Claude Code's auto-continue still decides", async ($: Engine, on: On) => {
   const { answers, sent } = await coldSetup($, on, { settings: { coldGuardUnanswered: 5 } })
   answers.push({ afk: 60_000, typed: 'later' }, { afk: 60_000, typed: 'Send' })
-  expect((await submit($)).drop).toBe(NOT_SENT)
+  expect((await submit($)).drop).toBe(TYPED_BACK)
   expect(sent).toEqual([])
   await call($, 'set', { settings: { coldGuardUnanswered: 'drop' } })
   expect((await submit($)).drop).toBe(undefined)
@@ -518,4 +525,79 @@ test('a cache warmed while the question was open is sent as any message is: not 
   expect(sent).toEqual(['go on'])
   expect(logs.some(l => l.startsWith('sent on a cold cache'))).toBe(false)
   expect((await stateNow($)).session.coldSends).toBe(0)
+})
+
+// ---- 0.12.0: the question names cachebeat and when it acts by itself, offers to keep warm, and leaves /model to Claude Code ----
+
+test('the question starts with cachebeat and says the clock time it acts at unanswered', async ($: Engine, on: On) => {
+  const { clock, asked, answers } = await coldSetup($, on)
+  answers.push("Don't send")
+  const at = clockText(clock.now() + 5 * M, clock.now())
+  await submit($)
+  expect(asked[0]).toBe(`cachebeat: ${ASK_COLD.replace(' Send it?', '')} Unanswered, it isn't sent, and this closes at ${at}. Send it?`)
+})
+
+test('under a send-after wait the question says when it sends', async ($: Engine, on: On) => {
+  const { clock, asked, answers } = await coldSetup($, on, { settings: { coldGuardUnanswered: 2 } })
+  answers.push("Don't send")
+  const at = clockText(clock.now() + 2 * M, clock.now())
+  await submit($)
+  expect(asked[0]).toContain(`Unanswered, it's sent at ${at}. Send it?`)
+})
+
+test('with beating off, Send and keep warm sends and turns beating on for this session; with it on, it is not offered', async ($: Engine, on: On) => {
+  const { answers, sent, offered } = await coldSetup($, on)
+  answers.push('Send and keep warm', "Don't send")
+  expect((await submit($)).drop).toBe(undefined)
+  expect(sent).toEqual(['go on'])
+  expect((await stateNow($)).session.enabled).toBe(true)
+  expect(offered[0]).toEqual(['Send', 'Send and keep warm', "Don't send"])
+})
+
+test('with beating on, the question offers Send and Don\'t send', async ($: Engine, on: On) => {
+  const { answers, offered } = await coldSetup($, on)
+  await cmd($, 'on')
+  answers.push("Don't send")
+  await submit($)
+  expect(offered[0]).toEqual(['Send', "Don't send"])
+})
+
+test("after a /model switch Claude Code asked about (a warm cache, the person's own switch), the guard doesn't ask again", async ($: Engine, on: On) => {
+  const { questions, sent, switchTo, clock } = await setup($, on, { contextTokens: 184_000 })
+  await $.turn.complete(turn)
+  await clock.advance(10 * M)
+  await $.classic.PreModelSwitch(SWITCH)
+  switchTo('claude-sonnet-5-5')
+  await $.classic.PostModelSwitch(SWITCH)
+  expect((await submit($)).drop).toBe(undefined)
+  expect([questions, sent]).toEqual([[], ['go on']])
+})
+
+for (const [what, pre] of [['a switch from Remote Control or the SDK', { ...SWITCH, source: 'sdk' }], ['a switch made on a cold cache', { ...SWITCH, prompt_cache_warm: false }]] as const) {
+  test(`after ${what}, which Claude Code didn't ask about, the guard still asks`, async ($: Engine, on: On) => {
+    const { questions, answers, switchTo, clock } = await setup($, on, { contextTokens: 184_000 })
+    await $.turn.complete(turn)
+    await clock.advance(10 * M)
+    await $.classic.PreModelSwitch(pre)
+    switchTo('claude-sonnet-5-5')
+    await $.classic.PostModelSwitch(SWITCH)
+    answers.push("Don't send")
+    await submit($)
+    expect(questions).toEqual([ASK_MODEL])
+  })
+}
+
+test('a switch Claude Code asked about that was declined leaves the guard as it was', async ($: Engine, on: On) => {
+  const { questions, answers } = await coldSetup($, on)
+  await $.classic.PreModelSwitch(SWITCH) // asked, then declined: the model stays
+  answers.push("Don't send")
+  await submit($)
+  expect(questions).toEqual([ASK_COLD])
+})
+
+test('the question counts the tokens Claude Code says the next request caches again, where it says', async ($: Engine, on: On) => {
+  const { questions, answers } = await coldSetup($, on, { promptCache: { ttl: '1h', recacheTokens: 201_000 } as never })
+  answers.push("Don't send")
+  await submit($)
+  expect(questions).toEqual([ASK_COLD.replace('184k', '201k')])
 })

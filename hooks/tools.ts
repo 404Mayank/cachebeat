@@ -4,6 +4,8 @@ import type { ToolSpec } from 'claude-code'
 import type { BeatSettings, Section } from '../types'
 import type { Reader, Value } from './settings'
 import { AUTO, DEFAULTS, HEX_KEYS, accept, isObject, minutesText, parseDuration, rowOf, shown } from './settings'
+import { parseClock } from './text'
+import type { ClockTime } from './text'
 
 /** Each setting, for the model; the unit and range are added from its reader. */
 const ABOUT: Record<keyof BeatSettings, string> = {
@@ -128,7 +130,8 @@ export const SET: ToolSpec = {
     '`session` is this session alone. `settings` is saved for all folders and used by every session, open ones included: `settings.interval` is the beat interval, the minutes idle before a beat (or auto), and `settings.defaultOn` whether new sessions start on (open sessions keep theirs). `folder` is saved for this session\'s folder alone (state\'s `folder.path`), takes any setting, and wins over `settings` there; `null` for one setting drops it, so it follows all folders again, and `folder: null` drops every one. In `settings`, `null` puts a setting back to its default. When you change a setting, say where it applies: all folders, or this folder by its path, since a subfolder or another worktree has settings of its own.',
     'A request that names no scope ("turn it on", "keep it warm for 2 hours") is for this session. "In this repo", "in this folder", "here" or "for this project" mean `folder`. "Default", "new sessions", "every session", "everywhere", "always" or "from now on" mean `settings`. The beat interval has no session scope: "beat every 20 minutes" is `settings.interval`, or `folder.interval` when the user says this repo or folder. If you can\'t tell which the user means, ask. A change to `settings` doesn\'t reach a setting this folder has its own of: the answer lists those under `shadowed`, and you tell the user.',
     "Each beat counts toward the user's usage. The first time in a conversation a change starts beating or changes how often a beating session beats, say so once.",
-    '`session.keepAliveMinutes` keeps the cache warm for that long from now, then turns this session off: a fixed deadline that messages in between don\'t extend. It turns beating on too, so it can\'t come with `enabled: false`; null drops the time, and the session keeps beating with no limit. While a keep-alive time is set, `stopAfterHours` doesn\'t apply; a usage limit or an API error still stops it. It is not the beat interval, which is `settings.interval`.',
+    '`session.keepAliveMinutes` keeps the cache warm for that long from now, then turns this session off: a fixed deadline that messages in between don\'t extend. `session.keepAliveUntil` does the same until a time of day on the user\'s clock (`5pm`, `5:30pm`, `17:30`; past today means tomorrow), as `/cachebeat until 5pm` does; give one of the two. It turns beating on too, so it can\'t come with `enabled: false`; null drops the time, and the session keeps beating with no limit. While a keep-alive time is set, `stopAfterHours` doesn\'t apply; a usage limit or an API error still stops it. It is not the beat interval, which is `settings.interval`.',
+    '`global` and `local`, the words `/cachebeat` uses, are accepted as other names for `settings` and `folder`.',
     'Nothing changes if any value is invalid, and the refusal names each one. No `state` read is needed first. Subagents can read `state` but not call this. Returns what changed, this session\'s state, the changed settings (for all folders, and for this folder with its `path`, which you name to the user), and `shadowed`.',
   ].join('\n\n'),
   inputSchema: object({
@@ -137,6 +140,10 @@ export const SET: ToolSpec = {
       keepAliveMinutes: {
         anyOf: [{ type: 'number', minimum: parseDuration.min, maximum: parseDuration.max }, { type: 'null' }],
         description: `Keeps the cache warm for this many minutes from now, then turns this session off; turns beating on. null drops the time. (${range(parseDuration)})`,
+      },
+      keepAliveUntil: {
+        type: 'string',
+        description: "Keeps the cache warm until this time of day on the user's clock, then turns this session off: 5pm, 5:30pm, 17:30 (today, or tomorrow once it has passed; 5 minutes to 48 hours away). Turns beating on.",
       },
       coldGuard: {
         anyOf: [{ type: 'boolean' }, { type: 'null' }],
@@ -148,6 +155,8 @@ export const SET: ToolSpec = {
       anyOf: [object(Object.fromEntries(KEYS.map(k => [k, bare(k)]))), { type: 'null' }],
       description: "This folder's own settings, as `settings` takes them; a setting's null drops it, so it follows all folders, and null for the whole drops every one.",
     },
+    global: { description: 'Another name for settings (all folders), as /cachebeat global says it.' },
+    local: { description: 'Another name for folder (this folder), as /cachebeat local says it.' },
   }),
 }
 
@@ -157,10 +166,17 @@ export const SET: ToolSpec = {
  */
 export type SetChange = {
   enabled?: boolean; keepAliveMinutes?: number | null; coldGuard?: boolean | null; patch: Partial<BeatSettings>
+  keepAliveAt?: ClockTime // session.keepAliveUntil, before the cold guard's hook on the call turns it into minutes from now (guard.ts)
   folder?: { own: Partial<BeatSettings>; drop: (keyof BeatSettings)[] } | null
 }
 
-const SESSION_KEYS = ['enabled', 'keepAliveMinutes', 'coldGuard']
+const SESSION_KEYS = ['enabled', 'keepAliveMinutes', 'keepAliveUntil', 'coldGuard']
+
+/** The command's words for the two scopes, taken as the tool's own: `global` is `settings`, `local` is `folder`. */
+const ALIASES = { global: 'settings', local: 'folder' } as const
+
+/** A time of day as the transcript row and the answers say it: 5:30 PM. */
+export const clockWords = (at: ClockTime) => new Date(2000, 0, 1, at.hour, at.minute).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
 /**
  * Reads a `set` call's input whole, or says every value it refuses. A setting or a session key at the top level, beside
@@ -168,10 +184,17 @@ const SESSION_KEYS = ['enabled', 'keepAliveMinutes', 'coldGuard']
  * though the call asked for one. Other names there are left alone, as the hook's event carries Claude Code's own beside
  * the arguments (`tool`, `tool_use_id`, `agentId`, `requestMeta`, and any it adds).
  */
-export function parseSet(input: { session?: unknown; settings?: unknown; folder?: unknown; [name: string]: unknown }): SetChange | { error: string } {
+export function parseSet(given: { session?: unknown; settings?: unknown; folder?: unknown; [name: string]: unknown }): SetChange | { error: string } {
   const change: SetChange = { patch: {} }
   const bad: string[] = []
   const said = (v: unknown) => JSON.stringify(v)
+  const input = { ...given }
+  for (const [alias, name] of Object.entries(ALIASES)) {
+    if (input[alias] === undefined) continue
+    if (input[name] !== undefined) bad.push(`${alias} is another name for ${name}: give one of them`)
+    else input[name] = input[alias]
+    delete input[alias]
+  }
   for (const k of Object.keys(input)) {
     if (Object.hasOwn(ABOUT, k)) bad.push(`${k} is a setting: put it in settings (all folders) or folder (this folder), as settings.${k}`)
     else if (SESSION_KEYS.includes(k)) bad.push(`${k} belongs in session, as session.${k}`)
@@ -190,6 +213,10 @@ export function parseSet(input: { session?: unknown; settings?: unknown; folder?
       const m = v === null ? null : typeof v === 'number' ? (v >= parseDuration.min && v <= parseDuration.max ? Math.round(v) : undefined) : typeof v === 'string' ? parseDuration(v) : undefined
       if (m !== undefined) change.keepAliveMinutes = m
       else bad.push(`session.keepAliveMinutes takes ${range(parseDuration)} or null, not ${said(v)}`)
+    } else if (k === 'keepAliveUntil') {
+      const at = typeof v === 'string' ? parseClock(v) : undefined
+      if (at) change.keepAliveAt = at
+      else bad.push(`session.keepAliveUntil takes a time of day like 5pm, 5:30pm or 17:30, not ${said(v)}`)
     } else if (k === 'coldGuard') {
       if (typeof v === 'boolean' || v === null) change.coldGuard = v
       else bad.push(`session.coldGuard takes true, false or null, not ${said(v)}`)
@@ -224,9 +251,11 @@ export function parseSet(input: { session?: unknown; settings?: unknown; folder?
     }
     change.folder = folder
   }
+  if (change.keepAliveAt && change.keepAliveMinutes !== undefined) bad.push('session.keepAliveMinutes and session.keepAliveUntil both set a keep-alive time: give one')
   // a keep-alive time is asked for to beat through, as `/cachebeat 2h` takes it
-  if (typeof change.keepAliveMinutes === 'number') {
-    if (change.enabled === false) bad.push('session.keepAliveMinutes keeps this session beating for that long, so it can\'t come with enabled: false')
+  const time = typeof change.keepAliveMinutes === 'number' ? 'keepAliveMinutes' : change.keepAliveAt ? 'keepAliveUntil' : null
+  if (time) {
+    if (change.enabled === false) bad.push(`session.${time} keeps this session beating for that long, so it can't come with enabled: false`)
     change.enabled ??= true
   }
   return bad.length ? { error: `nothing changed: ${bad.join('; ')}` } : change
@@ -245,7 +274,7 @@ export function label(key: keyof BeatSettings) {
  */
 export function summary(change: SetChange, s: BeatSettings, path: string) {
   const here = [
-    change.keepAliveMinutes ? `on for ${minutesText(change.keepAliveMinutes)}` : change.enabled !== undefined && (change.enabled ? 'on' : 'off'),
+    change.keepAliveAt ? `on until ${clockWords(change.keepAliveAt)}` : change.keepAliveMinutes ? `on for ${minutesText(change.keepAliveMinutes)}` : change.enabled !== undefined && (change.enabled ? 'on' : 'off'),
     change.keepAliveMinutes === null && 'without a time limit',
     change.coldGuard !== undefined && (change.coldGuard === null ? 'Cold guard as settings' : `Cold guard ${change.coldGuard ? 'on' : 'off'}`),
   ].filter(Boolean)
