@@ -100,7 +100,7 @@ export async function restoreConversation($: EngineInterface, id: string | null)
   const isOver = kept?.keepUntil != null && kept.keepUntil <= now
   const wasOn = rt.s.enabled // the conversation left behind, on /resume
   rt.s = {
-    ...fresh, isCacheShort: rt.s.isCacheShort, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
+    ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
     ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
   }
   if (kept?.warm != null) warmFrom(kept.warm)

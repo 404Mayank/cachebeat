@@ -41,3 +41,27 @@ export function viewOf(f: CacheFacts, now: number): CacheView {
     ttl: f.ttl, contextTokens: f.contextTokens,
   }
 }
+
+/** What the client changed in the cached prefix, in a few words: Claude Code's `PromptCacheChange` names. */
+const CHANGES: Record<string, string> = {
+  system_prompt_changed: 'the system prompt', tools_changed: 'the tools', model_changed: 'the model', fast_mode_changed: 'fast mode',
+  cache_scope_or_ttl_changed: "the cache's scope or lifetime", betas_changed: 'the API betas', effort_changed: 'the effort level',
+  thinking_mode_changed: 'thinking', thinking_display_changed: "thinking's display", auto_mode_changed: 'auto mode',
+  overage_changed: 'usage credits', extra_body_changed: 'extra request fields', defer_loading_changed: 'deferred tools',
+  messages_rewritten: 'earlier messages rewritten',
+}
+
+/**
+ * The likely cause of the latest miss, as Claude Code examined it (`promptCache.lastMissCauses`), as a short phrase:
+ * "the prompt changed: the tools", "expired (5m)", "evicted by the server". Null when there is none or it's unknown.
+ * A change the client made wins: it is why the cache couldn't be read, whatever else held.
+ */
+export function missCauseText(causes: readonly string[] | null | undefined): string | null {
+  if (!causes?.length) return null
+  const changes = causes.filter(c => Object.hasOwn(CHANGES, c)).map(c => CHANGES[c]!)
+  if (changes.length) return `the prompt changed: ${changes.join(', ')}`
+  if (causes.includes('ttl_expired_5m')) return 'expired (5m)'
+  if (causes.includes('ttl_expired_1h')) return 'expired (1h)'
+  if (causes.includes('likely_server_side')) return 'evicted by the server'
+  return null
+}

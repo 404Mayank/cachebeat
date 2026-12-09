@@ -28,7 +28,7 @@ async function chatSize($: EngineInterface) {
 
 /** What `viewOf` works the cache out from, as this session has it. */
 export const cacheFacts = (contextTokens: number | null, isModelNew = false): CacheFacts => ({
-  lastWarm: rt.s.lastWarm, ttl: rt.s.isCacheShort ? '5m' : rt.isTtlKnown ? rt.ttl : 'unknown', contextTokens, isModelNew,
+  lastWarm: rt.s.lastWarm, ttl: rt.isTtlKnown ? rt.ttl : 'unknown', contextTokens, isModelNew,
 })
 
 /** Whether the cache is warm, cold or not yet cached, and what re-caching it would send: the one place this is read. */

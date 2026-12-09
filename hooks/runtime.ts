@@ -2,6 +2,7 @@
 // of the module is `rt.s`, saved in the `saved` atom; the rest is this load's own.
 // The drawn state (the `cachebeat.*` atoms types/index.d.ts lists) is not here: the engine reads an atom's plugin and key
 // only from a const of the file that reads or writes it, so each module declares the atoms it uses, alike everywhere.
+import type { SessionPromptCache } from 'claude-code'
 import type { BeatSettings, Days, Saved, Ttl } from '../types'
 import { DEFAULTS } from './settings'
 import type { Value } from './settings'
@@ -20,7 +21,7 @@ export type Asking = { text: string; close: ((reason: string) => void) | null; a
 
 export const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
-  isCacheShort: false, missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
+  missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
   guard: null, stats: {}, seenTtl: null, turnAt: null,
 }
 
@@ -72,6 +73,9 @@ export type Runtime = {
   ttl: Ttl // the main conversation's cache lifetime, as last read; beats are timed by it. An hour until something tells it
   isTtlSet: boolean // that lifetime was chosen (a variable, the setting, or Claude Code's own report), not guessed from usage crossing into credits
   isTtlKnown: boolean // something told that lifetime; not, it reads `unknown` (a new process before its first response, with no record)
+  // Claude Code's own figures for the main conversation's cache (`$.session.usage().promptCache`), as last read; null
+  // before its first response, and after /clear or /resume until read again
+  promptCache: SessionPromptCache | null
   isCloud: boolean // Claude Code runs on an Anthropic-hosted cloud machine, which pauses a few minutes after the last message
   // beats and their timer
   timer: Clock | undefined
@@ -105,7 +109,7 @@ export const newRuntime = (): Runtime => ({
   paneSurface: 'terminal', autoContinue: null,
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
   busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, beatsSince: 0,
-  ttl: '1h', isTtlSet: false, isTtlKnown: false, isCloud: false,
+  ttl: '1h', isTtlSet: false, isTtlKnown: false, promptCache: null, isCloud: false,
   timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null,
@@ -127,7 +131,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 
@@ -140,5 +144,8 @@ export const FAILING = 'beats kept failing'
 // message re-reads it: a beat would pay for that re-read before the user chose to
 export const RESUMED = 'this conversation was resumed'
 export const OUT_OF_REACH = 'Claude Code cached this conversation anew, out of a beat\'s reach'
+// two beats in a row the cache didn't serve, its lifetime as it was: something else evicts it or changes its prefix, and
+// beating more often would only pay for more writes
+export const UNREACHED = "beats aren't reaching the cache"
 /** Tokens past which a beat wrote more than its own line: it missed what the last request cached. */
 export const MISSED = 1000

@@ -34,7 +34,8 @@ export type World = {
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
   rateLimits?: { kind: string; percentUsed: number }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
-  promptCache?: { ttl: '5m' | '1h' } // the main conversation's cache as Claude Code reports it: absent before its first response
+  // the main conversation's cache as Claude Code reports it: absent before its first response
+  promptCache?: { ttl: '5m' | '1h'; isWarm?: boolean; expiresAt?: number; lastMissCauses?: string[]; recacheTokens?: number }
   sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it
   folders?: Record<string, unknown> // the store's folders, by path
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session

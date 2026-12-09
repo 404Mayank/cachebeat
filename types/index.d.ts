@@ -12,8 +12,9 @@ export type Saved = {
   beats: number // in this session
   row: string | null // the latest turn's closing row, which carries the status line
   small: string | null // why the context is not kept warm, while it is under the minimum
-  isCacheShort: boolean // beats found this session's cache lasts five minutes, whatever its settings say; a request reading it later undoes it
-  missed: number // idle beats in a row the cache didn't serve: one is an eviction, a second the cache's lifetime
+  /** @deprecated never set: the lifetime is read from the evidence each time (ttl.ts). A state saved before carries it, and it's dropped */
+  isCacheShort?: false
+  missed: number // idle beats in a row the cache didn't serve, its lifetime unchanged: one is an eviction, a second pauses beats; a turn reading the cache resets it
   paused: string | null // why beats wait for the next turn though the cache was warm: a model switch, a compaction
   warmModel: string | null // the model the last request ran on, whose cache a beat keeps warm
   tail: string | null // how the conversation ended after the last turn: another ending means /rewind took it back

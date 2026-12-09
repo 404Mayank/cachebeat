@@ -106,13 +106,13 @@ test('a beat warming a new model counts from when it was sent, however long it t
   expect(t.forks).toEqual([3 * M, 5 * M]) // sent at 3m, answered at 4m; the next at 6m on the wall, not 7m
 })
 
-test('a beat finding the short cache counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
+test('a beat finding the cache gone counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
   const miss = { ...ok, usage: usage(0, 90_000) }
-  const t = await setup($, on, { fork: [miss, miss, ok], during: async n => { if (n === 2) t.sleep(1 * M) } })
+  const t = await setup($, on, { promptCache: { ttl: '5m' }, fork: [miss, ok], during: async n => { if (n === 1) t.sleep(1 * M) } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await t.clock.advance(2 * IDLE + 3 * M)
-  expect(t.forks).toEqual([IDLE, 2 * IDLE, 2 * IDLE + 3 * M]) // sent at 100m, answered at 101m; the next at 104m on the wall, not 105m
+  await t.clock.advance(8 * M)
+  expect(t.forks).toEqual([4 * M, 7 * M]) // sent at 4m, answered at 5m on the wall; the next at 8m on the wall (7m less the sleep), not 9m
 })
 
 test('a beat answered after a request sent later than it keeps the later one', async ($: Engine, on: On) => {
@@ -315,10 +315,13 @@ test('classifyBeat: out of reach after the first turn, a new model\'s cache writ
   expect(classifyBeat(answered(5_000, 85_000), { ...IDLE_BEAT, wasIdle: false }).kind).toBe('renewed')
 })
 
-test('missOutcome: a set interval or stop on cold stops; under auto one miss goes on, a second shortens an hour\'s cache, then waits', () => {
-  expect(missOutcome({ interval: 30, onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('stop')
-  expect(missOutcome({ interval: 'auto', onCold: 'stop', missed: 1, lifetime: '1h' })).toBe('stop')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('go-on')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '1h' })).toBe('short')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '5m' })).toBe('cold')
+test('missOutcome: stop on cold stops; a set interval outliving the cache stops; a changed lifetime retimes; else one miss goes on and a second pauses', () => {
+  const miss = { onCold: 'wait', missed: 1, before: '1h', after: '1h', outlives: false } as const
+  expect(missOutcome({ ...miss, onCold: 'stop' })).toBe('stop')
+  expect(missOutcome({ ...miss, outlives: true })).toBe('outlives')
+  expect(missOutcome({ ...miss, after: '5m' })).toBe('retimed')
+  expect(missOutcome({ ...miss, missed: 2, after: '5m' })).toBe('retimed') // explained: not a second miss
+  expect(missOutcome(miss)).toBe('go-on')
+  expect(missOutcome({ ...miss, missed: 2 })).toBe('pause') // never every 4m on an hour's cache
+  expect(missOutcome({ ...miss, missed: 2, before: '5m', after: '5m' })).toBe('pause')
 })

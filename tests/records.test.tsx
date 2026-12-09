@@ -196,14 +196,19 @@ test('/clear and /resume leave the record of the conversation left behind as it 
   expect(store.get('session:s3')).toMatchObject({ beats: 1 })
 })
 
-test('/resume keeps what this session found of its cache: a five-minute one stays five minutes', async ($: Engine, on: On) => {
-  const { clock } = await setup($, on, { fork: [{ ...ok, usage: usage(0, 90_000) }], stored: { 'session:s2': on2 } })
+test('/resume carries nothing beats found of the cache: its lifetime is read afresh, its misses counted from none', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, logs } = await setup($, on, { fork: [miss, miss, miss], stored: { 'session:s2': on2 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(2 * IDLE)
+  await clock.advance(IDLE)
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
   await $.classic.SessionStart(hintOf(60, 's2'))
-  expect((await stateNow($)).cache.ttl).toBe('5m')
+  const { session, cache } = await stateNow($)
+  expect([cache.ttl, session.intervalMinutes]).toEqual(['1h', 50])
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on') // a first miss, not a second
 })
 
 test('a resume reads the cache as the beats left it: the hint counts from the last response, which a beat doesn\'t move', async ($: Engine, on: On) => {

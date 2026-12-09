@@ -3,9 +3,7 @@
 import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { Saved } from '../types'
-import { TTL_MS } from './cache'
-import { fmt, secondsText } from './settings'
-import { sameModel } from './prices'
+import { secondsText } from './settings'
 import { fresh, MISSED, MODEL_CHANGED, ON_NEW_CONVERSATION, ON_START, reset, restored, RESUMED, rt } from './runtime'
 import { SET, STATE } from './tools'
 import { fireAndForget, tell } from './alerts'
@@ -13,8 +11,8 @@ import { ASK, ASK_MID_TURN, isRewound, tailOf } from './beat'
 import { load, publish, syncSettings } from './config'
 import { LEFT_BEHIND } from './guard'
 import { countKept, keepAs, keepRecord, pruneRecords, restoreConversation, save, sayResumed, seedFromResume, takeHint } from './records'
-import { pause, resumeIfWarmed, schedule, STEP } from './scheduler'
-import { autoContinueMs, idle, isCutShort } from './ttl'
+import { pause, resumeIfWarmed, schedule } from './scheduler'
+import { autoContinueMs, isCutShort, splitTtl } from './ttl'
 import { stopPaneTicker } from './view'
 import { markWarm } from './warmth'
 
@@ -28,7 +26,7 @@ async function anotherConversation($: EngineInterface) {
   rt.convs++
   rt.asking?.close?.(LEFT_BEHIND) // a question about the conversation left behind: its message is dropped
   rt.asking = null
-  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, isCacheShort: rt.s.isCacheShort, guard: rt.s.guard, seenTtl: rt.s.seenTtl }
+  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, seenTtl: rt.s.seenTtl }
   reset(ON_NEW_CONVERSATION) // Claude's copy of the state went with the conversation, and nothing of it is cached yet
   await syncSettings($)
 }
@@ -201,19 +199,13 @@ export function lifecycleHooks(on: On) {
         // request, or its end
         rt.resent = got + MISSED < rt.cached
         const wasCached = rt.cached
-        // a request reading the whole cache more than five minutes after it was last read: it lasts longer than five
-        // minutes, whatever the beats that missed it found
-        if (rt.s.isCacheShort && rt.s.lastWarm !== null && sentAt - rt.s.lastWarm > TTL_MS['5m'] + STEP && wasCached > 0 && !rt.resent && got > MISSED
-          && rt.s.warmModel !== null && sameModel(e.model, rt.s.warmModel)) {
-          rt.s.isCacheShort = false
-          rt.s.missed = 0
-          tell($, `the cache outlasted 5 minutes: beats go back to every ${fmt(idle())}`)
-        }
+        if (got > MISSED) rt.s.missed = 0 // a turn read the cache: misses in a row count again from here
         rt.cached = got + wrote
         markWarm(sentAt, e.model)
         rt.s.turnAt = sentAt
-        // the lifetime it was cached for, kept in the record for a new process to read before its own first response
-        rt.s.seenTtl = (await $.session.usage()).promptCache?.ttl ?? rt.s.seenTtl
+        // the lifetime it was cached for, by its write split, else as Claude Code reports it: kept in the record for a new
+        // process to read before its own first response, and read by ttlOf under Claude Code's own report
+        rt.s.seenTtl = splitTtl(r.usage) ?? (await $.session.usage()).promptCache?.ttl ?? rt.s.seenTtl
         rt.isTurnWarmed = true
         if (rt.isFirstStep) await countKept($, e.model, got, wasCached, sentAt)
         rt.isFirstStep = false
@@ -236,7 +228,11 @@ export function lifecycleHooks(on: On) {
       // the cache when each was sent, and its end moves nothing later; one whose requests cachebeat didn't see (begun
       // before it loaded) counts from the turn's start, the earliest its last request can have been sent
       if (e.usage) {
-        if (!rt.isTurnWarmed) markWarm(now - e.durationMs, e.usage.model)
+        if (!rt.isTurnWarmed) {
+          markWarm(now - e.durationMs, e.usage.model)
+          if (e.usage.cache_read_input_tokens > MISSED) rt.s.missed = 0
+          rt.s.seenTtl = splitTtl(e.usage) ?? rt.s.seenTtl
+        }
         rt.s.tail = await tailOf($)
         rt.s.turns++
       }
