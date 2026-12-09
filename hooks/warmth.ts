@@ -20,24 +20,37 @@ export async function smallContext($: EngineInterface) {
  * carries too. The window's own figure counts the prompt alone, short by a long last answer.
  */
 async function chatSize($: EngineInterface) {
-  const { context } = await $.session.usage({ breakdown: 'summary' }) // estimated here, no request sent
-  const u = context.breakdown?.apiUsage
-  if (!u) return context.tokens
-  return u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens + u.output_tokens
+  return (await usageNow($)).size
 }
 
-/** What `viewOf` works the cache out from, as this session has it. */
+/** The chat's size (see `chatSize`) and Claude Code's figures for its cache, from one reading of the usage. */
+async function usageNow($: EngineInterface) {
+  const usage = await $.session.usage({ breakdown: 'summary' }) // estimated here, no request sent
+  rt.promptCache = usage.promptCache ?? null
+  const u = usage.context.breakdown?.apiUsage
+  const size = !u ? usage.context.tokens : u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens + u.output_tokens
+  return { size, promptCache: rt.promptCache }
+}
+
+/**
+ * What `viewOf` works the cache out from, as this session has it: its own count, and Claude Code's figures as last read
+ * (`rt.promptCache`), once this conversation has been cached here (before, they may be the conversation left behind's).
+ */
 export const cacheFacts = (contextTokens: number | null, isModelNew = false): CacheFacts => ({
-  lastWarm: rt.s.lastWarm, ttl: rt.s.isCacheShort ? '5m' : rt.isTtlKnown ? rt.ttl : 'unknown', contextTokens, isModelNew,
+  lastWarm: rt.s.lastWarm, ttl: rt.isTtlKnown ? rt.ttl : 'unknown', contextTokens, isModelNew,
+  claudeCode: rt.s.lastWarm === null ? null : rt.promptCache,
 })
 
-/** Whether the cache is warm, cold or not yet cached, and what re-caching it would send: the one place this is read. */
+/**
+ * Whether the cache is warm, cold or not yet cached, and what re-caching it would send: the one place this is read. What
+ * it would send is Claude Code's own count (`recacheTokens`) when it has one, else the last response's size.
+ */
 export async function cacheNow($: EngineInterface): Promise<CacheView> {
   const now = await $.clock.now()
-  const size = await chatSize($)
+  const { size, promptCache } = await usageNow($)
   // after /model, a message goes to the new model, which has none of this chat cached until a request on it writes it
   const isModelNew = rt.s.warmModel !== null && !sameModel(await $.session.model(), rt.s.warmModel)
-  return viewOf(cacheFacts(size ?? null, isModelNew), now)
+  return viewOf(cacheFacts(promptCache?.recacheTokens ?? size ?? null, isModelNew), now)
 }
 
 /** Why a cold cache is cold, as a message says it: for how long, or the model changed. */
@@ -49,6 +62,7 @@ export const coldText = (view: CacheView) => (view.coldBecause === 'model' ? 'co
  */
 export const warmFrom = (at: number) => {
   rt.retries = 0
+  rt.retryAt = null
   rt.s.lastWarm = Math.max(rt.s.lastWarm ?? at, at)
 }
 

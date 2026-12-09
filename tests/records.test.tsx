@@ -196,14 +196,33 @@ test('/clear and /resume leave the record of the conversation left behind as it 
   expect(store.get('session:s3')).toMatchObject({ beats: 1 })
 })
 
-test('/resume keeps what this session found of its cache: a five-minute one stays five minutes', async ($: Engine, on: On) => {
-  const { clock } = await setup($, on, { fork: [{ ...ok, usage: usage(0, 90_000) }], stored: { 'session:s2': on2 } })
+test('/resume carries nothing beats found of the cache: its lifetime is read afresh, its misses counted from none', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, logs } = await setup($, on, { fork: [miss, miss, miss], stored: { 'session:s2': on2 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(2 * IDLE)
+  await clock.advance(IDLE)
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
   await $.classic.SessionStart(hintOf(60, 's2'))
-  expect((await stateNow($)).cache.ttl).toBe('5m')
+  const { session, cache } = await stateNow($)
+  expect([cache.ttl, session.intervalMinutes]).toEqual(['1h', 50])
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on') // a first miss, not a second
+})
+
+test("a resume counts from the recorded request, not Claude Code's hint, which counts from the answer's end", async ($: Engine, on: On) => {
+  // the last request was sent 10m ago, and its answer ended 9m ago: the cache lives from the request
+  await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, ttl: '1h', turnAt: -10 * M, warm: -10 * M } } })
+  await $.classic.SessionStart(hintOf(9 * 60))
+  const { cache } = await stateNow($)
+  expect([cache.lastReadMinutesAgo, cache.minutesLeft]).toEqual([10, 50])
+})
+
+test("a resume whose record has no request time still takes the hint", async ($: Engine, on: On) => {
+  await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, ttl: '1h' } } })
+  await $.classic.SessionStart(hintOf(9 * 60))
+  expect((await stateNow($)).cache.lastReadMinutesAgo).toBe(9)
 })
 
 test('a resume reads the cache as the beats left it: the hint counts from the last response, which a beat doesn\'t move', async ($: Engine, on: On) => {
@@ -242,6 +261,26 @@ test('records not written for 30 days are dropped as a session starts', async ($
     stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY }, 'session:junk': 'x', customs: { interval: 7 } },
   })
   expect([...store.keys()].filter(k => k !== 'settings' && k !== 'introduced').sort()).toEqual(['customs', 'prunedAt', 'session:recent'])
+})
+
+test('a store too full for any write still has its old records pruned, and the session starts', async ($: Engine, on: On) => {
+  const { start, store, logs, specs, fillStore } = await setup($, on, { isStartLeft: true, stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY } } })
+  fillStore('all') // every write is refused; a delete goes through
+  await start()
+  expect(specs.length).toBe(2)
+  expect(store.has('session:old')).toBe(false)
+  expect(store.has('session:recent')).toBe(true)
+  expect(store.has('prunedAt')).toBe(false) // written last, so a refusal costs only another pass at the next start
+  expect(logs.filter(l => l.includes('pruning'))).toHaveLength(1) // to the debug log
+})
+
+test("a conversation's record refused once is written after pruning the old records", async ($: Engine, on: On) => {
+  const { store, logs, refuseOnce } = await setup($, on, { stored: { prunedAt: 0, 'session:old': { ...on2, at: -31 * DAY } } })
+  refuseOnce('session:s1')
+  await cmd($, 'on')
+  expect(store.get('session:s1')).toMatchObject({ enabled: true })
+  expect(store.has('session:old')).toBe(false) // pruned to make room, though the day's pruning had run
+  expect(logs.some(l => l.includes("can't be written"))).toBe(false)
 })
 
 test('records are pruned at most once a day', async ($: Engine, on: On) => {

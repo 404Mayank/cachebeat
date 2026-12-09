@@ -19,6 +19,7 @@ export const DEADLINE = DEFAULTS.stopAfterHours * 60 * MIN // default stop this 
 export const RETRY = MIN // after a transient API error
 export const STEP = MIN // the longest one timer waits: the deadline is the wall clock's, checked at each step (a sleep costs one)
 export const MAX_TTL = 60 * MIN // past this since the last cache read, the cache is gone whatever the TTL
+export const RETRY_MARGIN = 15_000 // a retry goes this long before the cache would lapse, at the latest
 
 /** Notes whether this chat is under the minimum, saying so in the log as it goes under. */
 async function checkSmall($: EngineInterface) {
@@ -87,9 +88,22 @@ async function wallCheck($: EngineInterface, call: number) {
   armStep($, call, now)
 }
 
-/** Sets the next beat from the last cache read; resolves its delay, or undefined when none is set. */
+/**
+ * Sets the next beat from the last cache read (or a failed beat's retry time); resolves its delay, or undefined when none
+ * is set. It cancels the timer before its first await, so one that throws would leave none: a minute later it runs
+ * again, unless a newer call has armed its own.
+ */
 export async function schedule($: EngineInterface): Promise<number | undefined> {
   const call = ++rt.scheduling
+  try {
+    return await scheduleAs($, call)
+  } catch (err) {
+    if (call === rt.scheduling && rt.s.enabled && !rt.timer) rt.timer = $.clock.after(RETRY, () => fireAndForget($, schedule($), 'schedule'))
+    throw err
+  }
+}
+
+async function scheduleAs($: EngineInterface, call: number): Promise<number | undefined> {
   rt.timer?.cancel()
   rt.timer = undefined
   rt.s.nextAt = null
@@ -115,9 +129,9 @@ export async function schedule($: EngineInterface): Promise<number | undefined> 
       if (rt.cfg.interval === 'auto' || rt.s.keepUntil !== null) await readTtl($)
       if (call !== rt.scheduling) return undefined
       // the cache outlives the keep-alive time without a beat: none is armed, and the time's end is waited for
-      rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).expiresAt ?? 0) >= rt.s.keepUntil
+      rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).ownExpiresAt ?? 0) >= rt.s.keepUntil
       if (!rt.isCovered) {
-        ms = Math.max(0, idle() - since)
+        ms = Math.max(0, rt.retryAt !== null ? rt.retryAt - now : idle() - since)
         rt.s.nextAt = now + ms
       }
       armStep($, call, now)
@@ -139,6 +153,20 @@ export async function schedule($: EngineInterface): Promise<number | undefined> 
   await save($)
   await refreshLine($)
   return ms
+}
+
+/**
+ * A failed beat tried again: a minute on, but before the cache would lapse (less a margin), so a retry never comes too
+ * late to keep it. `lapses` when no try is left in time: the caller says the API's failure, not a cold cache, was why.
+ */
+export async function scheduleRetry($: EngineInterface): Promise<'armed' | 'lapses'> {
+  const now = await $.clock.now()
+  const lasts = viewOf(cacheFacts(null), now).ownExpiresAt
+  const latest = lasts === null ? Infinity : lasts - RETRY_MARGIN
+  if (latest <= now) return 'lapses'
+  rt.retryAt = Math.min(now + RETRY, latest)
+  await schedule($)
+  return 'armed'
 }
 
 /** Beats wait for the next turn, which will cache what a beat would have to write: says why, once. */

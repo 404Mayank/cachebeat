@@ -242,9 +242,13 @@ const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `
 /** `3 beats`, `1 turn`. */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-/** 184000 → 184k, 1250000 → 1.3M. */
-export const tokens = (n: number) =>
-  n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
+/** 184000 → 184k, 1250000 → 1.3M. Rounded first, then the unit chosen: 999,600 is 1M, not 1000k. */
+export const tokens = (n: number) => {
+  if (Math.round(n) < 1000) return `${n}`
+  const k = Math.round(n / 1000)
+  if (k < 1000) return `${k}k`
+  return `${Math.round(n / 100_000) / 10}M`
+}
 
 export type Value = string | number | boolean
 /**

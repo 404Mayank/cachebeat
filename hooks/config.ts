@@ -7,7 +7,8 @@ import { DEFAULTS, changed, isObject, normalize, normalizeOwn, rowOf } from './s
 import type { Value } from './settings'
 import { rt } from './runtime'
 import type { Runtime } from './runtime'
-import { save } from './records'
+import { fault } from './alerts'
+import { pruneRecords, save } from './records'
 import { schedule } from './scheduler'
 import { idle } from './ttl'
 import { refreshLine, restartClocks } from './view'
@@ -22,9 +23,55 @@ async function keepCustoms($: EngineInterface, patch: Partial<BeatSettings>) {
     return row?.custom && !row.values.includes(v as Value)
   })
   if (!kept.length) return
-  const stored = await $.store.get('customs')
-  rt.customs = { ...(stored as Runtime['customs'] | undefined), ...Object.fromEntries(kept) }
-  await $.store.set('customs', rt.customs)
+  // only the keys this change touched, over what the store holds now: another session's own custom values stay
+  const written = await patchKey($, 'customs', stored => ({ ...(isObject(stored) ? stored : {}), ...Object.fromEntries(kept) }))
+  rt.customs = written as Runtime['customs']
+}
+
+const TRIES = 5 // conditional writes, each after a fresh read, before another session's writes are given up on
+
+/**
+ * Writes `key` as `apply` makes it from the value the store holds, compare-and-set: the read is versioned, and the write
+ * lands only while the key still stands at that version, so a change another session saved meanwhile is read again and
+ * kept, never written over. A store that refuses the write (full, or its lock not got in time) is pruned and tried
+ * once more. Resolves what was written.
+ */
+async function patchKey($: EngineInterface, key: string, apply: (stored: unknown) => unknown) {
+  const attempt = async () => {
+    for (let i = 0; i < TRIES; i++) {
+      const held = await $.store.get(key, { isVersioned: true })
+      const value = apply(held.value)
+      const done = await $.store.set(key, value, { ifVersion: held.version })
+      if (done.isSet) return value
+    }
+    throw new Error('another session kept changing it')
+  }
+  try {
+    return await attempt()
+  } catch {
+    await pruneRecords($, true)
+    return attempt()
+  }
+}
+
+/** A change the store didn't take: `what` names the settings, `reason` why. Its message is the line said to the person. */
+export class SettingsError extends Error {
+  readonly what: string
+  readonly reason: string
+  constructor(what: string, reason: string) {
+    super(`couldn't save ${what}: ${reason}`)
+    this.name = 'SettingsError'
+    this.what = what
+    this.reason = reason
+  }
+}
+
+/** The settings a change names, as the menu labels them: a few by name, more as "the settings". */
+function whatOf(change: Change) {
+  const keys = [...Object.keys({ ...change.global, ...change.own }), ...(Array.isArray(change.drop) ? change.drop : [])]
+  if (change.drop === 'all' && !Object.keys(change.own ?? {}).length) return "this folder's settings"
+  if (!keys.length || keys.length > 3) return 'the settings'
+  return keys.map(k => rowOf(k as keyof BeatSettings)?.row.label ?? k).join(', ')
 }
 
 /** Where a change is saved: the settings for all folders, or this folder's own. */
@@ -51,15 +98,6 @@ export async function publish($: EngineInterface) {
   await update($, folderAtom, () => view)
 }
 
-/** Saves this folder's own settings among every other folder's as the store has them; a folder with none goes. */
-async function saveOwn($: EngineInterface) {
-  const stored = await $.store.get('folders')
-  const folders = isObject(stored) ? { ...stored } : {}
-  if (Object.keys(rt.own).length) folders[rt.root] = rt.own
-  else delete folders[rt.root]
-  await $.store.set('folders', folders)
-}
-
 /** `settings` without `keys`: those follow all folders again. */
 const without = (settings: Partial<BeatSettings>, keys: readonly string[]) =>
   Object.fromEntries(Object.entries(settings).filter(([k]) => !keys.includes(k))) as Partial<BeatSettings>
@@ -67,18 +105,40 @@ const without = (settings: Partial<BeatSettings>, keys: readonly string[]) =>
 /** A change to the saved settings: some for all folders, and some of this folder's own set or dropped ('all', every one). */
 type Change = { global?: Partial<BeatSettings>; own?: Partial<BeatSettings>; drop?: readonly string[] | 'all' }
 
-/** Saves a change, read against the store as it is now (another session may have changed it), then draws and schedules by it. */
+/**
+ * Saves a change, read against the store as it is now (another session may have changed it), then draws and schedules by
+ * it. Each key is written compare-and-set with only what this change touched (patch semantics). A write the store
+ * refuses leaves the settings as the store has them, says so in one line (`fault`), and rejects with a `SettingsError`.
+ */
 export async function changeSettings($: EngineInterface, change: Change) {
   const set = { ...change.global, ...change.own }
-  await keepCustoms($, set)
-  await load($)
-  if (change.global) {
-    rt.global = { ...rt.global, ...change.global }
-    await $.store.set('settings', changed(rt.global))
-  }
-  if (change.own || change.drop) {
-    rt.own = change.drop === 'all' ? { ...change.own } : without({ ...rt.own, ...change.own }, change.drop ?? [])
-    await saveOwn($)
+  try {
+    await keepCustoms($, set)
+    await load($)
+    if (change.global) {
+      const global = change.global
+      rt.global = normalize(await patchKey($, 'settings', stored => changed({ ...normalize(stored), ...global })))
+    }
+    if (change.own || change.drop) {
+      const root = rt.root
+      const folders = await patchKey($, 'folders', stored => {
+        const all = isObject(stored) ? { ...stored } : {}
+        const own = change.drop === 'all' ? { ...change.own } : without({ ...normalizeOwn(all[root]), ...change.own }, change.drop ?? [])
+        if (Object.keys(own).length) all[root] = own
+        else delete all[root]
+        return all
+      })
+      rt.own = normalizeOwn((folders as Record<string, unknown>)[root])
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    const failed = new SettingsError(whatOf(change), reason)
+    try {
+      await load($) // what the store has: the part of the change written, or none
+    } catch { /* the store unreadable too: the settings stay as they were read */ }
+    rt.cfg = merged()
+    fault($, failed.message)
+    throw failed
   }
   rt.cfg = merged()
   await publish($)

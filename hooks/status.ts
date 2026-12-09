@@ -12,6 +12,7 @@ export type StatusFacts = {
     coldBecause: 'time' | 'model' | null
     contextTokens: number | null
     recacheInputTokens: number | null
+    missCause?: string | null // Claude Code's likely cause of the latest miss, in a few words; null before one
   }
   session: {
     enabled: boolean
@@ -82,6 +83,7 @@ export function statusRows(f: StatusFacts): { label: string; value: string }[] {
   const limits = f.session.usageLimits
   return [
     { label: 'Cache', value: cacheRow(f.cache) },
+    ...(f.cache.missCause ? [{ label: 'Last miss', value: f.cache.missCause }] : []),
     { label: 'Beating', value: beatingRow(f.session) },
     { label: 'Size', value: sizeRow(f.cache) },
     { label: 'Cold guard', value: guardRow(f) },

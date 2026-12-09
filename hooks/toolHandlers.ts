@@ -10,7 +10,7 @@ import type { StatusFacts } from './status'
 import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
 import type { SetChange } from './tools'
-import { changeSettings, syncSettings } from './config'
+import { changeSettings, SettingsError, syncSettings } from './config'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'
 import { idle, readTtl } from './ttl'
@@ -87,8 +87,19 @@ async function stateOf($: EngineInterface, only: readonly Section[] = [], isSuba
   }
 }
 
-/** What the Status tab draws: the figures `state` reports, read the same way. */
-export async function factsOf($: EngineInterface): Promise<StatusFacts> {
+/**
+ * The Status page's figures with what Claude Code's own cache figures add, beyond `StatusFacts` (status.ts):
+ * `missCause`, the latest miss's likely cause in a few words ("expired (5m)", "evicted by the server", "the prompt
+ * changed: the tools"), null when none; `claudeCodeWarm`, whether Claude Code calls the cache warm (it doesn't see beats),
+ * null before it reports; `expiresAt`, when the cache lapses (wall ms; the later of cachebeat's count and Claude
+ * Code's), null when nothing is cached. `contextTokens` is Claude Code's own re-cache count when it has one.
+ */
+export type EngineStatusFacts = StatusFacts & {
+  cache: StatusFacts['cache'] & { missCause: string | null; claudeCodeWarm: boolean | null; expiresAt: number | null }
+}
+
+/** What the Status tab draws: the figures `state` reports, read the same way, and Claude Code's own beside them. */
+export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   await readTtl($) // usage can cross into credits between turns
   const now = await $.clock.now()
   const { rateLimits } = await $.session.usage()
@@ -96,7 +107,10 @@ export async function factsOf($: EngineInterface): Promise<StatusFacts> {
   const view = await cacheNow($)
   // the time left is drawn as the turn line draws it, rounded up (`fmt`): the page and the line must read alike
   return {
-    cache: { ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null },
+    cache: {
+      ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null,
+      missCause: view.missCause, claudeCodeWarm: view.claudeCodeWarm, expiresAt: view.expiresAt,
+    },
     session: {
       ...await sessionOf($, now), keepAliveLeftMs: rt.s.keepUntil === null ? null : Math.max(0, rt.s.keepUntil - now),
       usageLimits: rateLimits.map(l => ({ kind: l.kind, percentUsed: l.percentUsed })),
@@ -155,10 +169,16 @@ export function toolHooks(on: On) {
     const before: Before = { enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, settings: rt.global, own: rt.own }
     const hasPatch = Object.keys(change.patch).length > 0
     if (hasPatch || change.folder !== undefined) {
-      await changeSettings($, {
-        global: hasPatch ? change.patch : undefined,
-        own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
-      })
+      try {
+        await changeSettings($, {
+          global: hasPatch ? change.patch : undefined,
+          own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
+        })
+      } catch (err) {
+        // said to the person already; Claude is told the call changed nothing of this session either
+        if (err instanceof SettingsError) return { deny: `cachebeat ${err.message}. Nothing was changed.` }
+        throw err
+      }
     }
     const now = await $.clock.now()
     if (change.enabled !== undefined) rt.s.enabled = change.enabled

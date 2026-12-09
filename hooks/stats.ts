@@ -37,22 +37,40 @@ export function addTo(days: Days, now: number, add: Partial<Omit<Day, 'common'>>
   return out
 }
 
-/** The model's weights for a cache of this lifetime: a read, a write, and whether they are the model's own. */
+/** The model's weights for a cache of this lifetime: a read, a write, output, and whether they are the model's own. */
 function weighOf(model: string, ttl: Ttl) {
   const r = ratiosOf(model)
-  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, isListed: r.isListed }
+  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, output: r.output, isListed: r.isListed }
 }
 
-/** What a beat adds: the tokens it read and wrote, and their weight. */
-export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean) {
+/** A beat's uncached input and its output: its own line, and the reply. They are paid for as its reads and writes are. */
+export type Rest = { input: number; output: number }
+
+/**
+ * What a beat adds: the tokens it read and wrote, and their weight, with its uncached input (at an input token each)
+ * and its output (at the model's output ratio) in the cost.
+ */
+export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean, rest: Rest = { input: 0, output: 0 }) {
   const w = weighOf(model, ttl)
-  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(read * w.read + wrote * w.write), common: !w.isListed }
+  const cost = read * w.read + wrote * w.write + rest.input + rest.output * w.output
+  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(cost), common: !w.isListed }
 }
 
-/** What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. */
-export function keptAdd(model: string, ttl: Ttl, read: number) {
+/** A main request's cache writes by lifetime (`TurnUsage`'s split); a fork's usage has none. */
+export type Split = { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+
+/**
+ * What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. The
+ * write it avoided is weighed as the turn's own writes were split between the lifetimes, when it names the split; else
+ * at the cache's lifetime.
+ */
+export function keptAdd(model: string, ttl: Ttl, read: number, split?: Split | null) {
   const w = weighOf(model, ttl)
-  return { kept: 1, avoided: Math.round(read * (w.write - w.read)), common: !w.isListed }
+  const r = ratiosOf(model)
+  const five = split?.ephemeral_5m_input_tokens ?? 0
+  const hour = split?.ephemeral_1h_input_tokens ?? 0
+  const write = five + hour > 0 ? (five * r.write5m + hour * r.write1h) / (five + hour) : w.write
+  return { kept: 1, avoided: Math.round(read * (write - w.read)), common: !w.isListed }
 }
 
 /** A stored `stats` value as days: the numbers it holds, and nothing it can't use. */

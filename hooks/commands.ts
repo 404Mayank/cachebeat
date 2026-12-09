@@ -9,7 +9,7 @@ import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'
 import { label } from './tools'
 import { beatNow } from './beat'
-import { changeSettings, setSettings, syncSettings } from './config'
+import { changeSettings, SettingsError, setSettings, syncSettings } from './config'
 import type { Target } from './config'
 import { openSettings } from './paneController'
 import { save, statsFacts } from './records'
@@ -221,7 +221,11 @@ export function commandHooks(on: On) {
     }
     if (words.length && !(words[0] === 'status' && words.length === 1)) {
       // the transcript shows the command without its words (`❯ /cachebeat`): an answer starts with what it understood
-      const r = await answer($, words)
+      // a save the store refused is said in the transcript already: the answer says it too, rather than nothing
+      const r = await answer($, words).catch((err: unknown) => {
+        if (err instanceof SettingsError) return { text: err.message, isError: true }
+        throw err
+      })
       return { text: r.isError || words[0] === 'help' ? r.text : `${words.join(' ')} → ${r.text}` }
     }
     // the pane opens on Status, and the line is the answer all the same: the transcript keeps it, and so do a remote client, a -p

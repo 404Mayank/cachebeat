@@ -6,8 +6,9 @@ import { IDLE } from '../hooks/scheduler'
 import { clockText } from '../hooks/text'
 import { accept, DEFAULTS, parseMinutes } from '../hooks/settings'
 import { SET, STATE } from '../hooks/tools'
-import { call, cmd, draw, FRESH, FRESH_CACHE, FRESH_CONTEXT, HOME, keysOf, LIMITS, M, props, said, set, setup, stateNow, stored, TOOL, toolRow, turn, usage } from './harness'
-import type { Args } from './harness'
+import { call, cmd, draw, FRESH, FRESH_CACHE, FRESH_CONTEXT, H, HOME, keysOf, LIMITS, M, props, said, set, setup, stateNow, stored, TOOL, toolRow, turn, usage } from './harness'
+import type { Args, World } from './harness'
+import { missCauseText, viewOf } from '../hooks/cache'
 
 test('each tool\'s description fits the 4096 characters the model reads before tool search', () => {
   // $.tool.register warns at load, on every user's screen, past this
@@ -381,4 +382,38 @@ test('a call\'s row has a blank line above it, as the engine\'s own tool rows do
   const ui = await $.ui.mount(toolRow('ToolResult', TOOL.set, {}))
   expect((await ui.findAll({ type: 'Box' })).some(b => b.props?.marginTop !== undefined && b.props.marginTop !== 0)).toBe(false)
   await ui.unmount()
+})
+
+test("the cache's view takes Claude Code's own figures: its expiry when later, and its count of what a cold send re-caches", async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h', isWarm: true, expiresAt: 70 * M, lastMissCauses: ['tools_changed'], recacheTokens: 150_000 }, contextTokens: 120_000 }
+  const { clock } = await setup($, on, world)
+  await $.turn.complete(turn) // read at 0: cachebeat's count lapses at 60m, Claude Code's at 70m
+  await clock.advance(5 * M)
+  expect((await stateNow($)).cache).toMatchObject({ state: 'warm', minutesLeft: 65, contextTokens: 150_000 })
+  world.promptCache = { ttl: '1h', isWarm: false } // beats renew what Claude Code doesn't see: cachebeat's own count stands
+  expect((await stateNow($)).cache).toMatchObject({ state: 'warm', minutesLeft: 55, contextTokens: 120_000 })
+})
+
+test("viewOf: Claude Code's expiry counts when later, never earlier; its warmth and its latest miss's cause are carried", () => {
+  const f = { lastWarm: 0, ttl: '1h' as const, contextTokens: 1 }
+  expect(viewOf({ ...f, claudeCode: { isWarm: true, expiresAt: 70 * M, lastMissCauses: ['likely_server_side'] } }, 65 * M))
+    .toMatchObject({ state: 'warm', expiresAt: 70 * M, ownExpiresAt: H, claudeCodeWarm: true, missCause: 'evicted by the server' })
+  expect(viewOf({ ...f, claudeCode: { isWarm: false, expiresAt: 30 * M } }, 45 * M)).toMatchObject({ state: 'warm', expiresAt: H, claudeCodeWarm: false, missCause: null })
+  expect(viewOf(f, 0)).toMatchObject({ claudeCodeWarm: null, missCause: null })
+})
+
+test("Claude Code's figures for the conversation left behind are not read for a new one", async ($: Engine, on: On) => {
+  const { clock } = await setup($, on, { promptCache: { ttl: '1h', isWarm: true, expiresAt: 70 * M } })
+  await $.turn.complete(turn)
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await clock.advance(M)
+  expect((await stateNow($)).cache).toMatchObject({ state: 'unknown', minutesLeft: null })
+})
+
+test('missCauseText words each cause briefly, a change to the prompt first', () => {
+  expect(missCauseText(['ttl_expired_5m'])).toBe('expired (5m)')
+  expect(missCauseText(['ttl_expired_1h'])).toBe('expired (1h)')
+  expect(missCauseText(['likely_server_side'])).toBe('evicted by the server')
+  expect(missCauseText(['ttl_expired_1h', 'messages_rewritten', 'model_changed'])).toBe('the prompt changed: earlier messages rewritten, the model')
+  expect([missCauseText(['unknown']), missCauseText([]), missCauseText(undefined)]).toEqual([null, null, null])
 })

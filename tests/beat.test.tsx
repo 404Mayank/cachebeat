@@ -106,13 +106,13 @@ test('a beat warming a new model counts from when it was sent, however long it t
   expect(t.forks).toEqual([3 * M, 5 * M]) // sent at 3m, answered at 4m; the next at 6m on the wall, not 7m
 })
 
-test('a beat finding the short cache counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
+test('a beat finding the cache gone counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
   const miss = { ...ok, usage: usage(0, 90_000) }
-  const t = await setup($, on, { fork: [miss, miss, ok], during: async n => { if (n === 2) t.sleep(1 * M) } })
+  const t = await setup($, on, { promptCache: { ttl: '5m' }, fork: [miss, ok], during: async n => { if (n === 1) t.sleep(1 * M) } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await t.clock.advance(2 * IDLE + 3 * M)
-  expect(t.forks).toEqual([IDLE, 2 * IDLE, 2 * IDLE + 3 * M]) // sent at 100m, answered at 101m; the next at 104m on the wall, not 105m
+  await t.clock.advance(8 * M)
+  expect(t.forks).toEqual([4 * M, 7 * M]) // sent at 4m, answered at 5m on the wall; the next at 8m on the wall (7m less the sleep), not 9m
 })
 
 test('a beat answered after a request sent later than it keeps the later one', async ($: Engine, on: On) => {
@@ -204,6 +204,26 @@ test('a timer beat and /cachebeat now that both enter while the first is parked 
   expect(forks.length).toBe(2) // and the next beat counts from the one that went
 })
 
+test('a timer beat dropped for /cachebeat now\'s claim is not lost when that beat throws: the next try comes a minute on', async ($: Engine, on: On) => {
+  const world: World = { settings: { interval: 3 } }
+  const { clock, forks, holdNow } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * M)
+  let release!: () => void
+  holdNow(new Promise<void>(r => (release = r)))
+  const manual = cmd($, 'now') // holds the claim, parked on the time
+  await clock.settle()
+  await clock.advance(M) // the timer's beat comes due, finds the claim, and its chain ends
+  world.modelError = 'no model'
+  release()
+  await expect(manual).rejects.toThrow() // the manual beat throws before its fork
+  world.modelError = undefined
+  expect((await stateNow($)).session.nextBeat).toBe('in 1m') // not "due now" forever
+  await clock.advance(RETRY)
+  expect(forks).toEqual([4 * M])
+})
+
 test('a beat that fails before its fork leaves the next one free to go', async ($: Engine, on: On) => {
   const world: World = { settings: { interval: 3 } }
   const { clock, forks } = await setup($, on, world)
@@ -281,8 +301,8 @@ const answered = (read: number, wrote: number) => ({ ...ok, usage: usage(read, w
 
 test('classifyBeat: an answer read from the cache renews it; one after /clear or /resume is set aside, whatever it says', () => {
   expect(classifyBeat(answered(90_000, 10), IDLE_BEAT)).toEqual({ kind: 'renewed', got: 90_000, wrote: 10 })
-  expect(classifyBeat(answered(90_000, 10), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
-  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
+  expect(classifyBeat(answered(90_000, 10), { ...IDLE_BEAT, isStale: true })).toMatchObject({ kind: 'stale' })
+  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), { ...IDLE_BEAT, isStale: true })).toMatchObject({ kind: 'stale' })
   // an empty reply read the cache all the same
   expect(classifyBeat({ isAnswered: false, reason: 'empty-reply', usage: usage(90_000, 0) } as unknown as Fork, IDLE_BEAT).kind).toBe('renewed')
 })
@@ -306,7 +326,7 @@ test('classifyBeat: failures stop, wait for the next turn, or retry, as the erro
 test('classifyBeat: out of reach after the first turn, a new model\'s cache written, a lapsed cache not served', () => {
   // within five minutes of the first turn's request the cache can't have lapsed: what it wrote, it couldn't reach
   const first = { ...IDLE_BEAT, wasFirst: true, since: 2 * M }
-  expect(classifyBeat(answered(5_000, 85_000), first)).toEqual({ kind: 'out-of-reach' })
+  expect(classifyBeat(answered(5_000, 85_000), first)).toEqual({ kind: 'out-of-reach', got: 5_000, wrote: 85_000 })
   expect(classifyBeat(answered(5_000, 85_000), { ...first, since: 50 * M }).kind).toBe('not-served')
   // on a new model the write is that model's cache, not a cache out of reach
   expect(classifyBeat(answered(5_000, 85_000), { ...first, isNewModel: true })).toEqual({ kind: 'new-model', got: 5_000, wrote: 85_000 })
@@ -315,10 +335,13 @@ test('classifyBeat: out of reach after the first turn, a new model\'s cache writ
   expect(classifyBeat(answered(5_000, 85_000), { ...IDLE_BEAT, wasIdle: false }).kind).toBe('renewed')
 })
 
-test('missOutcome: a set interval or stop on cold stops; under auto one miss goes on, a second shortens an hour\'s cache, then waits', () => {
-  expect(missOutcome({ interval: 30, onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('stop')
-  expect(missOutcome({ interval: 'auto', onCold: 'stop', missed: 1, lifetime: '1h' })).toBe('stop')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 1, lifetime: '1h' })).toBe('go-on')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '1h' })).toBe('short')
-  expect(missOutcome({ interval: 'auto', onCold: 'wait', missed: 2, lifetime: '5m' })).toBe('cold')
+test('missOutcome: stop on cold stops; a set interval outliving the cache stops; a changed lifetime retimes; else one miss goes on and a second pauses', () => {
+  const miss = { onCold: 'wait', missed: 1, before: '1h', after: '1h', outlives: false } as const
+  expect(missOutcome({ ...miss, onCold: 'stop' })).toBe('stop')
+  expect(missOutcome({ ...miss, outlives: true })).toBe('outlives')
+  expect(missOutcome({ ...miss, after: '5m' })).toBe('retimed')
+  expect(missOutcome({ ...miss, missed: 2, after: '5m' })).toBe('retimed') // explained: not a second miss
+  expect(missOutcome(miss)).toBe('go-on')
+  expect(missOutcome({ ...miss, missed: 2 })).toBe('pause') // never every 4m on an hour's cache
+  expect(missOutcome({ ...miss, missed: 2, before: '5m', after: '5m' })).toBe('pause')
 })

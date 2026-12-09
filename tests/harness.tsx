@@ -34,7 +34,8 @@ export type World = {
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
   rateLimits?: { kind: string; percentUsed: number }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
-  promptCache?: { ttl: '5m' | '1h' } // the main conversation's cache as Claude Code reports it: absent before its first response
+  // the main conversation's cache as Claude Code reports it: absent before its first response
+  promptCache?: { ttl: '5m' | '1h'; isWarm?: boolean; expiresAt?: number; lastMissCauses?: string[]; recacheTokens?: number }
   sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it
   folders?: Record<string, unknown> // the store's folders, by path
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session
@@ -69,6 +70,9 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   if (world.folders) store.set('folders', world.folders)
   for (const [k, v] of Object.entries(world.stored ?? {})) store.set(k, v)
   // a key whose `nth` read from now answers once `until` resolves
+  // each key's version, as a versioned read gives it and a conditional write checks it: every write moves it
+  const versions = new Map<string, number>()
+  const bump = (key: string) => versions.set(key, (versions.get(key) ?? 0) + 1)
   const getsHeld = new Map<string, { nth: number; until: Promise<void>; parked: () => void }>()
   const gets: string[] = [] // the keys read from the store
   on('store.get', async (_$, e) => {
@@ -79,15 +83,20 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
       held.parked()
       await held.until
     }
-    return { value: store.get(e.key) } as never
+    return { value: store.get(e.key), ...(e.isVersioned ? { version: versions.get(e.key) ?? 0 } : {}) } as never
   })
   on('store.keys', () => ({ value: [...store.keys()] }) as never)
   on('store.delete', (_$, e) => (store.delete(e.key), { value: undefined }) as never)
   on('session.id', () => ({ value: world.id ?? 's1' }) as never)
-  let isFull = false // the store refuses a conversation's record, as one over its size limit does
+  // the store refuses a conversation's record, or every write, as one over its size limit does; or one key's next write
+  let full: 'records' | 'all' | null = null
+  const refusing = new Set<string>()
   on('store.set', (_$, e) => {
-    if (isFull && e.key.startsWith('session:')) throw new Error('the store is full')
-    return (store.set(e.key, JSON.parse(JSON.stringify(e.value))), { value: undefined }) as never
+    if (refusing.delete(e.key) || full === 'all' || (full === 'records' && e.key.startsWith('session:'))) throw new Error('the store is full')
+    if (e.ifVersion !== undefined && e.ifVersion !== (versions.get(e.key) ?? 0)) return { value: { isSet: false, version: versions.get(e.key) ?? 0 } } as never
+    store.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    bump(e.key)
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: versions.get(e.key)! } } as never
   })
   const forks: number[] = []
   const logs: string[] = []
@@ -164,6 +173,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('classic.PostModelSwitch', () => ({}))
   on('classic.PreModelSwitch', () => ({}))
   on('classic.SessionStart', () => ({}))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   // the cold guard's question, answered from `answers` in turn: a label or free text, a dismissal, or Claude Code's
   // auto-continue after `afk` ms (with any text typed so far); with none queued, held open until `reply` answers it
   const questions: string[] = [] // as asked, less the `cachebeat: ` it starts with and the clock time it acts at unanswered
@@ -195,10 +205,12 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   if (!world.isStartLeft) await start()
   return {
     start, questions, asked, offered, answers, sent, fills, reply: (a: Answer) => replyTo?.(a),
-    nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true),
+    nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), fixUsage: () => (isUsageBroken = false),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
-    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: () => (isFull = true), store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key),
+    elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
+    store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
   }
@@ -247,8 +259,11 @@ export const stored = (store: Map<string, unknown>) => normalize(store.get('sett
 
 export const WORKING = { ...HINT, props: { ...HINT.props, isWorking: true } } as const
 
-/** The day a 90k-token beat on Opus 5.5 leaves: it read 90,000 at a twentieth of an input token each. */
-export const BEAT_DAY = { ...emptyDay(), beats: 1, read: 90_000, beatCost: 4_500 }
+/**
+ * The day a 90k-token beat on the test model (OPUS) leaves: it read 90,000 at a twentieth of an input token each, and its own 5 input
+ * tokens and 1 output token (five times an input token) cost 10 more.
+ */
+export const BEAT_DAY = { ...emptyDay(), beats: 1, read: 90_000, beatCost: 4_510 }
 
 export const buttons = async (ui: { findAll: (q: { type: string }) => Promise<{ key?: string }[]> }, prefix: string) =>
   (await ui.findAll({ type: 'Button' })).map(b => b.key ?? '').filter(k => k.startsWith(prefix))

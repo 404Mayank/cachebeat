@@ -56,6 +56,12 @@ export const coldOutcome = (answer: string | null, closed: Closed, wait: 'drop' 
  * Why the guard dropped a message, and what now. Claude Code puts the message back in the prompt and draws this after
  * its own `Prompt dropped by a hook:`, which no hook can change.
  */
+/**
+ * The cause Claude Code gave its latest miss, where it says more than "cold for": a server's eviction, a changed prompt.
+ * An expiry is what "cold for" already says.
+ */
+const missed = (cause: string | null) => (cause && !cause.startsWith('expired') ? ` (last miss: ${cause})` : '')
+
 const dropped = (why: string) => `cachebeat: not sent. ${why} Your message is back in the prompt: Enter asks again, or /cachebeat guard off stops asking.`
 
 /**
@@ -114,12 +120,6 @@ async function askCold($: EngineInterface, text: string, options: string[], wait
   }
 }
 
-/** The tokens a message would cache again: Claude Code's own figure where it reports one, else the last request's size. */
-async function recacheOf($: EngineInterface, size: number) {
-  const pc = (await $.session.usage()).promptCache
-  return typeof pc?.recacheTokens === 'number' && pc.recacheTokens > 0 ? pc.recacheTokens : size
-}
-
 /** The cold guard: asks before a message goes to a cache gone cold, and closes its own question when its wait is up. */
 export function guardHooks(on: On) {
   // the cold guard: a message to a session whose cache has gone cold re-caches the whole conversation, so the user is asked
@@ -149,7 +149,7 @@ export function guardHooks(on: On) {
       return next(e)
     }
     const why = isModelNew ? 'The model changed'
-      : isUnsure ? `The cache was last read ${fmt(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${fmt(view.coldFor!)}`
+      : isUnsure ? `The cache was last read ${fmt(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${fmt(view.coldFor!)}${missed(view.missCause)}`
     const cost = (size: number) => `${isUnsure ? 'may cache' : 'caches'} ${tokens(size)} tokens again${isUnsure ? ' if the cache has lapsed' : ''}`
     if (!ASKED_ORIGINS.includes(e.origin.kind)) {
       await noteColdSend($, '')
@@ -157,7 +157,7 @@ export function guardHooks(on: On) {
     }
     // a second message can't wait on the open question: a hook waiting with no question of its own is cut at 10s and sent
     if (rt.asking) return { drop: dropped('A question about the cold cache is open: answer it first.') }
-    const size = await recacheOf($, view.contextTokens)
+    const size = view.contextTokens // Claude Code's own figure where it reports one (recacheTokens), else the last request's size
     const wait = rt.cfg.coldGuardUnanswered
     // the question can't count down as it waits, so it says when it acts by itself, on the clock
     const now = await $.clock.now()

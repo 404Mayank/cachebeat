@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { ratiosOf } from '../hooks/prices'
-import { cmd, M, setup, stateNow, turn } from './harness'
+import { cmd, M, OPUS, setup, stateNow, turn } from './harness'
 
 // ---- how dear a cached token is next to an input token, per model: tokens are weighed by it, never priced ----
 
@@ -16,7 +16,7 @@ test('ratiosOf: each model has its own read ratio, and near-identical ids do not
 })
 
 test('ratiosOf: Fable 5.2 and Mythos 5.2 are listed, from the published rates: a cache read is 0.2 of an $8 input', () => {
-  for (const m of ['claude-fable-5-2', 'claude-mythos-5-2']) expect(ratiosOf(m)).toEqual({ read: 0.025, write5m: 1.25, write1h: 2, isListed: true })
+  for (const m of ['claude-fable-5-2', 'claude-mythos-5-2']) expect(ratiosOf(m)).toEqual({ read: 0.025, write5m: 1.25, write1h: 2, output: 5, isListed: true })
 })
 
 test('ratiosOf: writes are 1.25× input for five minutes and 2× for an hour, on every listed model', () => {
@@ -26,7 +26,7 @@ test('ratiosOf: writes are 1.25× input for five minutes and 2× for an hour, on
 })
 
 test('ratiosOf: a model id is matched as Claude Code writes it; any other gets the common ratios, flagged', () => {
-  const common = { read: 0.1, write5m: 1.25, write1h: 2, isListed: false }
+  const common = { read: 0.1, write5m: 1.25, write1h: 2, output: 5, isListed: false }
   expect(ratiosOf('claude-opus-5-5[1m]')).toEqual(ratiosOf('claude-opus-5-5')) // the 1M-context suffix
   expect(ratiosOf('claude-opus-5-5[1m]').isListed).toBe(true)
   expect(ratiosOf('claude-fable-5-1-20261001')).toEqual(ratiosOf('claude-fable-5-1')) // a snapshot date
@@ -42,7 +42,7 @@ test('ratiosOf: a newer model the table lacks takes its family\'s newest listed 
   expect(ratiosOf('claude-fable-5-3-20270101[1m]')).toEqual({ ...ratiosOf('claude-fable-5-2'), isListed: false })
   expect(ratiosOf('claude-sonnet-6')).toEqual({ ...ratiosOf('claude-sonnet-5-5'), isListed: false })
   expect(ratiosOf('claude-opus-4-10')).toEqual({ ...ratiosOf('claude-opus-4-8'), isListed: false }) // 10 after 8, not before
-  expect(ratiosOf('claude-haiku-3')).toEqual({ read: 0.1, write5m: 1.25, write1h: 2, isListed: false }) // nothing at or below it
+  expect(ratiosOf('claude-haiku-3')).toEqual({ read: 0.1, write5m: 1.25, write1h: 2, output: 5, isListed: false }) // nothing at or below it
 })
 
 test('nothing a user or Claude reads carries a dollar figure', async ($: Engine, on: On) => {
@@ -55,4 +55,8 @@ test('nothing a user or Claude reads carries a dollar figure', async ($: Engine,
   expect(Object.keys(state.session)).not.toContain('lastBeatUsd')
   expect(Object.keys(state.cache)).not.toContain('recacheUsd')
   expect(JSON.stringify(specs)).not.toMatch(/usd|dollar|≈/i)
+})
+
+test('ratiosOf: output is weighed by the model\'s own output price over its input price', () => {
+  expect([ratiosOf(OPUS).output, ratiosOf('unlisted').output]).toEqual([5, 5]) // the test model's own, and the common one
 })

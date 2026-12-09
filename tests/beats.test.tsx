@@ -5,6 +5,7 @@ import type { On } from 'claude-code'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
 import { cmd, draw, M, ok, OPUS, row, said, setup, stateNow, stored, SWITCH, turn, usage } from './harness'
+import type { World } from './harness'
 
 test('off by default: no beats', async ($: Engine, on: On) => {
   const { clock, forks } = await setup($, on)
@@ -269,7 +270,7 @@ test('Notices on none: beats wait for a new model and go on after a switch back,
   expect([...logs, ...toasts]).toEqual([])
 })
 
-test('Notices, not On stop, tells of a missed beat and of beats every 4m once auto finds a five-minute cache', async ($: Engine, on: On) => {
+test('Notices, not On stop, tells of a missed beat and of beats waiting after a second', async ($: Engine, on: On) => {
   const miss = { ...ok, usage: usage(0, 90_000) }
   const { clock, logs, toasts } = await setup($, on, { fork: [miss, miss, ok], settings: { onStop: 'none', notices: 'toast' } })
   await cmd($, 'on')
@@ -278,7 +279,7 @@ test('Notices, not On stop, tells of a missed beat and of beats every 4m once au
   expect(logs).toEqual([])
   expect(toasts).toEqual([
     'cachebeat the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on',
-    "cachebeat the cache was not served (0 read, 90,000 written) again: this session's cache lasts 5 minutes, so beats come every 4m",
+    'cachebeat beats wait for your next turn: the cache was not served (0 read, 90,000 written), twice in a row',
   ])
 })
 
@@ -289,15 +290,30 @@ test('Notices on none: a resumed conversation comes back without its line', asyn
   expect([...logs, ...toasts]).toEqual([])
 })
 
-test('at a fixed interval, stops when the fork was not served from cache', async ($: Engine, on: On) => {
-  const { clock, forks, logs } = await setup($, on, { fork: [{ ...ok, usage: usage(0, 90_000) }], settings: { interval: 50 } })
+test('at a fixed interval under the cache\'s lifetime, a miss goes on as under auto, and a second waits for the next turn', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const { clock, forks, logs } = await setup($, on, { fork: [miss, miss, ok], settings: { interval: 30 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE * 3)
-  expect(forks.length).toBe(1)
-  expect(logs.at(-1)).toContain('stopped: the cache was not served')
-  // the beat wrote the cache afresh at 50m: it lasted the hour from there
-  expect(await cmd($, '')).toBe('off · cache cold for 40m')
+  await clock.advance(30 * M)
+  expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on')
+  await clock.advance(30 * M)
+  expect(forks).toEqual([30 * M, 60 * M])
+  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache was not served (0 read, 90,000 written), twice in a row')
+  await clock.advance(2 * IDLE)
+  expect(forks).toHaveLength(2)
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
+test('a fixed interval that outlives the cache still stops at a miss: every beat would write it all', async ($: Engine, on: On) => {
+  // Claude Code reports five minutes from the beat's own request on: the miss is read by it
+  const world: World = { promptCache: { ttl: '1h' }, fork: [{ ...ok, usage: usage(0, 90_000) }], settings: { interval: 10 }, during: async () => { world.promptCache = { ttl: '5m' } } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([10 * M])
+  expect(logs.at(-1)).toBe("stopped: beating every 10m outlasts this session's 5m cache; set Beat after idle under 5m, or to auto")
   expect((await stateNow($)).session.enabled).toBe(false)
 })
 

@@ -8,7 +8,7 @@ import { fmt, isObject } from './settings'
 import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
 import type { ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
-import type { StatsFacts } from './stats'
+import type { Split, StatsFacts } from './stats'
 import { fireAndForget, tell } from './alerts'
 import { clockText, PAUSED_WITH } from './text'
 import { chosen, lifetime, readTtl } from './ttl'
@@ -64,7 +64,7 @@ export async function keepRecord($: EngineInterface) {
     ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
   }
   // in order: two saves close together would otherwise race, and the earlier could land last
-  const writing = rt.keeping.then(async () => $.store.set(key, { v: 1, at: await $.clock.now(), ...record }))
+  const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
   rt.keeping = writing.catch(() => undefined)
   // a store that can't take the record (it is over its size limit) costs the record and Stats, and no more: beating goes on
   try {
@@ -75,16 +75,39 @@ export async function keepRecord($: EngineInterface) {
   }
 }
 
-/** Drops the records of conversations not written for 30 days, at most once a day: each read goes through the store's whole file. */
-export async function pruneRecords($: EngineInterface) {
-  const now = await $.clock.now()
-  const last = await $.store.get('prunedAt')
-  if (typeof last === 'number' && now - last < DAY) return
-  await $.store.set('prunedAt', now)
-  for (const key of await $.store.keys()) {
-    if (!key.startsWith('session:')) continue
-    const value = await $.store.get(key)
-    if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
+/**
+ * Writes `key`, and once more after dropping the records past 30 days if the store refused it: a store over its size
+ * limit, or a lock not got in time. A second refusal rejects.
+ */
+export async function storeSet($: EngineInterface, key: string, value: unknown) {
+  try {
+    await $.store.set(key, value)
+  } catch {
+    await pruneRecords($, true)
+    await $.store.set(key, value)
+  }
+}
+
+/**
+ * Drops the records of conversations not written for 30 days, at most once a day (each read goes through the store's
+ * whole file), or now when `isForced` (a write was refused). Deletes first and stamps `prunedAt` last: a full store
+ * refuses the stamp, never the deletes that make room. It never throws: it runs at the end of a session's start.
+ */
+export async function pruneRecords($: EngineInterface, isForced = false) {
+  try {
+    const now = await $.clock.now()
+    if (!isForced) {
+      const last = await $.store.get('prunedAt')
+      if (typeof last === 'number' && now - last < DAY) return
+    }
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith('session:')) continue
+      const value = await $.store.get(key)
+      if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
+    }
+    await $.store.set('prunedAt', now)
+  } catch (err) {
+    $.ui.log(`cachebeat: pruning old records: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
   }
 }
 
@@ -100,7 +123,7 @@ export async function restoreConversation($: EngineInterface, id: string | null)
   const isOver = kept?.keepUntil != null && kept.keepUntil <= now
   const wasOn = rt.s.enabled // the conversation left behind, on /resume
   rt.s = {
-    ...fresh, isCacheShort: rt.s.isCacheShort, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
+    ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
     ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
   }
   if (kept?.warm != null) warmFrom(kept.warm)
@@ -135,7 +158,12 @@ export async function takeHint($: EngineInterface, hint: ResumeHint) {
  */
 export function seedFromResume(hint: ResumeHint) {
   rt.resumeHint = null
-  if (hint.secondsSince !== undefined) warmFrom(hint.at - hint.secondsSince * 1000)
+  if (hint.secondsSince === undefined) return
+  const answered = hint.at - hint.secondsSince * 1000
+  // the record's own request time is when that response's request was sent, earlier than its answer's end: the cache
+  // lives from it, so the later hint would keep it warm too long. The record's beats (`warm`) were applied already
+  if (rt.s.turnAt !== null && answered > rt.s.turnAt) return
+  warmFrom(answered)
 }
 
 /** The resume line: when beats start, and whether the cache is likely still warm, as far as the resume hint said. */
@@ -177,12 +205,12 @@ export async function statsFacts($: EngineInterface): Promise<StatsFacts> {
  * re-cache it avoided. That is so when beats ran since the last request, it read what that one cached, and it came later
  * than the cache would have lasted from the turn before: counted from that turn's end, which can only miss a kept turn.
  */
-export async function countKept($: EngineInterface, model: string, got: number, wasCached: number, sentAt: number) {
+export async function countKept($: EngineInterface, model: string, got: number, wasCached: number, sentAt: number, split?: Split | null) {
   const since = rt.beatsSince
   rt.beatsSince = 0
   if (since === 0 || rt.s.lastReal === null || wasCached === 0 || got + MISSED < wasCached) return
   if (sentAt - rt.s.lastReal <= TTL_MS[lifetime()]) return
-  await countDay($, keptAdd(model, lifetime(), got))
+  await countDay($, keptAdd(model, lifetime(), got, split))
 }
 
 /** Adds to today's counts in this conversation's record, which the next save writes. */

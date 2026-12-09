@@ -602,3 +602,18 @@ test('the question counts the tokens Claude Code says the next request caches ag
   await submit($)
   expect(questions).toEqual([ASK_COLD.replace('184k', '201k')])
 })
+
+test('the question names the cause Claude Code gave the latest miss, where it is more than the expiry', async ($: Engine, on: On) => {
+  const { questions, answers } = await coldSetup($, on, { promptCache: { ttl: '1h', lastMissCauses: ['likely_server_side'] } as never })
+  answers.push("Don't send")
+  await submit($)
+  expect(questions[0]).toStartWith('The cache has been cold for 2h 14m (last miss: evicted by the server), so this message caches')
+})
+
+test('Status shows the latest miss\'s cause in a row of its own, when Claude Code gave one', async ($: Engine, on: On) => {
+  await coldSetup($, on, { promptCache: { ttl: '1h', lastMissCauses: ['tools_changed'] } as never })
+  await cmd($, '')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  expect((await statusOf(ui))['Last miss']).toBe('the prompt changed: the tools')
+  await ui.unmount()
+})

@@ -5,13 +5,13 @@ import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Folder, PanePage, Pulse } from '../types'
 import { fireAndForget } from './alerts'
 import { cut, PANE, settingsPane, STATUS_ACTIONS } from './pane'
-import { AUTO, DEFAULTS, frameMs, HEX_KEYS, lookOf, PAGES, READ_ONLY, rowOf, tabBeside, TABS } from './settings'
+import { AUTO, DEFAULTS, frameMs, HEX_KEYS, isObject, lookOf, PAGES, READ_ONLY, rowOf, tabBeside, TABS } from './settings'
 import { rt } from './runtime'
 import type { Runtime } from './runtime'
 import { label } from './tools'
 import { beatNow } from './beat'
 import { turnOn } from './commands'
-import { changeSettings, setSettings, syncSettings } from './config'
+import { changeSettings, SettingsError, setSettings, syncSettings } from './config'
 import type { Target } from './config'
 import { save, statsFacts } from './records'
 import { schedule, STEP, stop } from './scheduler'
@@ -41,7 +41,7 @@ const OPEN = { id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, h
 export async function openSettings($: EngineInterface, tab = 'beating') {
   await syncSettings($)
   const stored = await $.store.get('customs')
-  rt.customs = (stored as Runtime['customs'] | undefined) ?? {}
+  rt.customs = isObject(stored) ? (stored as Runtime['customs']) : {} // a hand-edited store may hold anything there
   await readTtl($)
   rt.autoContinue = await autoContinueMs($)
   rt.notice = ''
@@ -114,6 +114,17 @@ export function paneKey(key: string, focus: string, page: PanePage, hasPromptTex
   return { kind: 'tab', id: tabBeside(`tab:${page.tab}`, key === 'left' ? -1 : 1).id, isOnBar: focus.startsWith('tab:') || focus === '' }
 }
 
+/**
+ * Runs a pane action that saves settings: a save the store refuses (a `SettingsError`, already said in the transcript)
+ * is said in the footer too, where the person is looking, and the notice its `.then` would give is skipped.
+ */
+function saving($: EngineInterface, job: Promise<unknown>, label: string) {
+  fireAndForget($, job.catch((err: unknown) => {
+    if (!(err instanceof SettingsError)) throw err
+    say($, err.message)
+  }), label)
+}
+
 /** Puts a line in the pane's footer. */
 function say($: EngineInterface, text: string) {
   rt.notice = text
@@ -156,12 +167,12 @@ export function paneHooks(on: On) {
     const where = cut(place.root, PATH)
     const view = {
       page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: rt.s.enabled, keepUntil: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now), guard: rt.s.guard,
-      autoMinutes: AUTO[rt.s.isCacheShort ? '5m' : rt.ttl], autoContinue: rt.autoContinue, notice: rt.notice, isResetArmed: rt.isResetArmed, isTerminal: e.surface === 'terminal', customs: rt.customs,
+      autoMinutes: AUTO[rt.ttl], autoContinue: rt.autoContinue, notice: rt.notice, isResetArmed: rt.isResetArmed, isTerminal: e.surface === 'terminal', customs: rt.customs,
       own: place.own, path: where, editsFolder: rt.editsFolder, allFolders: rt.global,
       isFocused: e.props.isFocused, bodyRows: e.props.scroll.bodyRows, offset: e.props.scroll.offset,
     }
     const { tree, ring: walk } = settingsPane(els as never, shownSettings, view, {
-      set: patch => fireAndForget($, setSettings($, patch, to), 'set'),
+      set: patch => saving($, setSettings($, patch, to), 'set'),
       // a press on a tab (Enter, 1-7, a click) shows it and goes into its settings. A click on a pane that lost the keyboard
       // to the prompt asks for it back first; Claude Code gives it only over an empty prompt
       tab: id => fireAndForget($, (isPaneFocused || rt.paneSurface !== 'terminal' ? Promise.resolve() : $.ui.open(OPEN).then(() => undefined))
@@ -173,11 +184,11 @@ export function paneHooks(on: On) {
         const i = row.values.indexOf(shownSettings[key])
         fireAndForget($, goTo($, { ...page, picker: key }, i >= 0 ? `opt:${i}` : row.custom ? 'custom' : 'opt:0', true), 'open')
       },
-      pick: (key, value) => fireAndForget($, setSettings($, { [key]: value }, to).then(() => (say($, ''), goTo($, { ...page, picker: null }, `row:${key}`))), 'pick'),
+      pick: (key, value) => saving($, setSettings($, { [key]: value }, to).then(() => (say($, ''), goTo($, { ...page, picker: null }, `row:${key}`))), 'pick'),
       refuse: text => say($, text),
       resetRow: key => {
-        if (!rt.editsFolder) return fireAndForget($, setSettings($, { [key]: DEFAULTS[key] }, 'global').then(() => say($, `${label(key)} back to its default`)), 'reset row')
-        fireAndForget($, changeSettings($, { drop: [key] }).then(() => say($, `${label(key)} follows all folders again`)), 'reset row')
+        if (!rt.editsFolder) return saving($, setSettings($, { [key]: DEFAULTS[key] }, 'global').then(() => say($, `${label(key)} back to its default`)), 'reset row')
+        saving($, changeSettings($, { drop: [key] }).then(() => say($, `${label(key)} follows all folders again`)), 'reset row')
       },
       dropGuard: () => {
         rt.s.guard = null
@@ -201,8 +212,8 @@ export function paneHooks(on: On) {
           return say($, '')
         }
         rt.isResetArmed = false
-        if (rt.editsFolder) return fireAndForget($, changeSettings($, { drop: 'all' }).then(() => say($, `${where}'s own settings dropped: it follows all folders`)), 'reset')
-        fireAndForget($, changeSettings($, { global: DEFAULTS }).then(() => say($, 'settings reset to the defaults')), 'reset')
+        if (rt.editsFolder) return saving($, changeSettings($, { drop: 'all' }).then(() => say($, `${where}'s own settings dropped: it follows all folders`)), 'reset')
+        saving($, changeSettings($, { global: DEFAULTS }).then(() => say($, 'settings reset to the defaults')), 'reset')
       },
     })
     rt.ring = walk

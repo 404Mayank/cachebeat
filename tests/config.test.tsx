@@ -192,3 +192,60 @@ test('a /clear keeps this session on, with its keep-alive time; Reset all puts t
   expect(await cmd($, '')).toBe('on, every 50m idle · 3h left · 0 beats · starts after your first message')
   await ui.unmount()
 })
+
+test("a setting the store won't take is said in one line, left as the store has it, and Claude is told nothing changed", async ($: Engine, on: On) => {
+  const { logs, fillStore, store } = await setup($, on)
+  fillStore('all')
+  const r = await call($, 'set', { settings: { interval: 30 } })
+  // the reason is the store's own words (the test kit words a refusing hook its way)
+  expect(r.deny).toMatch(/^cachebeat couldn't save Beat after idle: .+\. Nothing was changed\.$/)
+  expect(logs.filter(l => l.startsWith("cachebeat: couldn't save Beat after idle: "))).toHaveLength(2) // the transcript, and the debug log
+  fillStore(null)
+  expect((await stateNow($)).settings.interval).toBe('auto')
+  expect(store.has('settings')).toBe(false)
+})
+
+test('the pane\'s change the store refuses says so, rather than vanishing into the debug log', async ($: Engine, on: On) => {
+  const { logs, fillStore } = await setup($, on)
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  fillStore('all')
+  await ui.press({ key: 'tab:heart' })
+  const before = logs.length
+  await ui.press({ key: 'row:heartTiming' }) // a flip, saved for all folders
+  await ui.unmount()
+  expect(logs.slice(before).some(l => l.startsWith("cachebeat: couldn't save Timing: "))).toBe(true)
+})
+
+test('a change another session saves meanwhile is kept: each write carries only the keys it touched', async ($: Engine, on: On) => {
+  const { holdGet, elsewhere, store } = await setup($, on)
+  let release = () => {}
+  // the change's own versioned read of the settings (after the tool's and the change's loads), before its conditional
+  // write; another session writes in between
+  const parked = holdGet('settings', new Promise<void>(r => (release = r)), 3)
+  const setting = set($, { settings: { interval: 30 } })
+  await parked
+  elsewhere('settings', { stopAfterHours: 4 })
+  release()
+  await setting
+  expect(stored(store)).toMatchObject({ interval: 30, stopAfterHours: 4 })
+  expect((await stateNow($)).settings).toMatchObject({ interval: 30, stopAfterHours: 4 })
+})
+
+test("a folder's own setting saved while another session saves its own folder's keeps both folders", async ($: Engine, on: On) => {
+  const { holdGet, elsewhere, store } = await setup($, on)
+  let release = () => {}
+  const parked = holdGet('folders', new Promise<void>(r => (release = r)), 3)
+  const setting = set($, { folder: { interval: 20 } })
+  await parked
+  elsewhere('folders', { [OTHER]: { interval: 7 } })
+  release()
+  await setting
+  expect(store.get('folders')).toEqual({ [OTHER]: { interval: 7 }, [HOME]: { interval: 20 } })
+})
+
+test('custom values another session kept, or a damaged entry, are handled: kept, or replaced', async ($: Engine, on: On) => {
+  const { store } = await setup($, on, { stored: { customs: ['not', 'an', 'object'] } })
+  await set($, { settings: { interval: 17 } })
+  expect(store.get('customs')).toEqual({ interval: 17 })
+})

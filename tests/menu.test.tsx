@@ -100,3 +100,14 @@ test('a page longer than the pane\'s window says so under the tab bar', async ($
   void M
   void stored
 })
+
+test('a pane change the store refuses is said in the pane\'s footer too', async ($: Engine, on: On) => {
+  const { fillStore } = await setup($, on)
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  fillStore('all')
+  await ui.press({ key: 'tab:heart' })
+  await ui.press({ key: 'row:heartTiming' })
+  expect(await ui.find({ type: 'Text', text: /^couldn't save Timing: / })).toBeDefined()
+  await ui.unmount()
+})

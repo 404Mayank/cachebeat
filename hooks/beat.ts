@@ -1,17 +1,17 @@
 // One beat: the checks before it, the fork that re-reads the cache, and what its answer means for the beats after it.
 import type { EngineInterface } from 'claude-code'
 import type { Ttl } from '../types'
-import { TTL_MS, viewOf } from './cache'
+import { missCauseText, TTL_MS, viewOf } from './cache'
 import { AUTO, fmt, tokens } from './settings'
 import { sameModel } from './prices'
-import { COLD, FAILING, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt } from './runtime'
+import { COLD, FAILING, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
 import { usageName } from './status'
 import { beatAdd } from './stats'
 import { logs, tell, toasts } from './alerts'
-import { countDay } from './records'
-import { armStep, MAX_TTL, pause, RETRY, schedule, STEP, stop } from './scheduler'
+import { countDay, save } from './records'
+import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { firstOrNext } from './text'
-import { idle, lifetime, readTtl } from './ttl'
+import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
 
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
@@ -70,6 +70,7 @@ async function beat($: EngineInterface): Promise<string> {
   // parked would otherwise both pass, as `beating` is set only when the fork starts
   if (rt.beatClaimed) return 'a beat is on its way; the next counts from it'
   rt.beatClaimed = true
+  const call = rt.scheduling // a schedule() begun after this one owns the timer
   let isHeld = true
   // the claim ends when the fork is answered, before the answered branches schedule the next beat (a request sent
   // meanwhile whose timer came due must not be dropped by it), or at any earlier exit, a throw included. Once
@@ -81,9 +82,22 @@ async function beat($: EngineInterface): Promise<string> {
   }
   try {
     return await beatChecked($, release)
+  } catch (err) {
+    // a beat that throws arms nothing, and a timer's beat dropped for its claim ended that chain: unless a newer
+    // schedule() began meanwhile, the next try is armed here, a minute on (a timer's step check sees the newer call, and
+    // arms no second)
+    if (call === rt.scheduling && rt.s.enabled) await retryAfterThrow($)
+    throw err
   } finally {
     release()
   }
+}
+
+/** Arms the next try after a beat that threw; never throws itself (a schedule() that throws arms its own retry). */
+async function retryAfterThrow($: EngineInterface) {
+  try {
+    if (await scheduleRetry($) === 'lapses') await schedule($)
+  } catch { /* schedule() armed a retry of its own */ }
 }
 
 /** A beat that holds the claim: `release` ends it. */
@@ -107,17 +121,20 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const outlives = idle() >= TTL_MS[lifetime()] // an on-time beat comes after the cache would lapse
   // a lifetime that was chosen, or that beats found, is known: an interval outliving it would write the whole conversation
   // for nothing. One guessed from usage crossing into credits may be wrong, and the beat is what tells
-  const mayBeCold = isLate || !outlives || rt.isTtlSet || rt.s.isCacheShort
+  const mayBeCold = isLate || !outlives || rt.isTtlSet
   if (since >= MAX_TTL || (mayBeCold && viewOf(cacheFacts(null), now).state === 'cold')) {
-    const said = `the cache went cold (${fmt(since)} since it was last read)`
+    // failed beats since the last read: the API's failure is why it went cold, not a late or missing beat
+    const isFailing = rt.retries > 0 && rt.lastFailure !== null
+    const said = isFailing ? `beats kept failing (${rt.lastFailure}) until the cache went cold (${fmt(since)} since it was last read)`
+      : `the cache went cold (${fmt(since)} since it was last read)`
     // asked for by hand with beating off (/cachebeat now): nothing to pause or stop
     if (!rt.s.enabled) return `${said}; no beat sent`
     // every on-time beat would find it so: no beat is sent, and waiting for the next turn would only meet it again
-    if (outlives && !isLate && since < MAX_TTL) {
-      return end(`beating every ${fmt(idle())} outlasts this session's ${fmt(TTL_MS[lifetime()])} cache; set Beat after idle under ${fmt(TTL_MS[lifetime()])}, or to auto`)
+    if (outlives && !isLate && since < MAX_TTL && !isFailing) {
+      return end(outlivesText())
     }
     if (rt.cfg.onCold === 'stop') return end(said)
-    await pause($, COLD, said)
+    await pause($, isFailing ? FAILING : COLD, said)
     return `beats wait for your next turn: ${said}`
   }
   const { rateLimits } = await $.session.usage()
@@ -150,6 +167,8 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const wasFirst = rt.s.turns === 1
   const era = rt.convs
   const sentAt = await $.clock.now() // the cache it reads lives from here, however long the answer takes
+  const ttlBefore = lifetime() // the lifetime this beat was timed by
+  const ccBefore = rt.promptCache?.expiresAt // Claude Code's own expiry before it: one that moves after was moved by the beat
   rt.beating = true
   // tagged, so a request log or a proxy tells a beat from the user's own messages, and the model too
   const forking = $.model.fork({ prompt: rt.busy ? ASK_MID_TURN : ASK })
@@ -157,15 +176,22 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     rt.beating = false
     release()
   })
+  const rest = 'usage' in r ? { input: r.usage.input_tokens, output: r.usage.output_tokens } : { input: 0, output: 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
   })
   switch (action.kind) {
-    case 'stale': return 'the conversation changed while the beat was on its way; its answer is set aside'
+    case 'stale':
+      // paid for all the same: counted as no beat, in the record this session now keeps (the Stats page adds every record)
+      if (action.got + action.wrote > 0) {
+        await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest))
+        await save($)
+      }
+      return 'the conversation changed while the beat was on its way; its answer is set aside'
     case 'stop': return end(action.why)
     case 'read-then-failed':
       warmFrom(sentAt)
-      await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false))
+      await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false, rest))
       await schedule($)
       return `${action.label} after the cache was read; it counts as kept warm`
     case 'refused':
@@ -175,34 +201,32 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       return `beats wait for your next turn: ${action.said}`
     case 'retry': {
       if (rt.s.enabled) rt.retries++
+      rt.lastFailure = action.label
       // a request sent meanwhile warmed the cache: no retry, the next beat counts from it. That request's own schedule() may
       // have come due while this beat was on its way, and the guard above dropped the beat it brought: set it again here
       const isWarmedSince = rt.s.lastWarm !== warmedAt
       if (rt.s.enabled && !rt.stepping) {
         if (isWarmedSince) await schedule($)
-        else {
-          const call = rt.scheduling
-          const at = await $.clock.now()
-          if (call === rt.scheduling) {
-            // its own call number, so a step check parked in an await on an older chain ends instead of running on beside it
-            const mine = ++rt.scheduling
-            rt.timer?.cancel()
-            rt.s.nextAt = at + RETRY
-            armStep($, mine, at)
-          }
+        else if (await scheduleRetry($) === 'lapses') {
+          // no try is left before the cache lapses: the API's failure is why, said as such
+          const said = `${action.label}, and the cache lapses before another try`
+          if (rt.cfg.onCold === 'stop') return end(said)
+          await pause($, FAILING, said)
+          return `beats wait for your next turn: ${said}`
         }
       }
       const then = !rt.s.enabled ? 'not retried while off' : isWarmedSince ? 'a request since keeps it warm' : 'retrying in a minute'
       return `${action.label}; ${then}`
     }
     case 'out-of-reach':
+      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // paid for, though no beat of the count
       await pause($, OUT_OF_REACH, OUT_OF_REACH)
       return `beats wait for your next turn: ${OUT_OF_REACH}`
     case 'new-model': {
       // the first beat on a new model writes its cache, as the next turn would have: kept warm from here
       rt.s.warmModel = model
       warmFrom(sentAt)
-      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false)) // it paid for the write, though it is no beat of the count
+      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // it paid for the write, though it is no beat of the count
       const warmed = `♥ warmed the new model's cache (${action.wrote.toLocaleString()} written)`
       tell($, warmed)
       await schedule($)
@@ -210,28 +234,35 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     }
     case 'not-served': {
       const { got, wrote } = action
-      const why = `the cache was not served (${got.toLocaleString()} read, ${wrote.toLocaleString()} written)`
       // stamped before any await: the claim is released, and a beat entering meanwhile must count from this one
       warmFrom(sentAt)
-      const shortBefore = lifetime()
-      await countDay($, beatAdd(model, shortBefore, got, wrote, false)) // what it cost, though no beat of the count
-      // read after the count: the settings, the misses and the lifetime as they are now
-      const miss = missOutcome({ interval: rt.cfg.interval, onCold: rt.cfg.onCold, missed: rt.s.missed + 1, lifetime: lifetime() })
+      await countDay($, beatAdd(model, ttlBefore, got, wrote, false, rest)) // what it cost, though no beat of the count
+      // the evidence read again: the lifetime may have moved since the beat was timed (credits, a setting, Claude Code's
+      // report), and Claude Code may have examined this miss
+      const { after } = await readTtl($, true)
+      const cause = freshCause(sentAt, ccBefore)
+      const why = `the cache was not served (${got.toLocaleString()} read, ${wrote.toLocaleString()} written${cause ? `; ${cause}` : ''})`
+      const outlives = rt.cfg.interval !== 'auto' && idle() >= TTL_MS[after]
+      // read after the count: the settings and the misses as they are now
+      const miss = missOutcome({ onCold: rt.cfg.onCold, missed: rt.s.missed + 1, before: ttlBefore, after, outlives })
       if (miss === 'stop') return end(why)
+      if (miss === 'outlives') return end(outlivesText())
+      if (miss === 'retimed') {
+        // the lifetime changed, which explains the miss: beats follow it, and the misses count from here
+        rt.s.missed = 0
+        const then = rt.cfg.interval === 'auto' ? `beats come every ${AUTO[after]}m` : `beats go on every ${fmt(idle())}`
+        tell($, `${why}: ${lastsText(after)}, so ${then}`)
+        await schedule($)
+        return `${why}; ${then}`
+      }
       rt.s.missed++
       if (miss === 'go-on') {
         tell($, `${why}: it was written afresh, and beats go on`)
         await schedule($)
         return `${why}; beats go on`
       }
-      if (miss === 'short') {
-        rt.s.isCacheShort = true
-        tell($, `${why} again: this session's cache lasts 5 minutes, so beats come every ${AUTO['5m']}m`)
-        await schedule($)
-        return `${why}; beating every ${AUTO['5m']}m`
-      }
-      await pause($, COLD, why)
-      return `beats wait for your next turn: ${why}`
+      await pause($, UNREACHED, `${why}, twice in a row`)
+      return `beats wait for your next turn: ${why}, twice in a row`
     }
     case 'renewed': {
       const { got, wrote } = action
@@ -243,7 +274,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       rt.s.lastWrote = wrote
       rt.s.beats++
       rt.beatsSince++
-      await countDay($, beatAdd(model, lifetime(), got, wrote, true))
+      await countDay($, beatAdd(model, lifetime(), got, wrote, true, rest))
       if (rt.cfg.heartAnimate) rt.blast = 0
       const renewed = `♥ cache renewed (${got.toLocaleString()} read, ${wrote.toLocaleString()} written)`
       if (logs(rt.cfg.onBeat) || (rt.s.row === null && !rt.isStatusOnBand)) $.ui.log(renewed) // else no line at all says it
@@ -271,13 +302,13 @@ export type BeatContext = {
 
 /** What to do about a beat's answer: what `classifyBeat` makes of it. */
 export type BeatAction =
-  | { kind: 'stale' } // the conversation changed while it was on its way: its answer is set aside
+  | { kind: 'stale'; got: number; wrote: number } // the conversation changed while it was on its way: its answer is set aside
   | { kind: 'stop'; why: string } // nothing to fork, or an error the same request would meet again: beating stops
   | { kind: 'read-then-failed'; label: string; read: number; wrote: number } // it failed after the cache was read: kept warm
   | { kind: 'refused'; said: string } // the request as sent is at fault: beats wait for the next turn, which sends another
   | { kind: 'failing'; said: string } // a transient failure past the retries: beats wait for the next turn
   | { kind: 'retry'; label: string } // a transient failure: tried again a minute later
-  | { kind: 'out-of-reach' } // Claude Code cached the conversation anew, where a beat can't reach
+  | { kind: 'out-of-reach'; got: number; wrote: number } // Claude Code cached the conversation anew, where a beat can't reach
   | { kind: 'new-model'; got: number; wrote: number } // the first beat on a new model wrote its cache
   | { kind: 'not-served'; got: number; wrote: number } // idle, it wrote more than it read: the cache had lapsed
   | { kind: 'renewed'; got: number; wrote: number } // it read the cache: kept warm
@@ -288,7 +319,7 @@ export type BeatAction =
  */
 export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
   // /clear or /resume while it was on its way: what it read was the conversation left behind's, none of this one's
-  if (c.isStale) return { kind: 'stale' }
+  if (c.isStale) return { kind: 'stale', got: 'usage' in r ? r.usage.cache_read_input_tokens : 0, wrote: 'usage' in r ? r.usage.cache_creation_input_tokens : 0 }
   if (!r.isAnswered && r.reason !== 'empty-reply') {
     if (r.reason === 'nothing-to-fork') return { kind: 'stop', why: 'nothing to keep warm' }
     const kind = r.reason === 'api-error' ? r.error : r.reason
@@ -318,7 +349,7 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
   // answer or tool call makes big: no sign of this
   const isOutOfReach = c.wasIdle && c.wasFirst && !c.isNewModel && c.wasCached > 0 && got + MISSED < c.wasCached && wrote > MISSED
     && (got >= wrote || c.since < 5 * MIN)
-  if (isOutOfReach) return { kind: 'out-of-reach' }
+  if (isOutOfReach) return { kind: 'out-of-reach', got, wrote }
   if (c.isNewModel) return { kind: 'new-model', got, wrote }
   // mid-turn, a beat writes the message before its cache mark, which a big tool result makes bigger than what it
   // read: no sign the cache lapsed
@@ -327,16 +358,31 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
 }
 
 /**
- * After a beat the cache didn't serve, idle: `missed` is the misses in a row, this one included. Under auto, a cache gone
- * before an hour's interval lives five minutes, whatever the signs said: the beat wrote it afresh, so it is warm from here.
- * One miss is an eviction, or a prefix that changed, and beats go on; a second in a row on an hour's cache means it lasts
- * five minutes, and on a five-minute one that beats aren't reaching it, so they wait for the next turn. A set interval,
- * or a cache gone cold set to stop beating, stops.
+ * After a beat the cache didn't serve, idle: `missed` is the misses in a row, this one included; `before` the lifetime the
+ * beat was timed by, `after` the one the evidence says now. Cache gone cold set to stop stops. A set interval that
+ * outlives the lifetime stops: every beat would write the whole conversation. A lifetime that changed explains the miss,
+ * and beats follow it. Otherwise the cache was evicted or its prefix changed: one miss goes on (the beat wrote it afresh),
+ * a second in a row waits for the next turn. Beats never come more often for it: that would only pay for more writes.
  */
-export function missOutcome(c: { interval: number | 'auto'; onCold: 'wait' | 'stop'; missed: number; lifetime: Ttl }): 'stop' | 'go-on' | 'short' | 'cold' {
-  if (c.interval !== 'auto' || c.onCold === 'stop') return 'stop'
-  if (c.missed === 1) return 'go-on'
-  return c.lifetime === '1h' ? 'short' : 'cold'
+export function missOutcome(c: { onCold: 'wait' | 'stop'; missed: number; before: Ttl; after: Ttl; outlives: boolean }): 'stop' | 'outlives' | 'retimed' | 'go-on' | 'pause' {
+  if (c.onCold === 'stop') return 'stop'
+  if (c.outlives) return 'outlives'
+  if (c.after !== c.before) return 'retimed'
+  return c.missed <= 1 ? 'go-on' : 'pause'
+}
+
+/** The stop for a set interval as long as the cache's lifetime or longer. */
+const outlivesText = () =>
+  `beating every ${fmt(idle())} outlasts this session's ${fmt(TTL_MS[lifetime()])} cache; set Beat after idle under ${fmt(TTL_MS[lifetime()])}, or to auto`
+
+/**
+ * The likely cause of the beat's miss, as Claude Code examined it: only once its figures moved after the beat was sent
+ * (`expiresAt` later than before it, and past the send), so a cause left from an earlier miss of a turn isn't taken for it.
+ */
+function freshCause(sentAt: number, before: number | undefined) {
+  const pc = rt.promptCache
+  if (pc?.expiresAt === undefined || pc.expiresAt <= (before ?? -Infinity) || pc.expiresAt <= sentAt) return null
+  return missCauseText(pc.lastMissCauses)
 }
 
 /** A beat its timer brought: none once beating was turned off, whatever timer was still set. */
