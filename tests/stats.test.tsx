@@ -5,15 +5,15 @@ import type { On } from 'claude-code'
 import { PANE } from '../hooks/pane'
 import { STEP } from '../hooks/scheduler'
 import { addTo, beatAdd, dayAgo, dayKey, emptyDay, factsFrom, keptAdd, signed, statsLines, statsText, stripOf } from '../hooks/stats'
-import { CHAT, cmd, coldSetup, columns, day, hintOf, M, ok, on2, setup, stateNow, STATS_PANE, statsTexts, step, stepped, submit, turn, usage } from './harness'
+import { CHAT, cmd, coldSetup, columns, day, hintOf, M, ok, on2, OPUS, setup, stateNow, STATS_PANE, statsTexts, step, stepped, submit, turn, usage } from './harness'
 
 test('a beat adds to today: its tokens, and their weight by its model and the cache\'s lifetime', async ($: Engine, on: On) => {
   const { clock, store } = await setup($, on, { settings: { interval: 3 }, fork: [{ ...ok, usage: usage(90_000, 1_200) }] })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  // Opus 5.5 reads at a twentieth of an input token, a one-hour write at twice; its own 5 input tokens at one each, and
-  // its 1 output token at five
+  // the test model reads at a twentieth of an input token, a one-hour write at twice; its own 5 input tokens at one
+  // each, and its 1 output token at five
   expect(store.get('session:s1')).toMatchObject({ stats: { [dayKey(0)]: day({ beats: 1, read: 90_000, wrote: 1_200, beatCost: 90_000 * 0.05 + 1_200 * 2 + 5 + 1 * 5 }) } })
 })
 
@@ -55,7 +55,7 @@ test("a kept turn's avoided write is weighed by its own write split: five-minute
   await step($, 't2', 0)
   const days = (store.get('session:s1') as { stats: Record<string, ReturnType<typeof emptyDay>> }).stats
   expect(days[dayKey(110 * M)]).toMatchObject({ kept: 1, avoided: Math.round(90_000 * ((300 * 1.25 + 100 * 2) / 400 - 0.05)) })
-  expect(keptAdd('claude-opus-5-5', '1h', 1000, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }).avoided).toBe(1_950) // nothing written: the lifetime's
+  expect(keptAdd(OPUS, '1h', 1000, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }).avoided).toBe(1_950) // nothing written: the lifetime's
 })
 
 test('a beat out of reach of what the last request cached is counted for what it paid, as no beat', async ($: Engine, on: On) => {
@@ -314,6 +314,6 @@ test('a store that refuses the record costs the record and Stats, and no beat; i
 
 test('a beat\'s cost and a kept turn\'s re-cache avoided are whole tokens', () => {
   expect(beatAdd('claude-opus-5-5', '5m', 90_001, 1, true).beatCost).toBe(4_501) // 4500.05 + 1.25
-  expect(beatAdd('claude-opus-5-5', '1h', 0, 0, false, { input: 3, output: 1_000 }).beatCost).toBe(5_003) // output at five input tokens
+  expect(beatAdd(OPUS, '1h', 0, 0, false, { input: 3, output: 1_000 }).beatCost).toBe(5_003) // output at five input tokens
   expect(keptAdd('claude-opus-5-5', '1h', 3).avoided).toBe(6) // 3 × 1.95
 })

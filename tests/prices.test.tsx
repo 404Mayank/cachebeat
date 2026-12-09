@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { ratiosOf } from '../hooks/prices'
-import { cmd, M, setup, stateNow, turn } from './harness'
+import { cmd, M, OPUS, setup, stateNow, turn } from './harness'
 
 // ---- how dear a cached token is next to an input token, per model: tokens are weighed by it, never priced ----
 
@@ -58,5 +58,5 @@ test('nothing a user or Claude reads carries a dollar figure', async ($: Engine,
 })
 
 test('ratiosOf: output is weighed by the model\'s own output price over its input price', () => {
-  expect(['claude-opus-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'].map(m => ratiosOf(m).output)).toEqual([5, 5, 5])
+  expect([ratiosOf(OPUS).output, ratiosOf('unlisted').output]).toEqual([5, 5]) // the test model's own, and the common one
 })

@@ -243,7 +243,7 @@ export const stored = (store: Map<string, unknown>) => normalize(store.get('sett
 export const WORKING = { ...HINT, props: { ...HINT.props, isWorking: true } } as const
 
 /**
- * The day a 90k-token beat on Opus 5.5 leaves: it read 90,000 at a twentieth of an input token each, and its own 5 input
+ * The day a 90k-token beat on the test model (OPUS) leaves: it read 90,000 at a twentieth of an input token each, and its own 5 input
  * tokens and 1 output token (five times an input token) cost 10 more.
  */
 export const BEAT_DAY = { ...emptyDay(), beats: 1, read: 90_000, beatCost: 4_510 }
