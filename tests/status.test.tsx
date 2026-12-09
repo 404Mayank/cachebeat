@@ -154,7 +154,7 @@ test('the tab hotkeys reach every tab, Status and Stats first, and the footer co
   expect(tabs.map(b => [b.key, b.props?.hotkey])).toEqual([
     ['tab:summary', '1'], ['tab:stats', '2'], ['tab:beating', '3'], ['tab:limits', '4'], ['tab:heart', '5'], ['tab:status', '6'], ['tab:alerts', '7'],
   ])
-  expect((await ui.findAll({ type: 'Text' })).map(x => x.text)).toContain('←→ tabs · ↓ or enter goes in · 1-7 · esc closes')
+  expect((await ui.findAll({ type: 'Text' })).map(x => x.text)).toContain('←→ tabs · ↓ in · 1-7 · esc closes')
   await ui.press({ key: 'tab:limits' })
   expect(await ui.find({ key: 'row:skipSmall' })).toBeDefined()
   await ui.press({ key: 'tab:summary' }) // a press on Status shows it, with nothing to go into

@@ -42,7 +42,7 @@ test('the footer says how to get the keys back once the prompt has them, and a p
   const { opened } = await setup($, on)
   await cmd($, 'settings')
   const ui = await $.ui.mount({ ...SETTINGS_PANE, props: { ...SETTINGS_PANE.props, isFocused: false } })
-  expect(await focused(ui)).toBe('click a tab, or /cachebeat settings, to use the menu')
+  expect(await focused(ui)).toBe('click a tab or /cachebeat settings to use the menu')
   const before = opened.length
   await ui.press({ key: 'tab:heart' })
   expect(opened.length).toBe(before + 1) // opened again, with focus

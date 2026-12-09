@@ -108,11 +108,11 @@ const barRows = (columns: number) => {
 function footer(v: View, where: 'bar' | 'tab' | 'page' | 'picker') {
   const keys = `1-${PAGES.length}`
   if (!v.isTerminal) return where === 'picker' ? 'enter or a click picks · esc back' : `tab moves · enter or a click changes · ${keys} tabs · esc closes`
-  if (!v.isFocused) return 'click a tab, or /cachebeat settings, to use the menu'
-  if (where === 'picker') return '↑↓ move · enter picks · esc or ← back'
-  if (where === 'bar') return `←→ tabs · ↓ or enter goes in · ${keys} · esc closes`
-  if (where === 'page') return `←→ tabs · ↑↓ actions · enter presses · esc to the tabs`
-  return `↑↓ move · ←→ tabs · enter changes · esc to the tabs`
+  if (!v.isFocused) return 'click a tab or /cachebeat settings to use the menu'
+  if (where === 'picker') return '↑↓ move · enter picks · ← or esc back'
+  if (where === 'bar') return `←→ tabs · ↓ in · ${keys} · esc closes`
+  if (where === 'page') return '←→ tabs · ↑↓ · enter presses · esc back'
+  return '↑↓ ←→ move · enter changes · esc back'
 }
 
 /** `path` cut from the left to `width` cells, whole folders kept where they fit: …/code/api. */
@@ -150,14 +150,15 @@ export function statusText(s: BeatSettings, beats: number, read: number | null, 
 
 function preview(els: Els, s: BeatSettings, kind: Preview, tick: number) {
   const { Box, Text } = els
+  const still = (look: ReturnType<typeof lookOf>) => (s.reduceMotion ? { ...look, animate: false } : look) // Reduce motion: nothing plays
+  const heartLook = still(lookOf(s, 'heart'))
   const x = variant(s.variant)
-  const heartLook = lookOf(s, 'heart')
-  const lineLook = lookOf(s, 'line')
-  const frame = heartLook.animate ? previewFrame(x, tick, heartLook.timing) : x.loop[0]!
+  const lineLook = still(lookOf(s, 'line'))
+  const frame = s.reduceMotion ? '♥' : heartLook.animate ? previewFrame(x, tick, heartLook.timing) : x.loop[0]! // under Reduce motion, the armed glyph
   // the hint line takes text alone, drawn dim
   const heart = s.heartPlacement === 'tail' ? [{ text: frame, dim: true }] : spans(frame, heartLook, tick, isLit(frame))
   const sample = statusText(s, 3, 184_000, 'in 42m')
-  const lead = lineLook.animate && s.statusHeart !== 'off' ? statusFrame(s.statusHeart, tick, lineLook.timing) : ''
+  const lead = lineLook.animate && !s.reduceMotion && s.statusHeart !== 'off' ? statusFrame(s.statusHeart, tick, lineLook.timing) : ''
   const lineLit = isLit(lead || statusFrame('beat', tick, lineLook.timing))
   const line = paint(Text, spans(lead ? sample.replace(/^[♥♡]/, lead) : sample, lineLook, tick, lineLit))
   const turn = <Text dimColor>✻ Brewed for 2s</Text>
