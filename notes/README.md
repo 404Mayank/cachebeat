@@ -107,6 +107,7 @@ Every README on `main` is for users and their agents: what cachebeat does, how t
 | File | What's in it |
 | --- | --- |
 | [contributing.md](contributing.md) | Working on cachebeat: loading it, the checks, and where things are |
+| [architecture.md](architecture.md) | The module map, the runtime state `rt`, and how a beat and the cold guard flow through the code |
 | [claude-tools.md](claude-tools.md) | The two tools Claude calls: how they're built, and why each choice was made |
 | [mods-gotchas.md](mods-gotchas.md) | Things about mods, the engine and the test kit that took time to find out |
 | [directory.md](directory.md) | The plugin directory, dropped on 2026-11-14 (verified organizations only): what its validation flagged, kept as a record |

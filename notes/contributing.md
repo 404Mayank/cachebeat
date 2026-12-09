@@ -31,19 +31,24 @@ npx -p typescript tsc -p .          # type-checks, once Claude Code has loaded t
 
 ## Where things are
 
-| File | What's in it |
-| --- | --- |
-| `hooks/register.tsx` | Scheduling, beats, commands, the tool handlers, and what's drawn on screen |
-| `hooks/animations.ts` | The animations and their timing. A new one is a single entry: a loop and a burst, each written as frames separated by `\|` |
-| `hooks/settings.ts` | Settings, defaults, colors and effects |
-| `hooks/pane.tsx` | The settings menu |
-| `hooks/tools.ts` | The tools Claude calls |
-| `hooks/cache.ts` | Whether the cache is warm or cold, worked out from the facts in one pure place |
-| `hooks/status.ts` | The Status page's rows |
-| `hooks/stats.ts` | The Stats page's counts and rows |
-| `hooks/prices.ts` | Each model's cache-read and cache-write ratios to input, and `sameModel` |
-| `hooks/cachebeat.test.tsx` | Tests |
-| `assets/demo.py`, `assets/demo.tape` | Record and render the README's demo GIF; see [plan-demo-gif.md](plan-demo-gif.md) |
+[architecture.md](architecture.md) maps every module (`hooks/register.tsx` only wires hooks; the engine, the replies and tools, and the drawing each live in their own files), the runtime state they share in `rt`, and how a beat and the cold guard flow through them. Tests live in `tests/`, one file per area, with the shared mocks in `tests/harness.tsx`. `assets/demo.py` and `assets/demo.tape` record and render the README's demo GIF; see [plan-demo-gif.md](plan-demo-gif.md).
+
+Two of `claude plugin validate`'s checks shape how the code is written: a helper that takes `$` from another file is a function declaration (never an arrow or a `const` function), and an atom is declared in the file that reads or writes it.
+
+### Type-check as CI does
+
+CI checks the types with the declarations Claude Code writes for its own version, and a pinned TypeScript (see `.github/workflows/ci.yml`, step **Type-check**). To do the same locally:
+
+```sh
+# the plugin-authoring skill writes this version's declarations as it loads; no key is needed, and the request after fails
+export TMPDIR="$(mktemp -d)"
+ANTHROPIC_API_KEY=unused claude -p /plugin-authoring >/dev/null 2>&1 || true
+mkdir -p .claude-plugin/types
+cp "$(find "$TMPDIR" -path '*/bundled-skills/*/plugin-authoring/types/claude-code.d.ts')" .claude-plugin/types/claude-code.d.ts
+npx -y -p typescript@7.0.2 tsc -p .
+```
+
+A session that loads the plugin writes the same declarations to `.claude-plugin/types/` too. That folder isn't committed. `tsconfig.json` checks `hooks/`, `tests/` and `types/`.
 
 ## The dev notes
 

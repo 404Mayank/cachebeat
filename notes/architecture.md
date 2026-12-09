@@ -76,5 +76,5 @@ What the drawings read is not in `rt` but in atoms (`cachebeat.pulse`, `cachebea
 ## Tests and type-check
 
 - **Tests**: `claude plugin test .` from the repository's root runs every `*.test.tsx` under it, each file in a process of its own, against the engine itself. They live in `tests/`, one file per area, with `tests/harness.tsx` holding `setup()`, which stands a mocked world (clock, store, session, model, the question dialog) beneath the plugin, and the shared fixtures. About 20 seconds.
-- **Type-check**: CI's `Type-check` step. The plugin-authoring skill writes Claude Code's declarations (`claude-code.d.ts`) as it loads; copy them to `.claude-plugin/types/` (not committed) and run `tsc -p .` with the pinned TypeScript. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+- **Type-check**: CI's `Type-check` step. The plugin-authoring skill writes Claude Code's declarations (`claude-code.d.ts`) as it loads; copy them to `.claude-plugin/types/` (not committed) and run `tsc -p .` with the pinned TypeScript. See [contributing.md](contributing.md).
 - **Validate**: `claude plugin validate --strict .`, as CI does, which also runs Claude Code's checks on the hooks module.
