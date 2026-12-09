@@ -1,0 +1,128 @@
+// This process's state: one object, `rt`, that every module of the plugin reads and changes. What survives a reload
+// of the module is `rt.s`, saved in the `saved` atom; the rest is this load's own.
+import type { BeatSettings, Days, Saved, Ttl } from '../types'
+import { DEFAULTS } from './settings'
+import type { Value } from './settings'
+
+/** A timer or clock the engine runs for us: `$.clock.after` or `$.clock.every`. */
+export type Clock = { cancel: () => void }
+
+/** What Claude Code says about a resumed conversation as it comes back: the time since its last response. */
+export type ResumeHint = { id: string | undefined; secondsSince: number | undefined; at: number }
+
+/**
+ * The cold guard's question while it's open: its text, which the AskUserQuestion hook knows it by, and how to close it
+ * unanswered, with the reason the ask then rejects with; `afkMs`, once Claude Code's auto-continue closed it, its timeout.
+ */
+export type Asking = { text: string; close: ((reason: string) => void) | null; afkMs: number | null }
+
+export const fresh: Saved = {
+  enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
+  isCacheShort: false, missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
+  guard: null, stats: {}, seenTtl: null, turnAt: null,
+}
+
+/** A saved state as this version reads it: the keys it has, so one a past version saved (the per-session `idle`) is dropped. */
+export const restored = (prev: Saved): Saved => ({ ...fresh, ...Object.fromEntries(Object.entries(prev).filter(([k]) => Object.hasOwn(fresh, k))) })
+
+export type Runtime = {
+  s: Saved // what survives a reload: saved in the `saved` atom, and in the conversation's record
+  // settings
+  cfg: BeatSettings // as they apply here: this folder's own over those for all folders
+  global: BeatSettings // the settings for all folders
+  root: string // this session's folder: where it started, or where /cd or a worktree move took it
+  own: Partial<BeatSettings> // the settings this folder has of its own
+  /**
+   * The custom value each setting last took, in its own store key: a preset or a reset leaves it in the
+   * setting's list, one Enter from coming back.
+   */
+  customs: Partial<Record<keyof BeatSettings, Value>>
+  // the settings pane
+  editsFolder: boolean // the menu saves changes for this folder alone, not all folders
+  paneTicker: Clock | undefined
+  paneTick: number
+  paneEvery: number // the pane's ticker redraws at this many ms; 0 while none runs
+  isPaneOpen: boolean // the pane is up: a render still reading its figures when it closes arms no ticker
+  ring: string[] // the pane's focusable keys as last drawn, in order
+  notice: string // the pane's footer line
+  isResetArmed: boolean
+  paneSurface: string // where the settings pane last drew: the terminal's keys are walked here, a desktop's its own
+  autoContinue: number | null // Claude Code's question auto-continue, in ms, as last read; null: it doesn't auto-continue
+  // the heart and the turn line
+  ticker: Clock | undefined // the prompt heart's animation clock
+  lineTicker: Clock | undefined // the turn line's, at its own speed
+  frame: number
+  lineFrame: number
+  blast: number // the blast frame showing after a beat, or -1
+  rowPending: boolean // the turn just ended: its closing row is the next new one drawn
+  isStatusOnBand: boolean // the desktop draws no closing row: the band above the prompt carries the countdown
+  rowsSeen: Set<string>
+  // the main conversation's turns
+  busy: boolean // a main-thread turn is running
+  turnId: string // that turn's id: its end is told from a fork's by it
+  stepping: boolean // a request of that turn is on its way, which keeps the cache warm itself
+  isFirstStep: boolean // the running turn's first request has not yet answered
+  isTurnWarmed: boolean // a request of that turn read the cache, and stamped when it was sent
+  cached: number // tokens the main conversation's last request read from the cache or wrote to it
+  resent: boolean // that turn's last request sent the conversation anew, caching it where a beat can't reach
+  beatsSince: number // beats since the main conversation's last request: a turn coming back after them may have been kept warm by them
+  // the cache's lifetime
+  ttl: Ttl // the main conversation's cache lifetime, as last read; beats are timed by it. An hour until something tells it
+  isTtlSet: boolean // that lifetime was chosen (a variable, the setting, or Claude Code's own report), not guessed from usage crossing into credits
+  isTtlKnown: boolean // something told that lifetime; not, it reads `unknown` (a new process before its first response, with no record)
+  isCloud: boolean // Claude Code runs on an Anthropic-hosted cloud machine, which pauses a few minutes after the last message
+  // beats and their timer
+  timer: Clock | undefined
+  scheduling: number // counts schedule() calls: one still awaiting when a newer starts leaves the timer to it
+  isCovered: boolean // the keep-alive time is set and the cache outlives it, so schedule() armed no beat
+  beating: boolean
+  beatClaimed: boolean // a beat has entered and not yet been answered: the guard's claim, made before its first await
+  retries: number // the failed beats in a row since the cache was last read or written
+  isFaultSaid: boolean // a step check that threw was said once: said again only after a beat or a turn goes through
+  // the conversation's record
+  conv: string | null // the conversation this session's record is kept under; none while /clear or /resume hands over
+  convs: number // conversations this session has held: a beat answered after /clear or /resume was the one left behind's
+  lastKept: string // the record as last written or read, so a save writes only what changed
+  keeping: Promise<unknown> // record writes, one after another
+  isStoreFull: boolean // a write of the conversation's record was refused: said once in this session
+  others: { at: number; days: Days[] } | null // the other sessions' recorded days: read when the pane or `/cachebeat stats` opens, then every ten minutes
+  resumeHint: ResumeHint | null // Claude Code's figures for the resumed conversation, until they're applied
+  isRestored: boolean // session.start put the resumed conversation's own state in place: a hint arriving later applies at once
+  isResumeUnsaid: boolean // a /resume paused beats, to be said once the resumed conversation is in place
+  offNote: string | null // why a resumed conversation came back off when the one before was on, or its keep-alive time ran out
+  // what Claude has read, and the cold guard
+  fullReads: Set<string> // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
+  asking: Asking | null
+}
+
+/** The state a module starts with when it loads. */
+export const newRuntime = (): Runtime => ({
+  s: { ...fresh },
+  cfg: DEFAULTS, global: DEFAULTS, root: '', own: {}, customs: {},
+  editsFolder: false, paneTicker: undefined, paneTick: 0, paneEvery: 0, isPaneOpen: false, ring: [], notice: '', isResetArmed: false,
+  paneSurface: 'terminal', autoContinue: null,
+  ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
+  busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, beatsSince: 0,
+  ttl: '1h', isTtlSet: false, isTtlKnown: false, isCloud: false,
+  timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, isFaultSaid: false,
+  conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
+  isResumeUnsaid: false, offNote: null,
+  fullReads: new Set(), asking: null,
+})
+
+export const rt: Runtime = newRuntime()
+
+/** Puts `keys` back as a module starts them. */
+export function reset(keys: readonly (keyof Runtime)[]) {
+  const start = newRuntime()
+  for (const key of keys) (rt as Record<keyof Runtime, unknown>)[key] = start[key]
+}
+
+/**
+ * What each session.start begins afresh: it runs again on a reload, and an enable or a worker respawn, where this
+ * module's state may be the one before's. The rest carries over (`s` is put in place from what was saved).
+ */
+export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
+
+/** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince'] as const satisfies readonly (keyof Runtime)[]
