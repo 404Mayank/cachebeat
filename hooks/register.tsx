@@ -36,7 +36,7 @@ const focusAtom = atom({ plugin: 'cachebeat', key: 'focus' } as const, '')
 const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
   isCacheShort: false, missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
-  guard: null, stats: {},
+  guard: null, stats: {}, seenTtl: null, turnAt: null,
 }
 let s: Saved = { ...fresh }
 
@@ -83,8 +83,10 @@ let convs = 0 // conversations this session has held: a beat answered after /cle
 let rowPending = false // the turn just ended: its closing row is the next new one drawn
 let isStatusOnBand = false // the desktop draws no closing row: the band above the prompt carries the countdown
 let paneSurface = 'terminal' // where the settings pane last drew: the terminal's keys are walked here, a desktop's its own
-let ttl: Ttl = '1h' // the main conversation's cache lifetime, as last read
-let isTtlSet = false // that lifetime was chosen (a variable, the setting, or no subscription), not guessed from usage crossing into credits
+let ttl: Ttl = '1h' // the main conversation's cache lifetime, as last read; beats are timed by it. An hour until something tells it
+let isTtlSet = false // that lifetime was chosen (a variable, the setting, or Claude Code's own report), not guessed from usage crossing into credits
+let isTtlKnown = false // something told that lifetime; not, it reads `unknown` (a new process before its first response, with no record)
+let isCloud = false // Claude Code runs on an Anthropic-hosted cloud machine, which pauses a few minutes after the last message
 let autoContinue: number | null = null // Claude Code's question auto-continue, in ms, as last read; null: it doesn't auto-continue
 let scheduling = 0 // counts schedule() calls: one still awaiting when a newer starts leaves the timer to it
 let isCovered = false // the keep-alive time is set and the cache outlives it, so schedule() armed no beat
@@ -114,28 +116,46 @@ const lifetime = (): Ttl => (s.isCacheShort ? '5m' : ttl)
 
 const isSet = (v: string | undefined) => v !== undefined && /^(1|true|yes|on)$/i.test(v)
 
+const chosen = (v: unknown) => (v === '5m' || v === '1h' ? v : undefined)
+
 /**
- * The main conversation's cache lifetime, as Claude Code picks it: the first of the variables and the
- * setting that choose one, else an hour on a subscription within its plan's usage and five minutes on
- * usage credits, an API key or a cloud provider (code.claude.com/docs/en/prompt-caching).
+ * The main conversation's cache lifetime, as Claude Code picks it: the first of the variables and the setting that
+ * choose one (code.claude.com/docs/en/prompt-caching), else the lifetime Claude Code reports, else the usage windows of a
+ * subscription, else the lifetime this conversation's responses last showed. Unknown when none of these tells it: the
+ * usage windows are empty off a subscription and before the first response alike, so empty says nothing. A new process
+ * (a cloud machine woken from its pause, a --continue) reads them empty until its first response.
  */
-async function cacheTtl($: EngineInterface): Promise<Ttl> {
+async function ttlOf($: EngineInterface): Promise<Ttl | 'unknown'> {
   isTtlSet = true
   if (isSet(await $.env.get('FORCE_PROMPT_CACHING_5M'))) return '5m'
-  const chosen = (v: unknown) => (v === '5m' || v === '1h' ? v : undefined)
   const fromEnv = chosen(await $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL'))
   if (fromEnv) return fromEnv
   const merged = await $.settings.read()
   const fromSettings = chosen(merged.promptCacheTtl)
   if (fromSettings) return fromSettings
   if (isSet(await $.env.get('ENABLE_PROMPT_CACHING_1H'))) return '1h'
-  // rate-limit windows are reported on a subscription alone; one used up means usage credits are paying
-  const { rateLimits } = await $.session.usage()
-  if (rateLimits.length === 0) return '5m' // an API key or a cloud provider
-  // a subscription: credits are a guess from a window at 100%, so a beat is what tells
+  const usage = await $.session.usage()
+  if (usage.promptCache) return usage.promptCache.ttl // Claude Code's own: absent before the first response
+  // rate-limit windows are reported on a subscription alone; one used up means usage credits are paying.
+  // Credits are a guess from a window at 100%, so a beat is what tells
+  const { rateLimits } = usage
+  if (rateLimits.length) {
+    isTtlSet = false
+    return rateLimits.every(l => l.percentUsed < 100) ? '1h' : '5m'
+  }
+  if (s.seenTtl) return s.seenTtl
   isTtlSet = false
-  return rateLimits.every(l => l.percentUsed < 100) ? '1h' : '5m'
+  return 'unknown'
 }
+
+/** Reads the cache's lifetime again. Unknown, beats keep the last one read (an hour, before any), and the cache reads `unknown`. */
+async function readTtl($: EngineInterface) {
+  const found = await ttlOf($)
+  isTtlKnown = found !== 'unknown'
+  if (found !== 'unknown') ttl = found
+}
+
+
 
 /**
  * How long Claude Code's questions in the terminal wait before they auto-continue, in ms; null when they don't. As it reads it:
@@ -169,7 +189,10 @@ async function save($: EngineInterface) {
  * A conversation's own on/off, keep-alive time and beat count, in the store by its id, for a resume to pick up, and
  * when its cache was last read: a beat moves that, and Claude Code's resume hint, counting from the last response, doesn't.
  */
-type Kept = { v: 1; at: number; enabled: boolean; keepUntil: number | null; beats: number; warm?: number | null; guard?: boolean | null; stats?: unknown }
+type Kept = {
+  v: 1; at: number; enabled: boolean; keepUntil: number | null; beats: number; warm?: number | null; guard?: boolean | null; stats?: unknown
+  ttl?: Ttl | null; turnAt?: number | null // the lifetime its last response showed, and when its last request was sent: a new process reads both
+}
 
 /** What Claude Code says about a resumed conversation as it comes back: the time since its last response. */
 type ResumeHint = { id: string | undefined; secondsSince: number | undefined; at: number }
@@ -177,13 +200,14 @@ type ResumeHint = { id: string | undefined; secondsSince: number | undefined; at
 const DAY = 24 * 60 * MIN
 const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
 const KEEP_DAYS = 30 // a record not written for this long is dropped
-const keyOf = () => JSON.stringify([conv, s.enabled, s.keepUntil, s.beats, s.guard, s.stats])
+const keyOf = () => JSON.stringify([conv, s.enabled, s.keepUntil, s.beats, s.guard, s.stats, s.seenTtl, s.turnAt])
 
 /** The record stored under a key, if it is one this version reads. */
 const keptOf = (x: unknown): Kept | null =>
   isObject(x) && x.v === 1 && typeof x.at === 'number' && typeof x.enabled === 'boolean' && typeof x.beats === 'number'
     && (x.keepUntil === null || typeof x.keepUntil === 'number') && (x.warm == null || typeof x.warm === 'number')
-    && (x.guard == null || typeof x.guard === 'boolean') ? x as Kept : null
+    && (x.guard == null || typeof x.guard === 'boolean') && (x.ttl == null || chosen(x.ttl) !== undefined)
+    && (x.turnAt == null || typeof x.turnAt === 'number') ? x as Kept : null
 
 /** From here, this session's record is `id`'s; it is written at the next change, not now. */
 function keepAs(id: string | null) {
@@ -200,7 +224,10 @@ async function keepRecord($: EngineInterface) {
   lastKept = kept
   const key = `session:${conv}`
   // a beat changes the count, so the record has the read it made; a turn's read is the resume hint's
-  const record = { enabled: s.enabled, keepUntil: s.keepUntil, beats: s.beats, warm: s.lastWarm, guard: s.guard, stats: s.stats }
+  const record = {
+    enabled: s.enabled, keepUntil: s.keepUntil, beats: s.beats, warm: s.lastWarm, guard: s.guard, stats: s.stats,
+    ...(s.seenTtl ? { ttl: s.seenTtl } : {}), ...(s.turnAt !== null ? { turnAt: s.turnAt } : {}), // once a request was seen
+  }
   // in order: two saves close together would otherwise race, and the earlier could land last
   const writing = keeping.then(async () => $.store.set(key, { v: 1, at: await $.clock.now(), ...record }))
   keeping = writing.catch(() => undefined)
@@ -238,10 +265,15 @@ async function restoreConversation($: EngineInterface, id: string | null) {
   const isOver = kept?.keepUntil != null && kept.keepUntil <= now
   const wasOn = s.enabled // the conversation left behind, on /resume
   s = {
-    ...fresh, isCacheShort: s.isCacheShort, paused: RESUMED,
+    ...fresh, isCacheShort: s.isCacheShort, paused: RESUMED, seenTtl: kept?.ttl ?? s.seenTtl,
     ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: cfg.defaultOn }),
   }
   if (kept?.warm != null) warmFrom(kept.warm)
+  // its last request, as the process before saw it: the resume hint counts from its answer, later than the cache does
+  if (kept?.turnAt != null) {
+    warmFrom(kept.turnAt)
+    s.turnAt = kept.turnAt
+  }
   offNote = kept?.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(kept.keepUntil!, now)}`
     : !kept && wasOn && !s.enabled ? 'beats are off in this conversation' : null
   keepAs(id)
@@ -279,11 +311,12 @@ async function sayResumed($: EngineInterface) {
     if (note) tell($, note)
     return
   }
-  ttl = await cacheTtl($)
+  await readTtl($)
   const view = viewOf(cacheFacts(null), await $.clock.now())
   const cache = view.state === 'warm' ? ` · cache likely warm for ${fmt(view.expiresAt! - view.at)} more`
-    : view.state === 'cold' ? ` · cache cold for ${fmt(view.coldFor!)}` : ''
-  tell($, `beats resume after your next message${cache}`)
+    : view.state === 'cold' ? ` · cache cold for ${fmt(view.coldFor!)}`
+    : view.lastWarm !== null ? ` · cache last read ${fmt(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
+  tell($, `${isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${cache}`)
 }
 
 /**
@@ -515,7 +548,7 @@ async function chatSize($: EngineInterface) {
 
 /** What `viewOf` works the cache out from, as this session has it. */
 const cacheFacts = (contextTokens: number | null, isModelNew = false): CacheFacts => ({
-  lastWarm: s.lastWarm, ttl: s.isCacheShort ? '5m' : ttl, contextTokens, isModelNew,
+  lastWarm: s.lastWarm, ttl: s.isCacheShort ? '5m' : isTtlKnown ? ttl : 'unknown', contextTokens, isModelNew,
 })
 
 /** Whether the cache is warm, cold or not yet cached, and what re-caching it would send: the one place this is read. */
@@ -628,7 +661,7 @@ async function schedule($: EngineInterface): Promise<number | undefined> {
     if (since >= MAX_TTL || s.paused) p = 'waiting' // nothing warm to keep, or none of use: the next turn starts it
     else {
       // usage can cross into credits; the keep-alive time's check below judges the cache by the lifetime too
-      if (cfg.interval === 'auto' || s.keepUntil !== null) ttl = await cacheTtl($)
+      if (cfg.interval === 'auto' || s.keepUntil !== null) await readTtl($)
       if (call !== scheduling) return undefined
       // the cache outlives the keep-alive time without a beat: none is armed, and the time's end is waited for
       isCovered = s.keepUntil !== null && (viewOf(cacheFacts(null), now).expiresAt ?? 0) >= s.keepUntil
@@ -797,7 +830,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // as long as the lifetime or longer finds it gone by design: that is "not served" below.
   // schedule() reads it under auto, near when the cache was written, and that lifetime is the one that counts: usage crossing into
   // credits since would read a warm one-hour cache as five minutes. A custom interval never reads it there unless a keep-alive time is set
-  if (cfg.interval !== 'auto') ttl = await cacheTtl($)
+  if (cfg.interval !== 'auto') await readTtl($)
   const isLate = since > idle() + 2 * STEP
   const outlives = idle() >= TTL_MS[lifetime()] // an on-time beat comes after the cache would lapse
   // a lifetime that was chosen, or that beats found, is known: an interval outliving it would write the whole conversation
@@ -987,8 +1020,27 @@ function beatNow($: EngineInterface) {
 const every = () => `every ${fmt(idle())} idle`
 /** A conversation with nothing cached and no message yet waits for its first; one whose message cached nothing, its next. */
 const firstOrNext = () => (s.lastWarm === null && s.turns === 0 && s.lastReal === null && s.paused === null ? 'first' : 'next') // a resumed one has messages
+/** A cloud session woken from its pause, or continued in a new process: beats stopped with it. */
+const PAUSED_WITH = 'paused with the session'
+
+/**
+ * What cachebeat can't do in a cloud session, said by `/cachebeat` and when it is turned on there: the machine pauses a
+ * few minutes after the last message, and beats stop with it.
+ */
+const cloudNote = () => [
+  lifetime() === '5m' && isTtlKnown ? 'cloud session: the cache here lasts 5 minutes after each turn.'
+    : 'cloud session: the cache already lasts 1 hour after each turn, so a break under an hour stays warm without beats.',
+  'Beats only run while the session is awake: the cloud machine pauses a few minutes after your last message, and beats stop with it.',
+  'For keep-alive over longer breaks, use Remote Control: the session runs on your own machine, where beats work as usual.',
+  "Settings saved with /cachebeat (like global on) stay on this cloud machine and don't carry to a new cloud session.",
+].join('\n')
+
+/** A line, with the cloud note under it in a cloud session. */
+const withCloud = (text: string) => (isCloud ? `${text}\n${cloudNote()}` : text)
+
 const when = (ms: number | undefined) =>
   s.small ? `beats skip: ${s.small}`
+  : ms === undefined && isCloud && s.paused === RESUMED ? `${PAUSED_WITH} · starts after your next message`
   : ms === undefined ? (stepping ? 'counts from when the request on its way was sent' : busy ? 'starts after this turn' : isCovered ? 'no beat needed' : `starts after your ${firstOrNext() === 'first' ? 'first message' : 'next turn'}`)
   : `next beat ${untilNext(ms)}`
 
@@ -1021,7 +1073,7 @@ async function anotherConversation($: EngineInterface) {
   convs++
   asking?.close?.(LEFT_BEHIND) // a question about the conversation left behind: its message is dropped
   asking = null
-  s = { ...fresh, enabled: s.enabled, keepUntil: s.keepUntil, isCacheShort: s.isCacheShort, guard: s.guard }
+  s = { ...fresh, enabled: s.enabled, keepUntil: s.keepUntil, isCacheShort: s.isCacheShort, guard: s.guard, seenTtl: s.seenTtl }
   fullReads.clear() // Claude's copy of the state went with the conversation
   cached = 0 // nothing of it cached yet
   resent = false
@@ -1121,7 +1173,8 @@ async function sessionOf($: EngineInterface, now: number) {
     keepAliveUntil: s.keepUntil === null ? null : new Date(s.keepUntil).toISOString(),
     keepAliveUntilLocal: s.keepUntil === null ? null : clockText(s.keepUntil, now),
     keepAliveMinutesLeft: s.keepUntil === null ? null : wholeMinutes(Math.max(0, s.keepUntil - now)),
-    beats: s.beats, lastBeatReadTokens: s.lastRead, lastBeatWrittenTokens: s.lastWrote, nextBeat, skipping: s.small, paused: s.paused,
+    beats: s.beats, lastBeatReadTokens: s.lastRead, lastBeatWrittenTokens: s.lastWrote, nextBeat, skipping: s.small,
+    paused: isCloud && s.paused === RESUMED ? PAUSED_WITH : s.paused,
     coldGuard: s.guard ?? cfg.coldGuard, coldGuardFrom: s.guard === null ? 'settings' : 'session',
     coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
   }
@@ -1130,7 +1183,7 @@ async function sessionOf($: EngineInterface, now: number) {
 /** The prompt cache as it is judged now, and what writing the conversation to it again would come to. */
 async function cacheOf($: EngineInterface, view?: CacheView) {
   view ??= await cacheNow($)
-  const write = ratiosOf(await $.session.model())[view.ttl === '1h' ? 'write1h' : 'write5m']
+  const write = ratiosOf(await $.session.model())[view.ttl === '5m' ? 'write5m' : 'write1h'] // an unknown lifetime at the dearer write
   return {
     state: view.state, ttl: view.ttl,
     lastReadMinutesAgo: wholeMinutes(view.lastWarm === null ? null : view.at - view.lastWarm),
@@ -1175,7 +1228,7 @@ async function statsFacts($: EngineInterface): Promise<StatsFacts> {
 /** What `state` answers: each section asked for (none named: all of them), the main conversation's however a subagent asks. */
 async function stateOf($: EngineInterface, only: readonly Section[] = [], isSubagent = false) {
   await syncSettings($)
-  ttl = await cacheTtl($) // usage can cross into credits between turns
+  await readTtl($) // usage can cross into credits between turns
   const now = await $.clock.now()
   const wants = (name: Section) => only.length === 0 || only.includes(name)
   const defaults = Object.fromEntries(Object.keys(changed(cfg)).map(k => [k, DEFAULTS[k as keyof BeatSettings]]))
@@ -1193,7 +1246,7 @@ async function stateOf($: EngineInterface, only: readonly Section[] = [], isSuba
 
 /** What the Status tab draws: the figures `state` reports, read the same way. */
 async function factsOf($: EngineInterface): Promise<StatusFacts> {
-  ttl = await cacheTtl($) // usage can cross into credits between turns
+  await readTtl($) // usage can cross into credits between turns
   const now = await $.clock.now()
   const { rateLimits } = await $.session.usage()
   const { lastMessageMinutesAgo } = await contextOf($, now, false)
@@ -1230,7 +1283,7 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange) 
   ]
   const folder = change.folder === undefined ? {} : { folder: { path: root, ...Object.fromEntries([...set, ...dropped.map(k => [k, null])]) } }
   await syncSettings($)
-  ttl = await cacheTtl($) // the interval it answers is what `auto` comes to
+  await readTtl($) // the interval it answers is what `auto` comes to
   // saved for all folders, and not what this folder follows: it has its own, whether the call changed the saved value or not
   const shadowed = Object.keys(change.patch).filter(k => k in own)
   return { changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed }
@@ -1243,7 +1296,7 @@ async function openSettings($: EngineInterface, tab = 'beating') {
   await syncSettings($)
   const stored = await $.store.get('customs')
   customs = (stored as typeof customs | undefined) ?? {}
-  ttl = await cacheTtl($)
+  await readTtl($)
   autoContinue = await autoContinueMs($)
   notice = ''
   isResetArmed = false
@@ -1428,6 +1481,8 @@ export const register: Register = on => {
     isPaneOpen = false
     others = null
     isStoreFull = false
+    // documented as true on Claude Code's cloud machine, and never set locally
+    isCloud = (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
     await load($)
     await publish($)
     const prev = await read($, saved)
@@ -1521,16 +1576,22 @@ export const register: Register = on => {
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || busy) return next(e)
     await syncSettings($)
-    ttl = await cacheTtl($) // the lifetime the cache is judged by, as it is now
+    await readTtl($) // the lifetime the cache is judged by, as it is now
     const view = await cacheNow($)
-    if (view.state !== 'cold' || view.contextTokens === null) return next(e)
+    // its lifetime not known yet (a new process before its first response): no "has been cold", as it may not be. Past
+    // five minutes it may have lapsed, so the guard asks what sending may cost; within them it is warm whatever the lifetime
+    const gap = view.lastWarm === null ? null : view.at - view.lastWarm
+    const isUnsure = view.state === 'unknown' && view.ttl === 'unknown' && gap !== null && gap > TTL_MS['5m']
+    if ((view.state !== 'cold' && !isUnsure) || view.contextTokens === null) return next(e)
     // a cold send the guard doesn't ask about still re-caches the chat, and Stats counts it: quietly, as it isn't the guard's to say
     const isModelNew = view.coldBecause === 'model'
     if (!(s.guard ?? cfg.coldGuard) || view.contextTokens < cfg.coldGuardTokens || (isModelNew && !cfg.coldGuardModel)) {
       await noteColdSend($, '', false)
       return next(e)
     }
-    const why = isModelNew ? 'The model changed' : `The cache has been cold for ${fmt(view.coldFor!)}`
+    const why = isModelNew ? 'The model changed'
+      : isUnsure ? `The cache was last read ${fmt(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${fmt(view.coldFor!)}`
+    const cost = (size: number) => `${isUnsure ? 'may cache' : 'caches'} ${tokens(size)} tokens again${isUnsure ? ' if the cache has lapsed' : ''}`
     const size = view.contextTokens
     if (!ASKED_ORIGINS.includes(e.origin.kind)) {
       await noteColdSend($, '')
@@ -1539,7 +1600,7 @@ export const register: Register = on => {
     // a second message can't wait on the open question: a hook waiting with no question of its own is cut at 10s and sent
     if (asking) return { drop: dropped('A question about the cold cache is open: answer it first.') }
     const wait = cfg.coldGuardUnanswered
-    const said = `${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message caches ${tokens(size)} tokens again. Send it?`
+    const said = `${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message ${cost(size)}. Send it?`
     const { answer, closed, afkAfter } = await askCold($, said, wait)
     const then = coldOutcome(answer, closed, wait)
     // closed by Claude Code's auto-continue: after the time it was open, not the guard's wait
@@ -1548,7 +1609,7 @@ export const register: Register = on => {
       return { drop: dropped(afk ? `The question went unanswered for ${afk}, when Claude Code's auto-continue closed it.` : `The question went unanswered for ${fmt(DROP_AFTER)}.`) }
     }
     if (then === 'drop-left') return { drop: 'cachebeat: not sent. The conversation changed: send it again.' }
-    if (then === 'drop') return { drop: dropped(`${why}, and sending caches ${tokens(size)} tokens again.`) }
+    if (then === 'drop') return { drop: dropped(`${why}, and sending ${cost(size)}.`) }
     await noteColdSend($, then === 'send' ? '' : afk ? ` after ${afk} unanswered, at Claude Code's auto-continue` : ` after ${wait}m unanswered`)
     return next(e)
   })
@@ -1578,7 +1639,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'cachebeat' }, async ($, e) => {
-    ttl = await cacheTtl($) // what `auto` comes to, for the answer
+    await readTtl($) // what `auto` comes to, for the answer
     const words = e.args.trim().toLowerCase().split(/\s+/).filter(Boolean)
     if (words[0] === 'settings' || words[0] === 'config') {
       await openSettings($)
@@ -1595,7 +1656,7 @@ export const register: Register = on => {
     if (words[0] === 'off') return { text: `this session: ${s.enabled ? await stop($) : 'already off'}` }
     // `on` (no time limit), a keep-alive time (`2h`, `1h 30m`), or both
     const rest = words[0] === 'on' ? words.slice(1) : words
-    if (words[0] === 'on' && !rest.length) return { text: `this session: ${await turnOn($, undefined, null)}` }
+    if (words[0] === 'on' && !rest.length) return { text: withCloud(`this session: ${await turnOn($, undefined, null)}`) }
     const asked = rest.join('')
     if (/^\d/.test(asked)) {
       // a number alone was the interval of this session, before the interval became a setting: it changes nothing now
@@ -1606,7 +1667,7 @@ export const register: Register = on => {
       }
       const keep = parseDuration(asked)
       if (keep === undefined) return { text: `nothing changed: /cachebeat takes a time from 5m to 48h with its unit, like 30m, 2h or 1h30m, not "${rest.join(' ')}".` }
-      return { text: `this session: ${await turnOn($, undefined, keep)}` }
+      return { text: withCloud(`this session: ${await turnOn($, undefined, keep)}`) }
     }
     if (words.length) return { text: USAGE }
     // the pane opens on Status, and the line is the answer all the same: the transcript keeps it, and so do a remote client, a -p
@@ -1615,8 +1676,9 @@ export const register: Register = on => {
     if (!busy && e.origin.kind === 'composer') await openSettings($, 'summary')
     // the cache as it stands, on or off: what a message sent now would find
     const view = await cacheNow($)
-    const cache = view.state === 'warm' ? ` · cache warm, ${fmt(view.expiresAt! - view.at)} left` : view.state === 'cold' ? ` · cache ${coldText(view)}` : ''
-    if (!s.enabled) return { text: `off${cache}` }
+    const cache = view.state === 'warm' ? ` · cache warm, ${fmt(view.expiresAt! - view.at)} left` : view.state === 'cold' ? ` · cache ${coldText(view)}`
+      : view.lastWarm !== null ? ` · cache last read ${fmt(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
+    if (!s.enabled) return { text: withCloud(`off${cache}`) }
     const now = await $.clock.now()
     const at = s.nextAt
     const ms = at === null ? undefined : Math.max(0, at - now)
@@ -1624,7 +1686,7 @@ export const register: Register = on => {
     const source = from === 'all folders' ? '' : ` (this ${from}'s)`
     const left = s.keepUntil === null ? '' : ` · ${keepLeft(s.keepUntil, now)}`
     const upcoming = s.keepUntil !== null && s.keepUntil <= now ? '' : ` · ${when(ms)}` // past the time, no beat is coming
-    return { text: `on, ${every()}${source}${left} · ${s.beats} beat${s.beats === 1 ? '' : 's'}${upcoming}${cache}` }
+    return { text: withCloud(`on, ${every()}${source}${left} · ${s.beats} beat${s.beats === 1 ? '' : 's'}${upcoming}${cache}`) }
   })
 
   // a loop's first read is answered whole whatever it names: Claude holds nothing of cachebeat's state until it has read it
@@ -1640,7 +1702,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'mcp__cachebeat__set' }, async ($, e) => {
     if (e.agentId) return { deny: 'Only the main conversation changes cachebeat.' }
-    const change = parseSet({ session: e.session, settings: e.settings, folder: e.folder })
+    const change = parseSet(e) // whole: a setting misplaced beside session, settings and folder is refused by name
     if ('error' in change) return { deny: change.error }
     await syncSettings($)
     const before: Before = { enabled: s.enabled, keepUntil: s.keepUntil, guard: s.guard, settings: global, own }
@@ -1669,7 +1731,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__cachebeat__set' } }, async ($, e, next) => {
-    const change = parseSet((e.props.input ?? {}) as { session?: unknown; settings?: unknown; folder?: unknown })
+    const change = parseSet((e.props.input ?? {}) as Record<string, unknown>)
     if (e.props.isErrored || 'error' in change) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     const { root: path } = await read($, folderAtom)
@@ -1770,6 +1832,9 @@ export const register: Register = on => {
         }
         cached = got + wrote
         markWarm(sentAt, e.model)
+        s.turnAt = sentAt
+        // the lifetime it was cached for, kept in the record for a new process to read before its own first response
+        s.seenTtl = (await $.session.usage()).promptCache?.ttl ?? s.seenTtl
         isTurnWarmed = true
         if (isFirstStep) await countKept($, e.model, got, wasCached, sentAt)
         isFirstStep = false

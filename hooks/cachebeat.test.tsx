@@ -37,6 +37,7 @@ type World = {
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
   rateLimits?: { kind: string; percentUsed: number }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
+  promptCache?: { ttl: '5m' | '1h' } // the main conversation's cache as Claude Code reports it: absent before its first response
   sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it
   folders?: Record<string, unknown> // the store's folders, by path
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session
@@ -116,6 +117,7 @@ const setup = async ($: Engine, on: On, world: World = {}) => {
         ...(world.lastUsage || world.breakdown ? { breakdown: { ...(world.lastUsage ? { apiUsage: world.lastUsage } : {}), ...world.breakdown } } : {}),
       },
       rateLimits: world.isSubscription === false ? [] : world.rateLimits ?? [{ kind: 'five_hour', percentUsed: world.percentUsed ?? 10, ...(world.resetsAt ? { resetsAt: world.resetsAt } : {}) }],
+      ...(world.promptCache ? { promptCache: { isWarm: true, ...world.promptCache } } : {}),
     },
   } as never
   })
@@ -1249,6 +1251,29 @@ test('a call with any bad value is refused whole, saying what each takes', async
   expect((await stateNow($)).session).toEqual({ ...FRESH, usageLimits: LIMITS })
 })
 
+test('a setting or a session key beside session, settings and folder is refused by name, not answered "no change"', async ($: Engine, on: On) => {
+  const { store } = await setup($, on)
+  const denied = async (args: Args) => (await call($, 'set', args)).deny
+  // as a model called it: the setting at the top level, its value a string
+  expect(await denied({ coldGuardTokens: '1000' }))
+    .toBe('nothing changed: coldGuardTokens is a setting: put it in settings (all folders) or folder (this folder), as settings.coldGuardTokens')
+  expect(await denied({ enabled: true, keepAliveMinutes: 30 }))
+    .toBe('nothing changed: enabled belongs in session, as session.enabled; keepAliveMinutes belongs in session, as session.keepAliveMinutes')
+  // refused whole: the rest of the call isn't applied either
+  expect(await denied({ settings: { interval: 30 }, interval: 20 })).toStartWith('nothing changed: interval is a setting')
+  expect(store.has('settings')).toBe(false)
+  expect((await stateNow($)).session.enabled).toBe(false)
+  // the same setting in its place goes through
+  expect((await set($, { settings: { coldGuardTokens: '1000' } })).changed).toEqual(['settings.coldGuardTokens'])
+})
+
+test('the names Claude Code carries beside a call\'s arguments are not read as misplaced', async ($: Engine, on: On) => {
+  await setup($, on)
+  const r = await call($, 'set', { session: { enabled: true }, tool_use_id: 'toolu_1', requestMeta: { trace: 'x' }, somethingNew: 1 })
+  expect(r.deny).toBeUndefined()
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
 test('turned on mid-turn, it says so, and beats an interval after the turn ends', async ($: Engine, on: On) => {
   const { clock, forks } = await setup($, on)
   await $.turn.start({ text: 'hi', turnId: 't2' })
@@ -1506,14 +1531,17 @@ test('a call\'s row has a blank line above it, as the engine\'s own tool rows do
 // the cache's lifetime, by Claude Code's own order (code.claude.com/docs/en/prompt-caching)
 const TTL_CASES: [string, World, string, number][] = [
   ['a subscription within its usage', {}, '1h', 50],
-  ['no subscription: an API key or a cloud provider', { isSubscription: false }, '5m', 4],
+  ['no subscription: an API key or a cloud provider, as Claude Code reports it', { isSubscription: false, promptCache: { ttl: '5m' } }, '5m', 4],
+  ['Claude Code\'s report, over the usage windows', { promptCache: { ttl: '5m' } }, '5m', 4],
+  // empty windows are a new process before its first response as much as an API key: no reading says which
+  ['no usage windows and no report: unknown, and beats keep the hour they start with', { isSubscription: false }, 'unknown', 50],
   ['a subscription on usage credits', { percentUsed: 100, settings: { stopAtUsage: 100 } }, '5m', 4],
   ['FORCE_PROMPT_CACHING_5M, over every other choice', { env: { FORCE_PROMPT_CACHING_5M: '1', CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } }, '5m', 4],
   ['CLAUDE_CODE_PROMPT_CACHE_TTL, over the setting', { env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m' }, settingsFile: { promptCacheTtl: '1h' } }, '5m', 4],
   ['the promptCacheTtl setting, off a subscription', { isSubscription: false, settingsFile: { promptCacheTtl: '1h' } }, '1h', 50],
   ['the setting, over ENABLE_PROMPT_CACHING_1H', { env: { ENABLE_PROMPT_CACHING_1H: '1' }, settingsFile: { promptCacheTtl: '5m' } }, '5m', 4],
   ['ENABLE_PROMPT_CACHING_1H, off a subscription', { isSubscription: false, env: { ENABLE_PROMPT_CACHING_1H: 'true' } }, '1h', 50],
-  ['a value Claude Code ignores', { isSubscription: false, env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '2h' }, settingsFile: { promptCacheTtl: 'long' } }, '5m', 4],
+  ['a value Claude Code ignores', { isSubscription: false, promptCache: { ttl: '5m' }, env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '2h' }, settingsFile: { promptCacheTtl: 'long' } }, '5m', 4],
 ]
 for (const [name, world, ttl, minutes] of TTL_CASES) {
   test(`auto reads the cache's lifetime: ${name}`, async ($: Engine, on: On) => {
@@ -1524,7 +1552,7 @@ for (const [name, world, ttl, minutes] of TTL_CASES) {
 }
 
 test('auto beats at 4m on a five-minute cache', async ($: Engine, on: On) => {
-  const { clock, forks } = await setup($, on, { isSubscription: false })
+  const { clock, forks } = await setup($, on, { isSubscription: false, promptCache: { ttl: '5m' } })
   expect(await cmd($, 'on')).toBe('this session: on, every 4m idle · starts after your first message')
   await $.turn.complete(turn)
   expect(await cmd($, '')).toBe('on, every 4m idle · 0 beats · next beat in 4m · cache warm, 5m left')
@@ -3445,6 +3473,7 @@ test('a keep-alive time under a set interval judges the cache by its lifetime no
   const { clock, forks } = await setup($, on, world)
   await $.turn.complete(turn)
   world.isSubscription = false // credits pay from here, and no plan window is reported: the cache is written for five minutes
+  world.promptCache = { ttl: '5m' } // as Claude Code reports it
   // through the tool: the command reads the lifetime itself. The hour it was would reach past 55m, the five minutes does not
   expect((await set($, { session: { keepAliveMinutes: 55 } })).session.nextBeat).toBe('in 30m')
   await clock.advance(30 * M)
@@ -4820,3 +4849,133 @@ test('a beat\'s cost and a kept turn\'s re-cache avoided are whole tokens', () =
   expect(beatAdd('claude-opus-5-5', '5m', 90_001, 1, true).beatCost).toBe(4_501) // 4500.05 + 1.25
   expect(keptAdd('claude-opus-5-5', '1h', 3).avoided).toBe(6) // 3 × 1.95
 })
+
+// A cloud machine pauses a few minutes after the last message; the next one restores it, and Claude Code comes back as a
+// new process, the conversation resumed. Before that process's first response it reads no usage windows and no lifetime
+const RESTORED = { ...on2, enabled: false, ttl: '1h', turnAt: 0 } // the record the process before wrote: its last request at 0
+
+for (const life of ['1h', '5m'] as const) {
+  test(`a request keeps the lifetime Claude Code reports for it (${life}), and when it was sent, in the conversation's record`, async ($: Engine, on: On) => {
+    const world: World = { isSubscription: false }
+    const { clock, store } = await setup($, on, world)
+    expect((await stateNow($)).cache.ttl).toBe('unknown') // no usage windows, no report, no record: nothing says
+    await $.turn.start({ text: 'hi', turnId: 't' })
+    await clock.advance(2 * M)
+    world.promptCache = { ttl: life } // reported once the response is in
+    await step($, 't', 0)
+    await $.turn.complete(turn)
+    expect(store.get('session:s1')).toMatchObject({ ttl: life, turnAt: 2 * M })
+    world.promptCache = undefined // a new process before its first response: the record is what tells
+    expect((await stateNow($)).cache).toMatchObject({ state: 'warm', ttl: life })
+  })
+}
+
+test('a new process before its first response reads the lifetime from the record: 6 minutes on, the cache is warm and the guard lets the message through', async ($: Engine, on: On) => {
+  const { clock, questions, sent } = await setup($, on, { isSubscription: false, contextTokens: 315_000, chat: CHAT, stored: { 'session:s1': RESTORED } })
+  await clock.advance(6 * M)
+  expect((await stateNow($)).cache).toMatchObject({ state: 'warm', ttl: '1h', lastReadMinutesAgo: 6, minutesLeft: 54 })
+  expect(await cmd($, '')).toBe('off · cache warm, 54m left')
+  await submit($)
+  expect(questions).toEqual([])
+  expect(sent).toEqual(['go on'])
+})
+
+test('a record from before 0.11.3, with no lifetime or send time, still reads', async ($: Engine, on: On) => {
+  await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, beats: 4 } } })
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, beats: 4 })
+})
+
+test('a record with a lifetime Claude Code has no such thing as is not read', async ($: Engine, on: On) => {
+  await setup($, on, { isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true, beats: 4, ttl: '2h' } } })
+  expect((await stateNow($)).session).toMatchObject({ enabled: false, beats: 0 })
+})
+
+test('with no record and nothing read yet the lifetime is unknown: never "has been cold"; past 5 minutes the guard asks what sending may cost', async ($: Engine, on: On) => {
+  const { clock, questions, answers, sent } = await setup($, on, { isSubscription: false, contextTokens: 315_000, chat: CHAT })
+  await $.classic.SessionStart(hintOf(60)) // its last response a minute ago: the store it was in is gone
+  expect((await stateNow($)).cache).toMatchObject({ state: 'unknown', ttl: 'unknown', lastReadMinutesAgo: 1, coldForMinutes: null })
+  expect(await cmd($, '')).toBe('off · cache last read 1m ago, its lifetime not known yet')
+  await submit($) // within five minutes it is warm, whatever its lifetime
+  expect(questions).toEqual([])
+  await clock.advance(5 * M)
+  answers.push("Don't send")
+  const r = await submit($)
+  expect(questions).toEqual(["The cache was last read 6m ago, and its lifetime isn't known yet, so this message may cache 315k tokens again if the cache has lapsed. Send it?"])
+  expect(r.drop).toContain('may cache 315k tokens again if the cache has lapsed')
+  answers.push('Send')
+  await submit($)
+  expect(sent).toEqual(['go on', 'go on'])
+  expect((await stateNow($)).session.coldSends).toBe(0) // not known to be cold: not counted as a cold send
+})
+
+test('past the hour a cache whose lifetime is unknown has lapsed whatever it was: the guard says so', async ($: Engine, on: On) => {
+  const { clock, questions, answers } = await setup($, on, { isSubscription: false, contextTokens: 315_000, chat: CHAT })
+  await $.classic.SessionStart(hintOf(60))
+  await clock.advance(60 * M)
+  answers.push("Don't send")
+  await submit($)
+  expect(questions).toEqual(['The cache has been cold for 1m, so this message caches 315k tokens again. Send it?'])
+})
+
+test('restored after more than an hour, the guard asks honestly: the cache really has lapsed', async ($: Engine, on: On) => {
+  const { clock, questions, answers } = await setup($, on, { isSubscription: false, contextTokens: 315_000, chat: CHAT, stored: { 'session:s1': RESTORED } })
+  await clock.advance(61 * M)
+  answers.push("Don't send")
+  const r = await submit($)
+  expect(questions).toEqual(['The cache has been cold for 1m, so this message caches 315k tokens again. Send it?'])
+  expect(r.drop).toBeDefined()
+})
+
+test('the record keeps the lifetime across /clear: it is the account\'s, not the conversation\'s', async ($: Engine, on: On) => {
+  const { clock, store } = await setup($, on, { isSubscription: false, chat: CHAT, stored: { 'session:s1': RESTORED } })
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
+  await clock.advance(M)
+  expect((await stateNow($)).cache.ttl).toBe('1h')
+  expect(store.get('session:s3')).toMatchObject({ ttl: '1h' })
+  expect(store.get('session:s3')).not.toHaveProperty('turnAt') // nothing of the new conversation was sent yet
+})
+
+const CLOUD = { CLAUDE_CODE_REMOTE: 'true' }
+
+test('in a cloud session, /cachebeat says what beats can\'t do there, and a restored session reads paused with the session', async ($: Engine, on: On) => {
+  const { clock, logs } = await setup($, on, { env: CLOUD, isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true } } })
+  await clock.advance(6 * M)
+  expect(logs).toEqual(['beats paused with the session, and resume after your next message · cache likely warm for 1h more'])
+  const line = (await cmd($, '')) ?? ''
+  expect(line.split('\n')).toEqual([
+    'on, every 50m idle · 0 beats · paused with the session · starts after your next message · cache warm, 54m left',
+    'cloud session: the cache already lasts 1 hour after each turn, so a break under an hour stays warm without beats.',
+    'Beats only run while the session is awake: the cloud machine pauses a few minutes after your last message, and beats stop with it.',
+    'For keep-alive over longer breaks, use Remote Control: the session runs on your own machine, where beats work as usual.',
+    "Settings saved with /cachebeat (like global on) stay on this cloud machine and don't carry to a new cloud session.",
+  ])
+  expect(line).not.toContain('cold')
+  expect((await stateNow($)).session.paused).toBe('paused with the session')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  expect((await statusOf(ui)).Beating).toBe('on · every 50m idle (auto) · beats wait for your next message · paused with the session')
+  await ui.unmount()
+})
+
+test('in a cloud session, turning beats on or setting a keep-alive time says it too', async ($: Engine, on: On) => {
+  await setup($, on, { env: CLOUD })
+  expect(await cmd($, 'on')).toContain('\nFor keep-alive over longer breaks, use Remote Control')
+  expect(await cmd($, '2h')).toContain('\nBeats only run while the session is awake')
+  expect(await cmd($, 'off')).not.toContain('cloud') // turning off needs no notice
+})
+
+test('in a cloud session on a five-minute cache the notice says five minutes', async ($: Engine, on: On) => {
+  await setup($, on, { env: { ...CLOUD, FORCE_PROMPT_CACHING_5M: '1' } })
+  expect(((await cmd($, '')) ?? '').split('\n')[1]).toBe('cloud session: the cache here lasts 5 minutes after each turn.')
+})
+
+for (const [what, env] of [['unset', {}], ['anything but true', { CLAUDE_CODE_REMOTE: 'false' }]] as const) {
+  test(`in a local session (CLAUDE_CODE_REMOTE ${what}) nothing changes: no cloud notice, and a resumed conversation reads as before`, async ($: Engine, on: On) => {
+    const { clock, logs } = await setup($, on, { env, isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true } } })
+    await clock.advance(6 * M)
+    expect(logs).toEqual(['beats resume after your next message · cache likely warm for 1h more'])
+    expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · starts after your next turn · cache warm, 54m left')
+    expect((await stateNow($)).session.paused).toBe('this conversation was resumed')
+    expect(await cmd($, 'on')).not.toContain('cloud')
+  })
+}
