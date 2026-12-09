@@ -1,0 +1,271 @@
+// One beat: when its count starts, its claim against a second beat, and what its answer comes to.
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import { IDLE, RETRY } from '../hooks/scheduler'
+import { cmd, draw, M, ok, row, secondTurn, setup, stateNow, step, SWITCH, turn, usage } from './harness'
+import type { World } from './harness'
+
+test('a beat counts from when the last request was sent, not when its answer ended', async ($: Engine, on: On) => {
+  const { clock, forks, lengths } = await setup($, on, { settings: { interval: 3 } })
+  await secondTurn($)
+  lengths.push(2 * M) // sent at 0, answered at 2m
+  await step($, 't2', 0)
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  expect((await stateNow($)).session.nextBeat).toBe('in 1m')
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M]) // not 5m
+})
+
+test('of several requests in a turn, the last one sent counts', async ($: Engine, on: On) => {
+  const { clock, forks, lengths } = await setup($, on, { settings: { interval: 3 } })
+  await secondTurn($)
+  lengths.push(1 * M, 2 * M)
+  await step($, 't2', 0) // 0 to 1m
+  await clock.advance(30_000) // a tool runs
+  await step($, 't2', 1) // sent at 1m 30s, answered at 3m 30s
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(2 * M)
+  expect(forks).toEqual([4 * M + 30_000]) // not 6m 30s
+})
+
+test('a turn gone quiet beats an interval after its last request was sent', async ($: Engine, on: On) => {
+  const { clock, forks, prompts, lengths } = await setup($, on, { settings: { interval: 3 } })
+  await secondTurn($)
+  lengths.push(2 * M)
+  await step($, 't2', 0) // sent at 0, answered at 2m; then a long tool run
+  await clock.advance(1 * M)
+  expect(forks).toEqual([3 * M]) // not 5m
+  expect(prompts[0]).toStartWith('[cachebeat] Automated prompt cache keep-alive, not a message from the user. The request above')
+})
+
+test('an answer longer than the interval but within the cache\'s lifetime gets its beat at once, in time', async ($: Engine, on: On) => {
+  const { clock, forks, logs, lengths } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' } })
+  await secondTurn($)
+  lengths.push(4.5 * M) // the five-minute cache's 4m interval passes while the answer streams
+  await step($, 't2', 0)
+  expect((await stateNow($)).cache).toMatchObject({ state: 'warm', minutesLeft: 0 }) // 30s left
+  await clock.settle()
+  expect(forks).toEqual([4.5 * M]) // the moment it ends, before the cache lapses at 5m
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(4 * M)
+  expect(forks).toEqual([4.5 * M, 8.5 * M])
+  expect(logs.some(l => l.includes('cold') || l.includes('not served'))).toBe(false)
+})
+
+test('an answer longer than the cache\'s lifetime leaves it cold: said once, and beats wait for the next message', async ($: Engine, on: On) => {
+  const { clock, forks, logs, lengths } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, settings: { statusHeart: 'off', showTokens: false } })
+  await secondTurn($)
+  lengths.push(6 * M) // the cache read at its start lapsed at 5m, while the answer still streamed
+  await step($, 't2', 0)
+  await clock.settle()
+  await $.turn.complete({ ...turn, turnId: 't2' }) // its end doesn't make the cache warm again
+  await clock.advance(20 * M)
+  expect(forks).toEqual([])
+  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (6m since it was last read)'])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the cache went cold' })
+  expect(await draw($, row('r1'))).toEqual(['engine', '♡ cache went cold · beats start again on your next message'])
+})
+
+test('an answer longer than the cache\'s lifetime, with Cache gone cold set to stop, switches it off', async ($: Engine, on: On) => {
+  const { clock, forks, logs, lengths } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, settings: { onCold: 'stop' } })
+  await secondTurn($)
+  lengths.push(6 * M)
+  await step($, 't2', 0)
+  await clock.settle()
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(20 * M)
+  expect(forks).toEqual([])
+  expect(logs).toEqual(['stopped: the cache went cold (6m since it was last read)'])
+  expect((await stateNow($)).session.enabled).toBe(false)
+})
+
+// a fork's answer taking time: the wall clock jumps (`sleep`), and the kit's timers, which can't be moved from inside
+// a beat's own timer, keep their time, as `forks` records it
+test('a beat counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
+  const t = await setup($, on, { settings: { interval: 3 }, during: async n => { if (n === 1) t.sleep(1 * M) } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(5 * M)
+  expect(t.forks).toEqual([3 * M, 5 * M]) // sent at 3m, answered at 4m; the next at 6m on the wall, not 7m
+})
+
+test('a beat warming a new model counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
+  const t = await setup($, on, {
+    settings: { onModelSwitch: 'warm', interval: 3 }, fork: [{ ...ok, usage: usage(0, 90_000) }, ok],
+    during: async n => { if (n === 1) t.sleep(1 * M) },
+  })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  t.switchTo('claude-sonnet-5-5')
+  await $.classic.PostModelSwitch(SWITCH)
+  await t.clock.advance(5 * M)
+  expect(t.logs).toContain("♥ warmed the new model's cache (90,000 written)")
+  expect(t.forks).toEqual([3 * M, 5 * M]) // sent at 3m, answered at 4m; the next at 6m on the wall, not 7m
+})
+
+test('a beat finding the short cache counts from when it was sent, however long it takes to answer', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const t = await setup($, on, { fork: [miss, miss, ok], during: async n => { if (n === 2) t.sleep(1 * M) } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(2 * IDLE + 3 * M)
+  expect(t.forks).toEqual([IDLE, 2 * IDLE, 2 * IDLE + 3 * M]) // sent at 100m, answered at 101m; the next at 104m on the wall, not 105m
+})
+
+test('a beat answered after a request sent later than it keeps the later one', async ($: Engine, on: On) => {
+  const t = await setup($, on, { settings: { interval: 3 }, during: async n => {
+    if (n !== 1) return
+    await $.turn.start({ text: 'hi', turnId: 't2' })
+    t.sleep(30_000)
+    await step($, 't2', 0) // sent at 3m 30s, while the beat sent at 3m is on its way
+    await $.turn.complete({ ...turn, turnId: 't2' })
+  } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(5.5 * M)
+  expect(t.forks).toEqual([3 * M]) // not 6m on the wall: the request at 3m 30s read the cache later
+  await t.clock.advance(30_000)
+  expect(t.forks).toEqual([3 * M, 6 * M]) // 6m 30s on the wall
+})
+
+test('a turn whose requests cachebeat didn\'t see counts from the turn\'s start', async ($: Engine, on: On) => {
+  const { clock, forks } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  await clock.advance(10 * M)
+  await $.turn.complete({ ...turn, durationMs: 2 * M }) // begun at 8m, before cachebeat saw it
+  await clock.advance(3 * M)
+  expect(forks).toEqual([11 * M]) // not 13m
+})
+
+test('a turn ending while the beat its long last answer brought is on its way sends no second beat', async ($: Engine, on: On) => {
+  let release!: () => void
+  const t = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, during: async n => { if (n === 1) await new Promise<void>(r => (release = r)) } })
+  await secondTurn($)
+  t.lengths.push(4.5 * M) // sent at 0, answered at 4m 30s: a beat is due at once
+  await step($, 't2', 0)
+  await t.clock.settle() // it forks mid-turn, and is held on its way
+  await $.turn.complete({ ...turn, turnId: 't2' }) // the stamp stays at 0: a beat is due at once again
+  await t.clock.settle()
+  expect(t.forks).toEqual([4.5 * M])
+  release()
+  await t.clock.settle()
+  expect(t.forks).toEqual([4.5 * M])
+  expect(t.logs.filter(l => l.startsWith('♥ cache renewed'))).toHaveLength(1)
+  expect((await stateNow($)).session.beats).toBe(1)
+})
+
+test('a beat that fails while later requests came due, and were dropped as it ran, leaves the next beat to the one that warmed', async ($: Engine, on: On) => {
+  const err = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
+  let release!: () => void
+  const t = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [err, ok], during: async n => { if (n === 1) await new Promise<void>(r => (release = r)) } })
+  await secondTurn($)
+  t.lengths.push(4.5 * M, 4.5 * M)
+  await step($, 't2', 0) // sent at 0, answered at 4m 30s: a beat is due at once
+  await t.clock.settle() // it forks mid-turn, and is held on its way (the API overloaded, retrying)
+  await step($, 't2', 1) // sent at 4m 30s, answered at 9m: its beat is due at once, and the guard drops it
+  await $.turn.complete({ ...turn, turnId: 't2' }) // due at once again, dropped again
+  await t.clock.settle()
+  release() // the held beat fails, overloaded; a request since warmed the cache
+  await t.clock.settle()
+  expect(t.forks).toEqual([4.5 * M, 9 * M]) // the beat it left is sent from that request, at once
+  await t.clock.advance(8 * M)
+  expect(t.forks).toEqual([4.5 * M, 9 * M, 13 * M, 17 * M]) // and every 4m after
+})
+
+test('/cachebeat now while a beat is on its way sends no second one', async ($: Engine, on: On) => {
+  let said = ''
+  const { clock, forks } = await setup($, on, { settings: { interval: 3 }, during: async n => { if (n === 1) said = (await cmd($, 'now'))! } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M])
+  expect(said).toBe('a beat is on its way; the next counts from it')
+})
+
+test('a timer beat and /cachebeat now that both enter while the first is parked in its checks send one fork', async ($: Engine, on: On) => {
+  const { clock, forks, holdNow } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * M)
+  let release!: () => void
+  holdNow(new Promise<void>(r => (release = r)))
+  const manual = cmd($, 'now') // enters beat() and waits on the time: no fork yet, and `beating` not yet set
+  await clock.settle()
+  await clock.advance(M) // the timer's beat comes due and enters beat() beside it
+  expect(forks).toEqual([])
+  release()
+  expect(await manual).toBe('♥ cache renewed (90,000 read, 0 written)')
+  await clock.settle()
+  expect(forks.length).toBe(1) // both passing the guard would have forked twice
+  await clock.advance(3 * M)
+  expect(forks.length).toBe(2) // and the next beat counts from the one that went
+})
+
+test('a beat that fails before its fork leaves the next one free to go', async ($: Engine, on: On) => {
+  const world: World = { settings: { interval: 3 } }
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(M)
+  world.modelError = 'no model'
+  await expect(cmd($, 'now')).rejects.toThrow() // the command's hook is skipped for it
+  world.modelError = undefined
+  expect(await cmd($, 'now')).toBe('♥ cache renewed (90,000 read, 0 written)') // a claim left behind would answer "a beat is on its way"
+  expect(forks.length).toBe(1)
+})
+
+test('a beat check that throws is said once and tried again a minute later, not left with no timer', async ($: Engine, on: On) => {
+  const world: World = { settings: { interval: 3 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  world.modelError = 'no model'
+  await clock.advance(3 * M + 2 * RETRY)
+  expect(forks).toEqual([])
+  const said = logs.filter(l => l.includes('failed'))
+  expect(said).toHaveLength(1) // once, though it failed at every try
+  expect(said[0]).toMatch(/^cachebeat: a beat check failed \(.+\); trying again in a minute$/)
+  world.modelError = undefined
+  await clock.advance(RETRY)
+  expect(forks).toEqual([3 * M + 3 * RETRY])
+})
+
+test("a beat finishing after a newer one has entered leaves that one's claim alone", async ($: Engine, on: On) => {
+  let t!: Awaited<ReturnType<typeof setup>>
+  let release!: () => void
+  let parked!: () => void
+  const isParked = new Promise<void>(r => (parked = r))
+  const world: World = {
+    settings: { interval: 3 },
+    during: async n => {
+      if (n === 1) t.holdNow(new Promise<void>(r => (release = r))) // beat 1's next read of the time, once it is answered, waits
+      if (n === 2) { parked(); await new Promise<void>(() => {}) } // beat 2 is on its way, and stays so
+    },
+  }
+  t = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(2 * M)
+  const first = cmd($, 'now') // answered; its schedule() waits on the time, the claim already let go
+  await t.clock.settle()
+  void cmd($, 'now').catch(() => {}) // a newer beat holds the claim, on its way; the engine's end rejects its parked promise
+  await isParked
+  release() // beat 1 ends while beat 2 holds the claim
+  await first
+  expect(await cmd($, 'now')).toBe('a beat is on its way; the next counts from it') // letting go of beat 2's claim would send a third
+  expect(t.forks.length).toBe(2)
+})
+
+test('a turn whose end was skipped leaves the next turn its own start, if none of its requests are seen', async ($: Engine, on: On) => {
+  // an end that isn't the running turn's, arriving while a beat is on its way, is passed by (as after a reload)
+  const { clock, forks } = await setup($, on, { settings: { interval: 3 }, during: async n => { if (n === 1) await $.turn.complete({ ...turn, turnId: 'x' }) } })
+  await secondTurn($)
+  await step($, 't2', 0) // sent and answered at 0; t2's own end never comes
+  await clock.advance(10 * M) // its quiet stretch beats at 3m, 6m and 9m
+  await $.turn.start({ text: 'next', turnId: 't3' })
+  await clock.advance(2 * M)
+  await $.turn.complete({ ...turn, turnId: 't3', durationMs: 2 * M }) // begun at 10m, none of its requests seen
+  await clock.advance(1 * M)
+  expect(forks).toEqual([3 * M, 6 * M, 9 * M, 13 * M]) // not at 12m: t3 counts from its start
+})
