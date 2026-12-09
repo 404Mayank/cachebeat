@@ -8,7 +8,7 @@ import { COLD, FAILING, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOU
 import { usageName } from './status'
 import { beatAdd } from './stats'
 import { logs, tell, toasts } from './alerts'
-import { countDay } from './records'
+import { countDay, save } from './records'
 import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { firstOrNext } from './text'
 import { idle, lastsText, lifetime, readTtl } from './ttl'
@@ -181,7 +181,13 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
   })
   switch (action.kind) {
-    case 'stale': return 'the conversation changed while the beat was on its way; its answer is set aside'
+    case 'stale':
+      // paid for all the same: counted as no beat, in the record this session now keeps (the Stats page adds every record)
+      if (action.got + action.wrote > 0) {
+        await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest))
+        await save($)
+      }
+      return 'the conversation changed while the beat was on its way; its answer is set aside'
     case 'stop': return end(action.why)
     case 'read-then-failed':
       warmFrom(sentAt)
@@ -213,6 +219,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       return `${action.label}; ${then}`
     }
     case 'out-of-reach':
+      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // paid for, though no beat of the count
       await pause($, OUT_OF_REACH, OUT_OF_REACH)
       return `beats wait for your next turn: ${OUT_OF_REACH}`
     case 'new-model': {
@@ -295,13 +302,13 @@ export type BeatContext = {
 
 /** What to do about a beat's answer: what `classifyBeat` makes of it. */
 export type BeatAction =
-  | { kind: 'stale' } // the conversation changed while it was on its way: its answer is set aside
+  | { kind: 'stale'; got: number; wrote: number } // the conversation changed while it was on its way: its answer is set aside
   | { kind: 'stop'; why: string } // nothing to fork, or an error the same request would meet again: beating stops
   | { kind: 'read-then-failed'; label: string; read: number; wrote: number } // it failed after the cache was read: kept warm
   | { kind: 'refused'; said: string } // the request as sent is at fault: beats wait for the next turn, which sends another
   | { kind: 'failing'; said: string } // a transient failure past the retries: beats wait for the next turn
   | { kind: 'retry'; label: string } // a transient failure: tried again a minute later
-  | { kind: 'out-of-reach' } // Claude Code cached the conversation anew, where a beat can't reach
+  | { kind: 'out-of-reach'; got: number; wrote: number } // Claude Code cached the conversation anew, where a beat can't reach
   | { kind: 'new-model'; got: number; wrote: number } // the first beat on a new model wrote its cache
   | { kind: 'not-served'; got: number; wrote: number } // idle, it wrote more than it read: the cache had lapsed
   | { kind: 'renewed'; got: number; wrote: number } // it read the cache: kept warm
@@ -312,7 +319,7 @@ export type BeatAction =
  */
 export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
   // /clear or /resume while it was on its way: what it read was the conversation left behind's, none of this one's
-  if (c.isStale) return { kind: 'stale' }
+  if (c.isStale) return { kind: 'stale', got: 'usage' in r ? r.usage.cache_read_input_tokens : 0, wrote: 'usage' in r ? r.usage.cache_creation_input_tokens : 0 }
   if (!r.isAnswered && r.reason !== 'empty-reply') {
     if (r.reason === 'nothing-to-fork') return { kind: 'stop', why: 'nothing to keep warm' }
     const kind = r.reason === 'api-error' ? r.error : r.reason
@@ -342,7 +349,7 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
   // answer or tool call makes big: no sign of this
   const isOutOfReach = c.wasIdle && c.wasFirst && !c.isNewModel && c.wasCached > 0 && got + MISSED < c.wasCached && wrote > MISSED
     && (got >= wrote || c.since < 5 * MIN)
-  if (isOutOfReach) return { kind: 'out-of-reach' }
+  if (isOutOfReach) return { kind: 'out-of-reach', got, wrote }
   if (c.isNewModel) return { kind: 'new-model', got, wrote }
   // mid-turn, a beat writes the message before its cache mark, which a big tool result makes bigger than what it
   // read: no sign the cache lapsed

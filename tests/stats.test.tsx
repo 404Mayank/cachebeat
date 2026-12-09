@@ -5,7 +5,7 @@ import type { On } from 'claude-code'
 import { PANE } from '../hooks/pane'
 import { STEP } from '../hooks/scheduler'
 import { addTo, beatAdd, dayAgo, dayKey, emptyDay, factsFrom, keptAdd, signed, statsLines, statsText, stripOf } from '../hooks/stats'
-import { CHAT, cmd, coldSetup, columns, day, M, ok, on2, setup, stateNow, STATS_PANE, statsTexts, step, stepped, submit, turn, usage } from './harness'
+import { CHAT, cmd, coldSetup, columns, day, hintOf, M, ok, on2, setup, stateNow, STATS_PANE, statsTexts, step, stepped, submit, turn, usage } from './harness'
 
 test('a beat adds to today: its tokens, and their weight by its model and the cache\'s lifetime', async ($: Engine, on: On) => {
   const { clock, store } = await setup($, on, { settings: { interval: 3 }, fork: [{ ...ok, usage: usage(90_000, 1_200) }] })
@@ -56,6 +56,32 @@ test("a kept turn's avoided write is weighed by its own write split: five-minute
   const days = (store.get('session:s1') as { stats: Record<string, ReturnType<typeof emptyDay>> }).stats
   expect(days[dayKey(110 * M)]).toMatchObject({ kept: 1, avoided: Math.round(90_000 * ((300 * 1.25 + 100 * 2) / 400 - 0.05)) })
   expect(keptAdd('claude-opus-5-5', '1h', 1000, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }).avoided).toBe(1_950) // nothing written: the lifetime's
+})
+
+test('a beat out of reach of what the last request cached is counted for what it paid, as no beat', async ($: Engine, on: On) => {
+  const { clock, store } = await setup($, on, { settings: { interval: 3 }, fork: [{ isAnswered: true, text: '.', usage: usage(32_000, 12_000) }] })
+  await cmd($, 'on')
+  await $.turn.start({ text: 'hi', turnId: 't2' })
+  await step($, 't2', 0)
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(3 * M)
+  expect(store.get('session:s1')).toMatchObject({ beats: 0, stats: { [dayKey(0)]: day({ beats: 0, read: 32_000, wrote: 12_000, beatCost: 32_000 * 0.05 + 12_000 * 2 + 5 + 5 }) } })
+})
+
+test('a beat set aside for a conversation change is counted for what it paid, as no beat', async ($: Engine, on: On) => {
+  const { clock, store } = await setup($, on, {
+    settings: { interval: 3 }, stored: { 'session:s2': { ...on2, beats: 5 } },
+    during: async n => {
+      if (n !== 1) return
+      await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
+      await $.classic.SessionStart(hintOf(3 * 3600, 's2'))
+    },
+  })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M + 1000)
+  // in this session's record now (the Stats page adds every record): beats stays the resumed conversation's 5
+  expect(store.get('session:s2')).toMatchObject({ beats: 5, stats: { [dayKey(0)]: day({ beats: 0, read: 90_000, beatCost: 4_510 }) } })
 })
 
 test('a turn the cache would have reached without the beats is not counted as kept', async ($: Engine, on: On) => {

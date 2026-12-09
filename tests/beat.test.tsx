@@ -301,8 +301,8 @@ const answered = (read: number, wrote: number) => ({ ...ok, usage: usage(read, w
 
 test('classifyBeat: an answer read from the cache renews it; one after /clear or /resume is set aside, whatever it says', () => {
   expect(classifyBeat(answered(90_000, 10), IDLE_BEAT)).toEqual({ kind: 'renewed', got: 90_000, wrote: 10 })
-  expect(classifyBeat(answered(90_000, 10), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
-  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), { ...IDLE_BEAT, isStale: true })).toEqual({ kind: 'stale' })
+  expect(classifyBeat(answered(90_000, 10), { ...IDLE_BEAT, isStale: true })).toMatchObject({ kind: 'stale' })
+  expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), { ...IDLE_BEAT, isStale: true })).toMatchObject({ kind: 'stale' })
   // an empty reply read the cache all the same
   expect(classifyBeat({ isAnswered: false, reason: 'empty-reply', usage: usage(90_000, 0) } as unknown as Fork, IDLE_BEAT).kind).toBe('renewed')
 })
@@ -326,7 +326,7 @@ test('classifyBeat: failures stop, wait for the next turn, or retry, as the erro
 test('classifyBeat: out of reach after the first turn, a new model\'s cache written, a lapsed cache not served', () => {
   // within five minutes of the first turn's request the cache can't have lapsed: what it wrote, it couldn't reach
   const first = { ...IDLE_BEAT, wasFirst: true, since: 2 * M }
-  expect(classifyBeat(answered(5_000, 85_000), first)).toEqual({ kind: 'out-of-reach' })
+  expect(classifyBeat(answered(5_000, 85_000), first)).toEqual({ kind: 'out-of-reach', got: 5_000, wrote: 85_000 })
   expect(classifyBeat(answered(5_000, 85_000), { ...first, since: 50 * M }).kind).toBe('not-served')
   // on a new model the write is that model's cache, not a cache out of reach
   expect(classifyBeat(answered(5_000, 85_000), { ...first, isNewModel: true })).toEqual({ kind: 'new-model', got: 5_000, wrote: 85_000 })
