@@ -68,6 +68,9 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   if (world.folders) store.set('folders', world.folders)
   for (const [k, v] of Object.entries(world.stored ?? {})) store.set(k, v)
   // a key whose `nth` read from now answers once `until` resolves
+  // each key's version, as a versioned read gives it and a conditional write checks it: every write moves it
+  const versions = new Map<string, number>()
+  const bump = (key: string) => versions.set(key, (versions.get(key) ?? 0) + 1)
   const getsHeld = new Map<string, { nth: number; until: Promise<void>; parked: () => void }>()
   const gets: string[] = [] // the keys read from the store
   on('store.get', async (_$, e) => {
@@ -78,7 +81,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
       held.parked()
       await held.until
     }
-    return { value: store.get(e.key) } as never
+    return { value: store.get(e.key), ...(e.isVersioned ? { version: versions.get(e.key) ?? 0 } : {}) } as never
   })
   on('store.keys', () => ({ value: [...store.keys()] }) as never)
   on('store.delete', (_$, e) => (store.delete(e.key), { value: undefined }) as never)
@@ -88,7 +91,10 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   const refusing = new Set<string>()
   on('store.set', (_$, e) => {
     if (refusing.delete(e.key) || full === 'all' || (full === 'records' && e.key.startsWith('session:'))) throw new Error('the store is full')
-    return (store.set(e.key, JSON.parse(JSON.stringify(e.value))), { value: undefined }) as never
+    if (e.ifVersion !== undefined && e.ifVersion !== (versions.get(e.key) ?? 0)) return { value: { isSet: false, version: versions.get(e.key) ?? 0 } } as never
+    store.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    bump(e.key)
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: versions.get(e.key)! } } as never
   })
   const forks: number[] = []
   const logs: string[] = []
@@ -192,7 +198,9 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
-    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key),
+    elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
+    store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
   }

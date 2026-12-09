@@ -10,7 +10,7 @@ import type { StatusFacts } from './status'
 import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
 import type { SetChange } from './tools'
-import { changeSettings, syncSettings } from './config'
+import { changeSettings, SettingsError, syncSettings } from './config'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'
 import { idle, readTtl } from './ttl'
@@ -155,10 +155,16 @@ export function toolHooks(on: On) {
     const before: Before = { enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, settings: rt.global, own: rt.own }
     const hasPatch = Object.keys(change.patch).length > 0
     if (hasPatch || change.folder !== undefined) {
-      await changeSettings($, {
-        global: hasPatch ? change.patch : undefined,
-        own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
-      })
+      try {
+        await changeSettings($, {
+          global: hasPatch ? change.patch : undefined,
+          own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
+        })
+      } catch (err) {
+        // said to the person already; Claude is told the call changed nothing of this session either
+        if (err instanceof SettingsError) return { deny: `cachebeat ${err.message}. Nothing was changed.` }
+        throw err
+      }
     }
     const now = await $.clock.now()
     if (change.enabled !== undefined) rt.s.enabled = change.enabled

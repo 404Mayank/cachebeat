@@ -29,3 +29,12 @@ export function tell($: EngineInterface, text: string) {
   if (logs(rt.cfg.notices)) $.ui.log(text)
   if (toasts(rt.cfg.notices)) $.ui.toast(text.startsWith('♥') ? text : `cachebeat ${text}`) // a heart's line reads as a beat's toast does
 }
+
+/**
+ * Something the person asked for failed (a setting not saved): said in the transcript whatever Notices says, since they
+ * asked for it and would otherwise think it done, and in the debug log (`claude --debug`).
+ */
+export function fault($: EngineInterface, text: string) {
+  $.ui.log(`cachebeat: ${text}`)
+  $.ui.log(`cachebeat: ${text}`, { to: 'debug' })
+}
