@@ -176,7 +176,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     rt.beating = false
     release()
   })
-  const rest = { input: r.usage?.input_tokens ?? 0, output: r.usage?.output_tokens ?? 0 } // its own line and its reply, paid for too
+  const rest = 'usage' in r ? { input: r.usage.input_tokens, output: r.usage.output_tokens } : { input: 0, output: 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
   })
