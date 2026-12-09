@@ -84,6 +84,8 @@ export type Runtime = {
   beating: boolean
   beatClaimed: boolean // a beat has entered and not yet been answered: the guard's claim, made before its first await
   retries: number // the failed beats in a row since the cache was last read or written
+  retryAt: number | null // when a failed beat is tried again, which every schedule() keeps to until the cache is read or written
+  lastFailure: string | null // the last failed beat's error, said if the cache lapses while beats keep failing
   isFaultSaid: boolean // a step check that threw was said once: said again only after a beat or a turn goes through
   // the conversation's record
   conv: string | null // the conversation this session's record is kept under; none while /clear or /resume hands over
@@ -110,7 +112,7 @@ export const newRuntime = (): Runtime => ({
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
   busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, beatsSince: 0,
   ttl: '1h', isTtlSet: false, isTtlKnown: false, promptCache: null, isCloud: false,
-  timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, isFaultSaid: false,
+  timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, retryAt: null, lastFailure: null, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null,
   fullReads: new Set(), asking: null,
@@ -131,7 +133,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retryAt'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 

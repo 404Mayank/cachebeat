@@ -170,15 +170,61 @@ test('a new schedule while a step is being checked leaves one chain of steps, no
   expect(forks.length).toBe(1)
 })
 
-test('a five-minute cache that a retry carried past its lifetime is cold, not written afresh and stopped', async ($: Engine, on: On) => {
-  const err = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
-  const { clock, forks, logs } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [err, { ...ok, usage: usage(0, 90_000) }] })
+const OVERLOADED = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
+
+test('a retry comes before the cache would lapse: on a five-minute cache, 15s before it, not a minute on', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [OVERLOADED, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(9 * M)
+  expect(forks).toEqual([4 * M, 4 * M + 45_000, 8 * M + 45_000]) // the retry at 4m 45s kept it warm; the next counts from it
+  expect(logs.some(l => l.includes('cold'))).toBe(false)
+})
+
+test('a cache that lapses while the API keeps failing says the failure, not a cold cache', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [OVERLOADED] })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(10 * M)
-  expect(forks).toEqual([4 * M]) // the retry at 5m finds the cache gone: no second fork
-  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (5m since it was last read)'])
-  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the cache went cold' })
+  expect(forks).toEqual([4 * M, 4 * M + 45_000]) // no try is left before 5m
+  expect(logs).toEqual(['beats wait for your next turn: overloaded, and the cache lapses before another try'])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'beats kept failing' })
+})
+
+test('a sleep while a failed beat waits for its retry says the failure as the cause of the cold cache', async ($: Engine, on: On) => {
+  const t = await setup($, on, { fork: [OVERLOADED] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(IDLE) // the beat fails; its retry is set for a minute on
+  t.sleep(30 * M)
+  await t.clock.advance(STEP)
+  expect(t.forks).toEqual([IDLE])
+  expect(t.logs.at(-1)).toBe('beats wait for your next turn: beats kept failing (overloaded) until the cache went cold (1h 21m since it was last read)')
+})
+
+test('a failed beat\'s retry is drawn and saved as any beat is: the line counts down to it', async ($: Engine, on: On) => {
+  let saved: { nextAt: number | null } | undefined
+  on('state.set', async (_$, e, next) => {
+    if ((e as { key: string }).key === 'saved') saved = (e as { value: typeof saved }).value
+    return next(e)
+  })
+  const { clock } = await setup($, on, { settings: { interval: 3, statusHeart: 'off' }, fork: [OVERLOADED] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M)
+  expect(saved?.nextAt).toBe(4 * M) // saved, as schedule() saves: a reload keeps it
+  expect((await stateNow($)).session.nextBeat).toBe('in 1m')
+  expect((await draw($, row('r1'))).join(' ')).toContain('1m')
+})
+
+test('a schedule that throws before it arms a timer tries again a minute later, rather than leaving none', async ($: Engine, on: On) => {
+  const { clock, forks, breakUsage, fixUsage } = await setup($, on)
+  await cmd($, 'on')
+  breakUsage() // reading the lifetime fails as the turn ends
+  await $.turn.complete(turn)
+  fixUsage()
+  await clock.advance(IDLE + STEP)
+  expect(forks).toEqual([IDLE])
 })
 
 test('a five-minute cache a short sleep let lapse, short of the late mark, is cold too', async ($: Engine, on: On) => {

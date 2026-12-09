@@ -296,7 +296,7 @@ cachebeat turns itself off for the session when:
 
 If the cache goes cold before a beat reaches it, as when your computer sleeps, cachebeat waits and starts beating again on your next message. Set **Cache gone cold** to stop to have it turn off instead.
 
-A beat that fails the way Claude Code retries its own requests (no response, an overloaded or failing server, a timeout) is tried again a minute later, up to three times; after that, beats wait for your next message. One the API refuses as a bad request waits for your next message too, which sends a new one.
+A beat that fails the way Claude Code retries its own requests (no response, an overloaded or failing server, a timeout) is tried again a minute later, or sooner if the cache would lapse before then, up to three times; after that, beats wait for your next message. If the cache lapses while the API keeps failing, cachebeat says the failure was why. One the API refuses as a bad request waits for your next message too, which sends a new one.
 
 It tells you why, the way you chose under **Alerts**, with the cause when Claude Code names one (expired, evicted by the server, or a change to the prompt). A beat that finds the cache gone wrote it again. If how long your cache lasts has changed since (usage credits started paying, say, or a setting changed), beats follow it, every 4 minutes on auto for a five-minute cache, and cachebeat says so. Otherwise the cache was likely evicted, and beats go on; a second miss in a row makes beats wait for your next message, on auto or on an interval of your own. Beats never come more often because of a miss. **Cache gone cold** set to stop turns it off at the first miss instead.
 

@@ -204,6 +204,26 @@ test('a timer beat and /cachebeat now that both enter while the first is parked 
   expect(forks.length).toBe(2) // and the next beat counts from the one that went
 })
 
+test('a timer beat dropped for /cachebeat now\'s claim is not lost when that beat throws: the next try comes a minute on', async ($: Engine, on: On) => {
+  const world: World = { settings: { interval: 3 } }
+  const { clock, forks, holdNow } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * M)
+  let release!: () => void
+  holdNow(new Promise<void>(r => (release = r)))
+  const manual = cmd($, 'now') // holds the claim, parked on the time
+  await clock.settle()
+  await clock.advance(M) // the timer's beat comes due, finds the claim, and its chain ends
+  world.modelError = 'no model'
+  release()
+  await expect(manual).rejects.toThrow() // the manual beat throws before its fork
+  world.modelError = undefined
+  expect((await stateNow($)).session.nextBeat).toBe('in 1m') // not "due now" forever
+  await clock.advance(RETRY)
+  expect(forks).toEqual([4 * M])
+})
+
 test('a beat that fails before its fork leaves the next one free to go', async ($: Engine, on: On) => {
   const world: World = { settings: { interval: 3 } }
   const { clock, forks } = await setup($, on, world)

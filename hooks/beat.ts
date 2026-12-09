@@ -9,7 +9,7 @@ import { usageName } from './status'
 import { beatAdd } from './stats'
 import { logs, tell, toasts } from './alerts'
 import { countDay } from './records'
-import { armStep, MAX_TTL, pause, RETRY, schedule, STEP, stop } from './scheduler'
+import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { firstOrNext } from './text'
 import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
@@ -70,6 +70,7 @@ async function beat($: EngineInterface): Promise<string> {
   // parked would otherwise both pass, as `beating` is set only when the fork starts
   if (rt.beatClaimed) return 'a beat is on its way; the next counts from it'
   rt.beatClaimed = true
+  const call = rt.scheduling // a schedule() begun after this one owns the timer
   let isHeld = true
   // the claim ends when the fork is answered, before the answered branches schedule the next beat (a request sent
   // meanwhile whose timer came due must not be dropped by it), or at any earlier exit, a throw included. Once
@@ -81,9 +82,22 @@ async function beat($: EngineInterface): Promise<string> {
   }
   try {
     return await beatChecked($, release)
+  } catch (err) {
+    // a beat that throws arms nothing, and a timer's beat dropped for its claim ended that chain: unless a newer
+    // schedule() began meanwhile, the next try is armed here, a minute on (a timer's step check sees the newer call, and
+    // arms no second)
+    if (call === rt.scheduling && rt.s.enabled) await retryAfterThrow($)
+    throw err
   } finally {
     release()
   }
+}
+
+/** Arms the next try after a beat that threw; never throws itself (a schedule() that throws arms its own retry). */
+async function retryAfterThrow($: EngineInterface) {
+  try {
+    if (await scheduleRetry($) === 'lapses') await schedule($)
+  } catch { /* schedule() armed a retry of its own */ }
 }
 
 /** A beat that holds the claim: `release` ends it. */
@@ -109,15 +123,18 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // for nothing. One guessed from usage crossing into credits may be wrong, and the beat is what tells
   const mayBeCold = isLate || !outlives || rt.isTtlSet
   if (since >= MAX_TTL || (mayBeCold && viewOf(cacheFacts(null), now).state === 'cold')) {
-    const said = `the cache went cold (${fmt(since)} since it was last read)`
+    // failed beats since the last read: the API's failure is why it went cold, not a late or missing beat
+    const isFailing = rt.retries > 0 && rt.lastFailure !== null
+    const said = isFailing ? `beats kept failing (${rt.lastFailure}) until the cache went cold (${fmt(since)} since it was last read)`
+      : `the cache went cold (${fmt(since)} since it was last read)`
     // asked for by hand with beating off (/cachebeat now): nothing to pause or stop
     if (!rt.s.enabled) return `${said}; no beat sent`
     // every on-time beat would find it so: no beat is sent, and waiting for the next turn would only meet it again
-    if (outlives && !isLate && since < MAX_TTL) {
+    if (outlives && !isLate && since < MAX_TTL && !isFailing) {
       return end(outlivesText())
     }
     if (rt.cfg.onCold === 'stop') return end(said)
-    await pause($, COLD, said)
+    await pause($, isFailing ? FAILING : COLD, said)
     return `beats wait for your next turn: ${said}`
   }
   const { rateLimits } = await $.session.usage()
@@ -177,21 +194,18 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       return `beats wait for your next turn: ${action.said}`
     case 'retry': {
       if (rt.s.enabled) rt.retries++
+      rt.lastFailure = action.label
       // a request sent meanwhile warmed the cache: no retry, the next beat counts from it. That request's own schedule() may
       // have come due while this beat was on its way, and the guard above dropped the beat it brought: set it again here
       const isWarmedSince = rt.s.lastWarm !== warmedAt
       if (rt.s.enabled && !rt.stepping) {
         if (isWarmedSince) await schedule($)
-        else {
-          const call = rt.scheduling
-          const at = await $.clock.now()
-          if (call === rt.scheduling) {
-            // its own call number, so a step check parked in an await on an older chain ends instead of running on beside it
-            const mine = ++rt.scheduling
-            rt.timer?.cancel()
-            rt.s.nextAt = at + RETRY
-            armStep($, mine, at)
-          }
+        else if (await scheduleRetry($) === 'lapses') {
+          // no try is left before the cache lapses: the API's failure is why, said as such
+          const said = `${action.label}, and the cache lapses before another try`
+          if (rt.cfg.onCold === 'stop') return end(said)
+          await pause($, FAILING, said)
+          return `beats wait for your next turn: ${said}`
         }
       }
       const then = !rt.s.enabled ? 'not retried while off' : isWarmedSince ? 'a request since keeps it warm' : 'retrying in a minute'

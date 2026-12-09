@@ -49,6 +49,7 @@ export const coldText = (view: CacheView) => (view.coldBecause === 'model' ? 'co
  */
 export const warmFrom = (at: number) => {
   rt.retries = 0
+  rt.retryAt = null
   rt.s.lastWarm = Math.max(rt.s.lastWarm ?? at, at)
 }
 
