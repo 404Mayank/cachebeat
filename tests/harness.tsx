@@ -83,9 +83,11 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('store.keys', () => ({ value: [...store.keys()] }) as never)
   on('store.delete', (_$, e) => (store.delete(e.key), { value: undefined }) as never)
   on('session.id', () => ({ value: world.id ?? 's1' }) as never)
-  let isFull = false // the store refuses a conversation's record, as one over its size limit does
+  // the store refuses a conversation's record, or every write, as one over its size limit does; or one key's next write
+  let full: 'records' | 'all' | null = null
+  const refusing = new Set<string>()
   on('store.set', (_$, e) => {
-    if (isFull && e.key.startsWith('session:')) throw new Error('the store is full')
+    if (refusing.delete(e.key) || full === 'all' || (full === 'records' && e.key.startsWith('session:'))) throw new Error('the store is full')
     return (store.set(e.key, JSON.parse(JSON.stringify(e.value))), { value: undefined }) as never
   })
   const forks: number[] = []
@@ -190,7 +192,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
-    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: () => (isFull = true), store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
   }

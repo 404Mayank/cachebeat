@@ -249,6 +249,26 @@ test('records not written for 30 days are dropped as a session starts', async ($
   expect([...store.keys()].filter(k => k !== 'settings').sort()).toEqual(['customs', 'prunedAt', 'session:recent'])
 })
 
+test('a store too full for any write still has its old records pruned, and the session starts', async ($: Engine, on: On) => {
+  const { start, store, logs, specs, fillStore } = await setup($, on, { isStartLeft: true, stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY } } })
+  fillStore('all') // every write is refused; a delete goes through
+  await start()
+  expect(specs.length).toBe(2)
+  expect(store.has('session:old')).toBe(false)
+  expect(store.has('session:recent')).toBe(true)
+  expect(store.has('prunedAt')).toBe(false) // written last, so a refusal costs only another pass at the next start
+  expect(logs.filter(l => l.includes('pruning'))).toHaveLength(1) // to the debug log
+})
+
+test("a conversation's record refused once is written after pruning the old records", async ($: Engine, on: On) => {
+  const { store, logs, refuseOnce } = await setup($, on, { stored: { prunedAt: 0, 'session:old': { ...on2, at: -31 * DAY } } })
+  refuseOnce('session:s1')
+  await cmd($, 'on')
+  expect(store.get('session:s1')).toMatchObject({ enabled: true })
+  expect(store.has('session:old')).toBe(false) // pruned to make room, though the day's pruning had run
+  expect(logs.some(l => l.includes("can't be written"))).toBe(false)
+})
+
 test('records are pruned at most once a day', async ($: Engine, on: On) => {
   const { store } = await setup($, on, { stored: { prunedAt: -12 * 60 * M, 'session:old': { ...on2, at: -31 * DAY } } })
   expect(store.has('session:old')).toBe(true) // kept until the next day's start

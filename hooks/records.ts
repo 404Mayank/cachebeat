@@ -64,7 +64,7 @@ export async function keepRecord($: EngineInterface) {
     ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
   }
   // in order: two saves close together would otherwise race, and the earlier could land last
-  const writing = rt.keeping.then(async () => $.store.set(key, { v: 1, at: await $.clock.now(), ...record }))
+  const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
   rt.keeping = writing.catch(() => undefined)
   // a store that can't take the record (it is over its size limit) costs the record and Stats, and no more: beating goes on
   try {
@@ -75,16 +75,39 @@ export async function keepRecord($: EngineInterface) {
   }
 }
 
-/** Drops the records of conversations not written for 30 days, at most once a day: each read goes through the store's whole file. */
-export async function pruneRecords($: EngineInterface) {
-  const now = await $.clock.now()
-  const last = await $.store.get('prunedAt')
-  if (typeof last === 'number' && now - last < DAY) return
-  await $.store.set('prunedAt', now)
-  for (const key of await $.store.keys()) {
-    if (!key.startsWith('session:')) continue
-    const value = await $.store.get(key)
-    if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
+/**
+ * Writes `key`, and once more after dropping the records past 30 days if the store refused it: a store over its size
+ * limit, or a lock not got in time. A second refusal rejects.
+ */
+export async function storeSet($: EngineInterface, key: string, value: unknown) {
+  try {
+    await $.store.set(key, value)
+  } catch {
+    await pruneRecords($, true)
+    await $.store.set(key, value)
+  }
+}
+
+/**
+ * Drops the records of conversations not written for 30 days, at most once a day (each read goes through the store's
+ * whole file), or now when `isForced` (a write was refused). Deletes first and stamps `prunedAt` last: a full store
+ * refuses the stamp, never the deletes that make room. It never throws: it runs at the end of a session's start.
+ */
+export async function pruneRecords($: EngineInterface, isForced = false) {
+  try {
+    const now = await $.clock.now()
+    if (!isForced) {
+      const last = await $.store.get('prunedAt')
+      if (typeof last === 'number' && now - last < DAY) return
+    }
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith('session:')) continue
+      const value = await $.store.get(key)
+      if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
+    }
+    await $.store.set('prunedAt', now)
+  } catch (err) {
+    $.ui.log(`cachebeat: pruning old records: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
   }
 }
 
