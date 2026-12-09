@@ -119,12 +119,6 @@ const isSet = (v: string | undefined) => v !== undefined && /^(1|true|yes|on)$/i
 const chosen = (v: unknown) => (v === '5m' || v === '1h' ? v : undefined)
 
 /**
- * The lifetime Claude Code reports for the main conversation's cache: absent before its first response, and from older
- * versions, which report none (spelled out here, so the oldest supported version type-checks too).
- */
-const reportedTtl = (usage: object) => chosen((usage as { promptCache?: { ttl?: unknown } }).promptCache?.ttl)
-
-/**
  * The main conversation's cache lifetime, as Claude Code picks it: the first of the variables and the setting that
  * choose one (code.claude.com/docs/en/prompt-caching), else the lifetime Claude Code reports, else the usage windows of a
  * subscription, else the lifetime this conversation's responses last showed. Unknown when none of these tells it: the
@@ -141,8 +135,7 @@ async function ttlOf($: EngineInterface): Promise<Ttl | 'unknown'> {
   if (fromSettings) return fromSettings
   if (isSet(await $.env.get('ENABLE_PROMPT_CACHING_1H'))) return '1h'
   const usage = await $.session.usage()
-  const reported = reportedTtl(usage)
-  if (reported) return reported
+  if (usage.promptCache) return usage.promptCache.ttl // Claude Code's own: absent before the first response
   // rate-limit windows are reported on a subscription alone; one used up means usage credits are paying.
   // Credits are a guess from a window at 100%, so a beat is what tells
   const { rateLimits } = usage
@@ -162,17 +155,7 @@ async function readTtl($: EngineInterface) {
   if (found !== 'unknown') ttl = found
 }
 
-/**
- * The lifetime a response of the main conversation showed: as Claude Code reports it, else as its cache write was made
- * (absent where no write named one). Kept in the conversation's record, for a new process to read before its own first response.
- */
-async function seenTtlOf($: EngineInterface, usage: { ephemeral_1h_input_tokens?: number; ephemeral_5m_input_tokens?: number }): Promise<Ttl | null> {
-  const reported = reportedTtl(await $.session.usage())
-  if (reported) return reported
-  if ((usage.ephemeral_1h_input_tokens ?? 0) > 0) return '1h'
-  if ((usage.ephemeral_5m_input_tokens ?? 0) > 0) return '5m'
-  return null
-}
+
 
 /**
  * How long Claude Code's questions in the terminal wait before they auto-continue, in ms; null when they don't. As it reads it:
@@ -1850,7 +1833,8 @@ export const register: Register = on => {
         cached = got + wrote
         markWarm(sentAt, e.model)
         s.turnAt = sentAt
-        s.seenTtl = (await seenTtlOf($, r.usage)) ?? s.seenTtl
+        // the lifetime it was cached for, kept in the record for a new process to read before its own first response
+        s.seenTtl = (await $.session.usage()).promptCache?.ttl ?? s.seenTtl
         isTurnWarmed = true
         if (isFirstStep) await countKept($, e.model, got, wasCached, sentAt)
         isFirstStep = false

@@ -4831,28 +4831,21 @@ test('a beat\'s cost and a kept turn\'s re-cache avoided are whole tokens', () =
 // new process, the conversation resumed. Before that process's first response it reads no usage windows and no lifetime
 const RESTORED = { ...on2, enabled: false, ttl: '1h', turnAt: 0 } // the record the process before wrote: its last request at 0
 
-test('a request keeps the lifetime its cache was written for, and when it was sent, in the conversation\'s record', async ($: Engine, on: On) => {
-  const { clock, store, reads } = await setup($, on, { isSubscription: false })
-  expect((await stateNow($)).cache.ttl).toBe('unknown') // no usage windows, no report, no record: nothing says
-  await $.turn.start({ text: 'hi', turnId: 't' })
-  await clock.advance(2 * M)
-  reads.push({ ...usage(0, 90_000), ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 90_000 } as never)
-  await step($, 't', 0)
-  await $.turn.complete(turn)
-  expect(store.get('session:s1')).toMatchObject({ ttl: '1h', turnAt: 2 * M })
-  expect((await stateNow($)).cache).toMatchObject({ state: 'warm', ttl: '1h' })
-})
-
-test('Claude Code\'s own report of the lifetime goes into the record too', async ($: Engine, on: On) => {
-  const world: World = { isSubscription: false }
-  const { clock, store } = await setup($, on, world)
-  await $.turn.start({ text: 'hi', turnId: 't' })
-  world.promptCache = { ttl: '5m' }
-  await clock.advance(M)
-  await step($, 't', 0) // the stub's write names no lifetime: the report is what tells
-  await $.turn.complete(turn)
-  expect(store.get('session:s1')).toMatchObject({ ttl: '5m', turnAt: M })
-})
+for (const life of ['1h', '5m'] as const) {
+  test(`a request keeps the lifetime Claude Code reports for it (${life}), and when it was sent, in the conversation's record`, async ($: Engine, on: On) => {
+    const world: World = { isSubscription: false }
+    const { clock, store } = await setup($, on, world)
+    expect((await stateNow($)).cache.ttl).toBe('unknown') // no usage windows, no report, no record: nothing says
+    await $.turn.start({ text: 'hi', turnId: 't' })
+    await clock.advance(2 * M)
+    world.promptCache = { ttl: life } // reported once the response is in
+    await step($, 't', 0)
+    await $.turn.complete(turn)
+    expect(store.get('session:s1')).toMatchObject({ ttl: life, turnAt: 2 * M })
+    world.promptCache = undefined // a new process before its first response: the record is what tells
+    expect((await stateNow($)).cache).toMatchObject({ state: 'warm', ttl: life })
+  })
+}
 
 test('a new process before its first response reads the lifetime from the record: 6 minutes on, the cache is warm and the guard lets the message through', async ($: Engine, on: On) => {
   const { clock, questions, sent } = await setup($, on, { isSubscription: false, contextTokens: 315_000, chat: CHAT, stored: { 'session:s1': RESTORED } })
