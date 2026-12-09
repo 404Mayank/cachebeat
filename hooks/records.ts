@@ -8,7 +8,7 @@ import { fmt, isObject } from './settings'
 import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
 import type { ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
-import type { StatsFacts } from './stats'
+import type { Split, StatsFacts } from './stats'
 import { fireAndForget, tell } from './alerts'
 import { clockText, PAUSED_WITH } from './text'
 import { chosen, lifetime, readTtl } from './ttl'
@@ -200,12 +200,12 @@ export async function statsFacts($: EngineInterface): Promise<StatsFacts> {
  * re-cache it avoided. That is so when beats ran since the last request, it read what that one cached, and it came later
  * than the cache would have lasted from the turn before: counted from that turn's end, which can only miss a kept turn.
  */
-export async function countKept($: EngineInterface, model: string, got: number, wasCached: number, sentAt: number) {
+export async function countKept($: EngineInterface, model: string, got: number, wasCached: number, sentAt: number, split?: Split | null) {
   const since = rt.beatsSince
   rt.beatsSince = 0
   if (since === 0 || rt.s.lastReal === null || wasCached === 0 || got + MISSED < wasCached) return
   if (sentAt - rt.s.lastReal <= TTL_MS[lifetime()]) return
-  await countDay($, keptAdd(model, lifetime(), got))
+  await countDay($, keptAdd(model, lifetime(), got, split))
 }
 
 /** Adds to today's counts in this conversation's record, which the next save writes. */

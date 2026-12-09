@@ -45,6 +45,19 @@ test('a turn that comes back to a cache only beats kept warm is counted, with th
   expect(days[dayKey(110 * M)]).toMatchObject({ beats: 2, kept: 1, avoided: 90_000 * (2 - 0.05) })
 })
 
+test("a kept turn's avoided write is weighed by its own write split: five-minute writes at 1.25, not the hour's 2", async ($: Engine, on: On) => {
+  const { clock, store, reads } = await setup($, on)
+  await cmd($, 'on')
+  await stepped($, 't1')
+  await clock.advance(110 * M)
+  reads.push({ ...usage(90_000, 0), ephemeral_5m_input_tokens: 300, ephemeral_1h_input_tokens: 100 } as ReturnType<typeof usage>)
+  await $.turn.start({ text: 'back', turnId: 't2' })
+  await step($, 't2', 0)
+  const days = (store.get('session:s1') as { stats: Record<string, ReturnType<typeof emptyDay>> }).stats
+  expect(days[dayKey(110 * M)]).toMatchObject({ kept: 1, avoided: Math.round(90_000 * ((300 * 1.25 + 100 * 2) / 400 - 0.05)) })
+  expect(keptAdd('claude-opus-5-5', '1h', 1000, { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }).avoided).toBe(1_950) // nothing written: the lifetime's
+})
+
 test('a turn the cache would have reached without the beats is not counted as kept', async ($: Engine, on: On) => {
   const { clock, store } = await setup($, on)
   await cmd($, 'on')

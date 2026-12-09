@@ -207,7 +207,7 @@ export function lifecycleHooks(on: On) {
         // process to read before its own first response, and read by ttlOf under Claude Code's own report
         rt.s.seenTtl = splitTtl(r.usage) ?? (await $.session.usage()).promptCache?.ttl ?? rt.s.seenTtl
         rt.isTurnWarmed = true
-        if (rt.isFirstStep) await countKept($, e.model, got, wasCached, sentAt)
+        if (rt.isFirstStep) await countKept($, e.model, got, wasCached, sentAt, r.usage)
         rt.isFirstStep = false
       }
       await schedule($)

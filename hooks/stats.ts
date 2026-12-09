@@ -56,10 +56,21 @@ export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, is
   return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(cost), common: !w.isListed }
 }
 
-/** What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. */
-export function keptAdd(model: string, ttl: Ttl, read: number) {
+/** A main request's cache writes by lifetime (`TurnUsage`'s split); a fork's usage has none. */
+export type Split = { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+
+/**
+ * What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. The
+ * write it avoided is weighed as the turn's own writes were split between the lifetimes, when it names the split; else
+ * at the cache's lifetime.
+ */
+export function keptAdd(model: string, ttl: Ttl, read: number, split?: Split | null) {
   const w = weighOf(model, ttl)
-  return { kept: 1, avoided: Math.round(read * (w.write - w.read)), common: !w.isListed }
+  const r = ratiosOf(model)
+  const five = split?.ephemeral_5m_input_tokens ?? 0
+  const hour = split?.ephemeral_1h_input_tokens ?? 0
+  const write = five + hour > 0 ? (five * r.write5m + hour * r.write1h) / (five + hour) : w.write
+  return { kept: 1, avoided: Math.round(read * (write - w.read)), common: !w.isListed }
 }
 
 /** A stored `stats` value as days: the numbers it holds, and nothing it can't use. */
