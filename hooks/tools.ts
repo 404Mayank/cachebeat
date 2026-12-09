@@ -1,10 +1,9 @@
 // The tools Claude calls to read and change cachebeat: their specs, drawn from the pane's rows so a
 // range is written once, and the reading of a `set` call's input.
 import type { ToolSpec } from 'claude-code'
-import type { BeatSettings } from '../types'
-import { shown } from './pane'
+import type { BeatSettings, Section } from '../types'
 import type { Reader, Value } from './settings'
-import { AUTO, DEFAULTS, HEX_KEYS, accept, isObject, minutesText, parseDuration, rowOf } from './settings'
+import { AUTO, DEFAULTS, HEX_KEYS, accept, isObject, minutesText, parseDuration, rowOf, shown } from './settings'
 
 /** Each setting, for the model; the unit and range are added from its reader. */
 const ABOUT: Record<keyof BeatSettings, string> = {
@@ -86,8 +85,7 @@ const either = (choices: string[]) =>
 const object = (properties: Record<string, unknown>) => ({ type: 'object', properties, additionalProperties: false })
 
 /** What `state`'s `only` names. */
-export const SECTIONS = ['context', 'cache', 'session', 'settings'] as const
-export type Section = (typeof SECTIONS)[number]
+const SECTIONS: readonly Section[] = ['context', 'cache', 'session', 'settings']
 
 export const STATE: ToolSpec = {
   name: 'state',

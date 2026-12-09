@@ -1,7 +1,7 @@
 // The Stats page's counts and rows: pure, no `$`. Figures are in input-token equivalents: tokens weighed by the model's cache ratios.
 import type { Day, Days, Ttl } from '../types'
 import { ratiosOf } from './prices'
-import { tokens } from './settings'
+import { plural, tokens } from './settings'
 
 export const DAYS = 30 // a day older than this is dropped
 
@@ -38,7 +38,7 @@ export function addTo(days: Days, now: number, add: Partial<Omit<Day, 'common'>>
 }
 
 /** The model's weights for a cache of this lifetime: a read, a write, and whether they are the model's own. */
-export function weighOf(model: string, ttl: Ttl) {
+function weighOf(model: string, ttl: Ttl) {
   const r = ratiosOf(model)
   return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, isListed: r.isListed }
 }
@@ -88,7 +88,7 @@ export function sumOf(lists: readonly Days[], keys: ReadonlySet<string>): Day {
 }
 
 /** The last `n` days' keys, today first. */
-export const lastDays = (now: number, n: number) => new Set(Array.from({ length: n }, (_, i) => dayAgo(now, i)))
+const lastDays = (now: number, n: number) => new Set(Array.from({ length: n }, (_, i) => dayAgo(now, i)))
 
 /** What the page draws: four spans, and the beats of each of the last 30 days, oldest first. */
 export type StatsFacts = {
@@ -121,8 +121,6 @@ export const stripOf = (beats: readonly number[]) => {
   const top = Math.max(0, ...beats)
   return beats.map(n => (n <= 0 ? '·' : BLOCKS[Math.min(BLOCKS.length - 1, Math.ceil((n / top) * BLOCKS.length) - 1)]!)).join('')
 }
-
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** The 30 days in a line, for /cachebeat stats where no page draws. */
 export const statsText = (f: StatsFacts) =>

@@ -2,7 +2,7 @@ import type { Elements, RenderElement } from 'claude-code'
 import type { BeatSettings, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
 import type { Preview, Row, Span, Value } from './settings'
-import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, spans, tokens } from './settings'
+import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
 import { STATUS_NOTE, statusRows } from './status'
 import type { StatusFacts } from './status'
 import { statsLines } from './stats'
@@ -90,9 +90,6 @@ export function statusText(s: BeatSettings, beats: number, read: number | null, 
   if (remaining) text += ` · ${remaining}`
   return text
 }
-
-/** A value as its row shows it. */
-export const shown = (row: Row, v: Value, s: BeatSettings) => (row.fmt ? row.fmt(v, s) : String(v))
 
 function preview(els: Els, s: BeatSettings, kind: Preview, tick: number) {
   const { Box, Text } = els

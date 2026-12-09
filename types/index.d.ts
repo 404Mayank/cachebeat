@@ -43,6 +43,9 @@ export type Day = {
 /** Days by local date, `2026-11-23`: at most the last 30. */
 export type Days = Record<string, Day>
 
+/** A section of what the `state` tool reads, as its `only` names it. */
+export type Section = 'context' | 'cache' | 'session' | 'settings'
+
 /** How long the main conversation's prompt cache lives. */
 export type Ttl = '5m' | '1h'
 
@@ -106,7 +109,7 @@ export type PanePage = { tab: string; picker: keyof BeatSettings | null }
 declare module 'claude-code' {
   /** The tools this plugin registers, as the model calls them; `parseSet` checks every value. */
   interface McpToolInputs {
-    mcp__cachebeat__state: Record<string, never>
+    mcp__cachebeat__state: { only?: readonly Section[] } // the sections to read; none named: all of them
     mcp__cachebeat__set: {
       session?: { enabled?: boolean; keepAliveMinutes?: number | null; coldGuard?: boolean | null }
       settings?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // null resets to the default

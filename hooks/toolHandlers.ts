@@ -1,7 +1,7 @@
 // The tools Claude calls, as this session answers them: `state` reads cachebeat and the context, `set` changes it.
 // Their specs and the reading of their input are tools.ts's; the Status page draws from the same figures.
 import type { EngineInterface, On } from 'claude-code'
-import type { BeatSettings } from '../types'
+import type { BeatSettings, Section } from '../types'
 import type { CacheView } from './cache'
 import { changed, DEFAULTS, fmt } from './settings'
 import { ratiosOf } from './prices'
@@ -9,7 +9,7 @@ import { MIN, RESUMED, rt } from './runtime'
 import type { StatusFacts } from './status'
 import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
-import type { Section, SetChange } from './tools'
+import type { SetChange } from './tools'
 import { changeSettings, syncSettings } from './config'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'

@@ -1,8 +1,8 @@
 // `/cachebeat` and its words: what each does, and the line it answers with.
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings } from '../types'
-import { cut, shown } from './pane'
-import { AUTO, fmt, parseDuration, parseMinutes, rowOf } from './settings'
+import { cut } from './pane'
+import { AUTO, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'

@@ -72,7 +72,7 @@ const nearest = (model: string): Rates | undefined => {
 }
 
 /** What a cached token costs next to an input token: a read, a five-minute write and a one-hour write. */
-export type Ratios = { read: number; write5m: number; write1h: number; isListed: boolean }
+type Ratios = { read: number; write5m: number; write1h: number; isListed: boolean }
 
 /**
  * The model's cache ratios to its input price. A model the table lacks takes its family's nearest older one's, or the

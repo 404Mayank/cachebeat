@@ -84,18 +84,18 @@ export function normalize(stored: unknown): BeatSettings {
   return s as BeatSettings
 }
 
-export const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
+const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
 /** A frame's time: a named speed's, or the milliseconds typed in. */
 export const frameMs = (look: Look) => (typeof look.speed === 'number' ? look.speed : FRAME_MS[look.speed])
 
 // theme keys with a shimmer pair in Claude Code's themes, so they follow the active theme
-export const THEME_COLORS = ['claude', 'permission', 'warning', 'fastMode', 'inactive'] as const
+const THEME_COLORS = ['claude', 'permission', 'warning', 'fastMode', 'inactive'] as const
 // drawn as hex, a raw color every surface takes; the highlight is a lighter shade
 const PRESETS: Record<string, string> = {
   red: '#e5534b', magenta: '#c678dd', yellow: '#e5c07b', green: '#98c379', cyan: '#56b6c2', white: '#d7d7d7',
 }
-export const PRESET_COLORS = Object.keys(PRESETS)
-export const COLORS = ['dim', ...THEME_COLORS, ...PRESET_COLORS, 'custom']
+const PRESET_COLORS = Object.keys(PRESETS)
+const COLORS = ['dim', ...THEME_COLORS, ...PRESET_COLORS, 'custom']
 
 const lighten = (hex: string) => {
   const n = parseInt(hex.slice(1), 16)
@@ -112,7 +112,7 @@ export type Span = { text: string; color?: string; dim: boolean }
 type Tone = { color?: string; dim: boolean }
 
 /** The color's resting tone and its highlight: the theme's shimmer, a bright preset, a lighter hex. */
-export function tones(s: Look): { base: Tone; hi: Tone } {
+function tones(s: Look): { base: Tone; hi: Tone } {
   const c = s.color
   if (c === 'dim') return { base: { dim: true }, hi: { dim: false } }
   if ((THEME_COLORS as readonly string[]).includes(c)) return { base: { color: c, dim: false }, hi: { color: `${c}Shimmer`, dim: false } }
@@ -174,8 +174,10 @@ export function spans(text: string, s: Look, tick: number, lit: boolean): Span[]
   return out
 }
 
-/** Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. */
-/** `text` writes a value as the reader reads it back exactly: what the menu's custom field is filled with. */
+/**
+ * Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. `text`
+ * writes a value as the reader reads it back exactly: what the menu's custom field is filled with.
+ */
 export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number; text: (n: number) => string }
 
 /**
@@ -233,7 +235,10 @@ export const parseDuration = Object.assign((text: string): number | undefined =>
 export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false, n => `${n}h`)
 export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true, n => `${n}%`)
 export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true, n => `${n}ms`)
-export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
+const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
+
+/** `3 beats`, `1 turn`. */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 /** 184000 → 184k, 1250000 → 1.3M. */
 export const tokens = (n: number) =>
@@ -258,6 +263,9 @@ export type Row = {
 
 export type Preview = 'heart' | 'status' | 'both'
 export type Tab = { id: string; title: string; rows: readonly Row[]; preview?: Preview }
+
+/** A value as its row shows it. */
+export const shown = (row: Row, v: Value, s: BeatSettings) => (row.fmt ? row.fmt(v, s) : String(v))
 
 const onOff = (v: Value) => (v ? 'on' : 'off')
 const ALERTS = ['none', 'log', 'toast', 'both']
@@ -434,14 +442,14 @@ export const rowOf = (key: keyof BeatSettings) => {
 /** A row Enter flips in place: two choices and no typed value. Any other opens its list. */
 export const isFlip = (row: Row) => row.values.length === 2 && !row.custom
 
-/**
- * `value` as `key` takes it, the way the pane does: one of the row's choices, or a custom value its
- * reader accepts (35000, or '35k'); a hex for the custom color. Undefined when it takes no such value.
- */
 /** The hex each color row takes when it is custom. */
 export const HEX_OF: Partial<Record<keyof BeatSettings, keyof BeatSettings>> = { heartColor: 'heartHex', lineColor: 'lineHex' }
 export const HEX_KEYS: readonly string[] = Object.values(HEX_OF)
 
+/**
+ * `value` as `key` takes it, the way the pane does: one of the row's choices, or a custom value its
+ * reader accepts (35000, or '35k'); a hex for the custom color. Undefined when it takes no such value.
+ */
 export function accept(key: string, value: unknown): Value | undefined {
   if (HEX_KEYS.includes(key)) return typeof value === 'string' && isHex(value) ? value.toLowerCase() : undefined
   const row = rowOf(key as keyof BeatSettings)?.row

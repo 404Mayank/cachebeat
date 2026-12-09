@@ -1,9 +1,9 @@
 // The heart's animations: each a loop it plays while armed and a blast it plays once a beat lands.
 // Frames are written as '|'-joined strings, as the bash previews they came from had them.
+import type { Timing } from '../types'
 
 /** `isEndless`: a loop with no resting frame, its motion running round (a scrolling line, an orbit). */
 export type Variant = { id: string; name: string; loop: string[]; blast: string[]; isEndless: boolean }
-export type Timing = 'linear' | 'lubdub'
 
 // padded with U+2800 (blank, but not whitespace a surface could collapse) so a frame keeps its width
 const pad = (frames: string) => frames.split('|').map(f => f.replaceAll(' ', '\u2800'))
