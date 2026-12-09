@@ -26,7 +26,7 @@ test('the settings pane: seven tabs (Status, Stats and five of settings), two ch
 
   await ui.press({ key: 'row:interval' }) // more: a list, its help above it
   expect(await buttons(ui, 'opt:')).toHaveLength(6)
-  expect(await ui.find({ type: 'Text', text: /^How long you're idle before a beat/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^The minutes you're idle before each beat/ })).toBeDefined()
   await ui.press({ key: 'opt:1' })
   expect(stored(store).interval).toBe(4)
   expect(await ui.find({ key: 'row:interval' })).toBeDefined() // back on the tab

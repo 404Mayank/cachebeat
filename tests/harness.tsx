@@ -44,6 +44,7 @@ export type World = {
   during?: (n: number) => Promise<void> // runs while beat n (from 1) is on its way: turn events can arrive meanwhile
   endGate?: Promise<void> // a session's end, beneath the plugin, waits for this: a hook further down that runs long
   modelError?: string // `session.model` throws this while it is set: a beat fails after its checks begin, before its fork
+  isFirstRun?: boolean // the store as a new install has it: the first-run line not yet said
 }
 
 export const setup = async ($: Engine, on: On, world: World = {}) => {
@@ -64,6 +65,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   })
   const clock = mock.clock(on)
   const store = new Map<string, unknown>(world.settings ? [['settings', { ...DEFAULTS, ...world.settings }]] : [])
+  if (!world.isFirstRun) store.set('introduced', true) // the first-run line was said before these tests' sessions
   if (world.folders) store.set('folders', world.folders)
   for (const [k, v] of Object.entries(world.stored ?? {})) store.set(k, v)
   // a key whose `nth` read from now answers once `until` resolves

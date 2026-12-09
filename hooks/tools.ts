@@ -44,7 +44,9 @@ const ABOUT: Record<keyof BeatSettings, string> = {
   onStop: 'How beating stopping on its own is announced.',
   notices: "How the other lines are announced: beats waiting for the user's next turn, resuming, skipping a small chat or going on, the next beat writing a new model's cache and doing it, beats every 4m once auto finds the cache lasts 5 minutes, a message sent on a cold cache, and the auto-continue warning.",
   autoContinueWarning: "At a session's start in the terminal, says (as notices says) when Claude Code's question auto-continue (askUserQuestionTimeout, or CLAUDE_AFK_TIMEOUT_MS) is shorter than coldGuardUnanswered's minutes, so an unanswered cold guard question closes and its message is sent at the auto-continue instead. Auto-continue doesn't run while Remote Control is on.",
-  onModelSwitch: "After /model while idle: wait for the user's next turn, or have the next beat write the new model's cache (a full cache write, the one that turn would make).",
+  onModelSwitch: "After /model while idle: wait for the user's next message, or have the next beat write the new model's cache (a full cache write, the one that message would make).",
+  reduceMotion: 'Holds the prompt heart and the turn line still: the heart is a glyph for its state (♥ beating, ♡ waiting for a message, ◌ paused, × stopped), and no animation or effect plays.',
+  coolHint: 'While beating is off, on a chat of coldGuardTokens or more, says once a session in the turn line (or as notices says, with the turn line off) when the cache goes cold in a few minutes, and how to keep it warm.',
 }
 
 const KEYS = Object.keys(ABOUT) as (keyof BeatSettings)[]

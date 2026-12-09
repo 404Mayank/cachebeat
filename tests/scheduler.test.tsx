@@ -146,7 +146,7 @@ test('Cache gone cold: a bad stored value falls back, the tool takes both, and t
   await cmd($, 'settings')
   const ui = await $.ui.mount(SETTINGS_PANE)
   await ui.press({ key: 'tab:limits' })
-  expect((await ui.find({ key: 'row:onCold' }))?.text).toMatch(/^Cache gone cold +start on your next message$/)
+  expect((await ui.find({ key: 'row:onCold' }))?.text).toMatch(/^If cache goes cold +beat again after your next message$/)
   await ui.press({ key: 'row:onCold' })
   expect(stored(store).onCold).toBe('stop')
   expect((await ui.find({ key: 'row:onCold' }))?.text).toContain('stop')

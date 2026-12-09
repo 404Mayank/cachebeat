@@ -1,9 +1,9 @@
 // What cachebeat draws in Claude Code's own rows: the tool calls' transcript lines, the turn line under the latest
 // turn's closing row, the heart on the hint row, and the desktop's band above the prompt.
 import { atom, read } from 'claude-code'
-import type { On, RenderElement } from 'claude-code'
+import type { EngineInterface, On, RenderElement } from 'claude-code'
 import type { BeatSettings, Folder, Pulse } from '../types'
-import { cells, loopIndex, slotText, slotWidths, statusFrame, variant } from './animations'
+import { cells, loopIndex, narrowAt, slotText, slotWidths, statusFrame, variant } from './animations'
 import { cut, paint } from './pane'
 import { DEFAULTS, glyphs, isLit, lookOf, spans } from './settings'
 import type { Span } from './settings'
@@ -20,8 +20,23 @@ const lineAtom = atom({ plugin: 'cachebeat', key: 'line' } as const, '')
 const settingsAtom = atom({ plugin: 'cachebeat', key: 'settings' } as const, DEFAULTS)
 const folderAtom = atom({ plugin: 'cachebeat', key: 'folder' } as const, { root: '', own: {} } as Folder)
 
-/** The heart as drawn now: the blast after a beat, the loop while armed, else the loop's first frame. */
-function heartFrame(c: BeatSettings, p: Pulse, f: number) {
+/**
+ * The heart under Reduce motion: a glyph for the state, never moving. ♥ while a beat is armed, ◌ while beats wait on
+ * something of their own (a pause, a small chat), ♡ while they wait for a message or a request, × once beating stopped.
+ */
+export function stateGlyph(p: Pulse) {
+  if (p === 'armed') return '♥'
+  if (p === 'hidden') return '×'
+  return rt.s.paused || rt.s.small ? '◌' : '♡'
+}
+
+/**
+ * The heart as drawn now: the blast after a beat, the loop while armed, else the loop's first frame. `isNarrow`: the
+ * terminal is too narrow for the animation, so one heart in one cell plays the loop's beat.
+ */
+function heartFrame(c: BeatSettings, p: Pulse, f: number, isNarrow = false) {
+  if (c.reduceMotion) return stateGlyph(p)
+  if (isNarrow) return c.heartAnimate && (p === 'armed' || rt.blast >= 0) ? statusFrame('beat', f, c.heartTiming) : '♡'
   const x = variant(c.variant)
   if (!c.heartAnimate) return x.loop[0]!
   if (rt.blast >= 0) return x.blast[rt.blast]!
@@ -33,7 +48,7 @@ function heartFrame(c: BeatSettings, p: Pulse, f: number) {
  * the heart's spans, then the rest's, and the cells the heart takes at its widest.
  */
 function liveLine(line: string, c: BeatSettings, p: Pulse, f: number): { head: Span[]; rest: Span[]; width: number } {
-  const look = lookOf(c, 'line')
+  const look = c.reduceMotion ? { ...lookOf(c, 'line'), animate: false } : lookOf(c, 'line')
   const isPlaying = look.animate && p === 'armed' && c.statusHeart !== 'off'
   const lead = /^[♥♡]/.test(line) ? line[0]! : ''
   const heart = lead && isPlaying ? statusFrame(c.statusHeart, f, look.timing) : lead
@@ -53,6 +68,25 @@ function liveLine(line: string, c: BeatSettings, p: Pulse, f: number): { head: S
   return { head, rest, width: cells(heart) }
 }
 
+/** The store key that says the first-run line was said: once per install. */
+export const INTRODUCED = 'introduced'
+
+/**
+ * The first session after install says, once, that cachebeat is there: with beating off nothing else would show it,
+ * and the cold guard, on from the start, may be the first thing of it anyone sees, hours later. Someone updating from
+ * an earlier version (settings saved, or another conversation's record) has met it already, and is told nothing.
+ */
+async function introduce($: EngineInterface) {
+  if (await $.store.get(INTRODUCED)) return
+  const id = await $.session.id()
+  const keys = await $.store.keys()
+  await $.store.set(INTRODUCED, true)
+  if (keys.some(k => k === 'settings' || k === 'folders' || (k.startsWith('session:') && k !== `session:${id}`))) return
+  const beating = rt.s.enabled ? 'beating is on here' : 'beating is off here (/cachebeat on keeps this session\'s cache warm while you\'re away)'
+  const guard = rt.s.guard ?? rt.cfg.coldGuard ? ' Its cold guard is on: it asks before a message goes to a cache that has gone cold.' : ''
+  $.ui.log(`cachebeat is installed: ${beating}.${guard} /cachebeat help lists the commands.`)
+}
+
 /** Spans in a row joined where they look alike, so a line draws as few runs of text as it can. */
 const joined = (list: Span[]) => list.reduce<Span[]>((out, sp) => {
   const last = out.at(-1)
@@ -63,6 +97,13 @@ const joined = (list: Span[]) => list.reduce<Span[]>((out, sp) => {
 
 /** What cachebeat draws in Claude Code: its tool rows, the turn line, the prompt heart and the desktop band. */
 export function renderHooks(on: On) {
+  // a session's start, after lifecycle.ts's own hook has loaded the settings and this session's state: the first-run line
+  on('session.start', { isInteractive: true }, async ($, e, next) => {
+    const r = await next(e)
+    await introduce($).catch(err => $.ui.log(`cachebeat: first-run line: ${String(err)}`, { to: 'debug' }))
+    return r
+  })
+
   // a call is one dim line in the transcript, and its answer, for the model alone, is not drawn. The engine's own row
   // carries the blank line above it, so a row drawn in its place adds it back: every tool row in the transcript has one
   on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__cachebeat__state' } }, async ($, e, next) => {
@@ -105,7 +146,7 @@ export function renderHooks(on: On) {
     const line = isLive ? await read($, lineAtom) : '' // one line, under the latest turn alone
     const c = await read($, settingsAtom)
     if (!line || c.statusLine === 'off') return next(e)
-    const moving = c.lineAnimate && (c.lineEffect !== 'steady' || c.statusHeart !== 'off')
+    const moving = c.lineAnimate && !c.reduceMotion && (c.lineEffect !== 'steady' || c.statusHeart !== 'off')
     const f = moving ? await read($, lineFrameAtom) : 0
     const p = moving ? await read($, pulse) : 'hidden'
     if (isLive && p === 'armed') animateLine($)
@@ -125,16 +166,20 @@ export function renderHooks(on: On) {
   // draws nothing added to the hint row: there the band above the prompt carries it
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
     const p = await read($, pulse)
-    if (e.surface === 'desktop' || p === 'hidden') return next(e)
+    if (e.surface === 'desktop') return next(e)
     const c = await read($, settingsAtom)
-    if (p === 'armed' && c.heartAnimate) animate($)
+    // off, no heart; under Reduce motion, a stop shows as × while the session's beats are on the count
+    if (p === 'hidden' && !(c.reduceMotion && rt.s.beats > 0)) return next(e)
+    if (p === 'armed' && c.heartAnimate && !c.reduceMotion) animate($)
     const f = await read($, frameAtom)
-    const heart = heartFrame(c, p, f)
-    // a space past the frame's own blank edge: the heart sits as far from the count as from the ' · ' before it
-    const count = c.showCount ? ` ×${rt.s.beats}` : ''
+    // too narrow a terminal for the animation on the hint line: one heart in one cell, so it is never cut off
+    const isNarrow = c.heartPlacement === 'tail' && e.viewport !== undefined && e.viewport.columns < narrowAt(variant(c.variant))
+    const heart = heartFrame(c, p, f, isNarrow)
+    // a space past the frame's own blank edge: the heart sits as far from the count as from the ' · ' before it. None before the first beat
+    const count = c.showCount && rt.s.beats > 0 ? ` ×${rt.s.beats}` : ''
     if (c.heartPlacement === 'tail') return next({ ...e, props: { ...e.props, tail: `${heart}${count}` } })
     const { Box, Text } = $.ui.resolve(e)
-    const look = p === 'waiting' ? [{ text: heart, dim: true }] : spans(heart, lookOf(c, 'heart'), f, isLit(heart))
+    const look = p !== 'armed' ? [{ text: heart, dim: true }] : spans(heart, c.reduceMotion ? { ...lookOf(c, 'heart'), animate: false } : lookOf(c, 'heart'), f, isLit(heart))
     return (
       <Box flexDirection="column">
         {await next(e)}
@@ -155,8 +200,8 @@ export function renderHooks(on: On) {
     const line = await read($, lineAtom)
     if (!rt.isStatusOnBand || !line || e.props.hasSurvey) return next(e)
     const p = await read($, pulse)
-    if (p === 'armed' && c.lineAnimate) animateLine($)
-    const f = c.lineAnimate ? await read($, lineFrameAtom) : 0
+    if (p === 'armed' && c.lineAnimate && !c.reduceMotion) animateLine($)
+    const f = c.lineAnimate && !c.reduceMotion ? await read($, lineFrameAtom) : 0
     const { Box, Text } = $.ui.resolve(e)
     // the band is shared: what the other mods and the engine draw on it stays, the line after it
     const below = await next(e)

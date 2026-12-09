@@ -77,6 +77,19 @@ export const variant = (id: string) => VARIANTS.find(x => x.id === id) ?? VARIAN
 export const cells = (frame: string) => [...frame.replaceAll('\ufe0e', '')].length
 
 /**
+ * The room Claude Code's own hint line can take before the heart, at its longest (a permission mode, its cycle key,
+ * the agents hint): about 80 cells. Past it the heart's tail is cut at the row's end.
+ */
+const HINT_ROOM = 80
+
+/**
+ * The terminal width under which the hint line's heart plays one heart in one cell instead of `x`, so it is never cut
+ * off: the hint's room, the animation's widest frame, and the beat count beside it. 89 columns for Classic, 99 for the
+ * line animations (ECG, Sine, …).
+ */
+export const narrowAt = (x: Variant) => HINT_ROOM + Math.max(...[...x.loop, ...x.blast].map(cells)) + 4
+
+/**
  * The loop's frame index at `tick`. Linear plays the loop evenly. Lub-dub plays it twice back to
  * back, then rests as long as one pass took: on the first frame, a heart at rest, or for an endless
  * loop, which has none and would only freeze, by a third pass at half speed.

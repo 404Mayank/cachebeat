@@ -98,6 +98,8 @@ export type BeatSettings = {
   notices: Alert
   autoContinueWarning: boolean // at a session's start, say when Claude Code's question auto-continue cuts the cold guard's send-after wait short
   onModelSwitch: 'wait' | 'warm' // after /model while idle: wait for the next turn, or have the next beat write the new model's cache
+  reduceMotion: boolean // the heart and the turn line hold still, the heart a glyph for its state: ♥ armed, ♡ waiting, ◌ paused, × stopped
+  coolHint: boolean // while beating is off, once a session, a hint in the turn line when the cache is about to go cold
 }
 
 /** A session's folder, and the settings it has of its own: those win over the ones for all folders there. */

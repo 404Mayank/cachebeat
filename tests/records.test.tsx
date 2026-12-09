@@ -241,7 +241,7 @@ test('records not written for 30 days are dropped as a session starts', async ($
     settings: { interval: 3 },
     stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY }, 'session:junk': 'x', customs: { interval: 7 } },
   })
-  expect([...store.keys()].filter(k => k !== 'settings').sort()).toEqual(['customs', 'prunedAt', 'session:recent'])
+  expect([...store.keys()].filter(k => k !== 'settings' && k !== 'introduced').sort()).toEqual(['customs', 'prunedAt', 'session:recent'])
 })
 
 test('records are pruned at most once a day', async ($: Engine, on: On) => {

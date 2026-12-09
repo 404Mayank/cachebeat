@@ -13,11 +13,11 @@ test('the heart rides the hint row as its dim tail: still while waiting, beating
   expect(tails.at(-1)).toBeUndefined()
   await cmd($, 'on')
   await draw($, HINT)
-  expect(tails.at(-1)).toBe(`${BEAT[0]} ×0`)
+  expect(tails.at(-1)).toBe(BEAT[0])
   await $.turn.complete(turn)
   await clock.advance(5 * TICK)
   await draw($, HINT)
-  expect(BEAT.map(f => `${f} ×0`)).toContain(tails.at(-1))
+  expect(BEAT).toContain(tails.at(-1))
 })
 
 test('the heart shows through a turn: still while a request is on its way or the turn is a conversation\'s first, beating once the turn goes quiet', async ($: Engine, on: On) => {
@@ -25,22 +25,22 @@ test('the heart shows through a turn: still while a request is on its way or the
   await cmd($, 'on')
   await $.turn.start({ text: 'hi', turnId: 't1' }) // the conversation's first turn: a beat would write what its next request won't read
   await draw($, WORKING)
-  expect(tails.at(-1)).toBe(`${BEAT[0]} ×0`)
+  expect(tails.at(-1)).toBe(BEAT[0])
   reads.push(usage(30_000, 14_000))
   await step($, 't1', 0)
   await clock.advance(10 * TICK)
   await draw($, WORKING)
-  expect(tails.at(-1)).toBe(`${BEAT[0]} ×0`) // its request has landed, and the first turn still waits for its end
+  expect(tails.at(-1)).toBe(BEAT[0]) // its request has landed, and the first turn still waits for its end
   await $.turn.complete({ ...turn, turnId: 't1' })
 
   await $.turn.start({ text: 'run the tests', turnId: 't2' })
   await draw($, WORKING)
-  expect(tails.at(-1)).toBe(`${BEAT[0]} ×0`) // a request on its way
+  expect(tails.at(-1)).toBe(BEAT[0]) // a request on its way
   reads.push(usage(20_000, 24_000)) // read short of the 44k cached: it sent the conversation anew
   await step($, 't2', 0)
   await clock.advance(10 * TICK)
   await draw($, WORKING)
-  expect(tails.at(-1)).toBe(`${BEAT[0]} ×0`) // beats wait for the turn's next request
+  expect(tails.at(-1)).toBe(BEAT[0]) // beats wait for the turn's next request
   reads.push(usage(44_000, 300))
   await step($, 't2', 1) // the tool ended and its request read what the last cached: a quiet stretch with its countdown armed
   const seen = new Set<string | undefined>()
@@ -50,7 +50,7 @@ test('the heart shows through a turn: still while a request is on its way or the
     await clock.advance(TICK)
   }
   expect(seen.size).toBeGreaterThan(1)
-  expect([...seen].every(t => BEAT.map(f => `${f} ×0`).includes(t!))).toBe(true)
+  expect([...seen].every(t => BEAT.includes(t!))).toBe(true)
 })
 
 test('off, no heart shows through a turn', async ($: Engine, on: On) => {
@@ -84,7 +84,7 @@ test('the variant picks the frames; the count can hide; still when not animated'
   await $.turn.complete(turn)
   await clock.advance(7 * TICK)
   await draw($, HINT)
-  expect(tails.at(-1)).toBe(`${variant('ecg').loop[0]} ×0`)
+  expect(tails.at(-1)).toBe(variant('ecg').loop[0])
 })
 
 test('a preset is drawn as hex, lit a lighter shade', () => {
@@ -101,7 +101,7 @@ test('on its own line the heart takes the color', async ($: Engine, on: On) => {
   expect(texts[0]?.text).toBe('engine')
   expect(BEAT).toContain(texts[1]?.text)
   expect(texts[1]?.props).toMatchObject({ color: 'claude' })
-  expect(texts[2]?.text).toBe(' ×0')
+  expect(texts[2]?.text).toBe('') // no ×0 before the first beat
 })
 
 test('on the desktop the band keeps its line through a turn', async ($: Engine, on: On) => {
@@ -159,7 +159,7 @@ test('on the desktop the band above the prompt carries the status line, and a be
   expect(logs.some(l => l.startsWith('♥ cache renewed'))).toBe(false)
   expect(await band()).toBe('♥ cache kept warm ×1 · next in 50m')
   await $.classic.PostModelSwitch(SWITCH)
-  expect(await band()).toBe('♥ cache kept warm ×1 · waits for your next turn')
+  expect(await band()).toBe('♥ cache kept warm ×1 · waits for your next message')
 })
 
 test('the status line\'s heart beats as one glyph by default, and its setting takes any animation or none', async ($: Engine, on: On) => {

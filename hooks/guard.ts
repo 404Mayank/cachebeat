@@ -1,7 +1,7 @@
 // The cold guard: asks before a message goes to a cache that has gone cold, and sends or drops it by the answer.
 import type { EngineInterface, On } from 'claude-code'
 import { TTL_MS } from './cache'
-import { fmt, parseDuration, secondsText, tokens } from './settings'
+import { fmt, parseDuration, plural, secondsText, tokens } from './settings'
 import { sameModel } from './prices'
 import { MIN, rt } from './runtime'
 import type { Asking } from './runtime'
@@ -67,6 +67,9 @@ const dropped = (why: string) => `cachebeat: not sent. ${why} Your message is ba
  */
 let askedAtSwitch: string | null = null
 
+/** The beat count the away line was last said at: a message sent again (dropped, then sent) says it once. */
+let awaySaidAt = -1
+
 /**
  * A message about to go to the cache the guard asked about, read again: a turn or a beat may have warmed it while the
  * question was open, and then it goes as any message does. Still cold, it is counted and said before it goes: said
@@ -124,6 +127,11 @@ export function guardHooks(on: On) {
   on('prompt.submit', async ($, e, next) => {
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || rt.busy) return next(e)
+    // back from a stretch in which beats ran, the person's first message hears what they did, in tokens
+    if (ASKED_ORIGINS.includes(e.origin.kind) && rt.beatsSince > 0 && rt.s.lastRead && awaySaidAt !== rt.s.beats) {
+      awaySaidAt = rt.s.beats
+      tell($, `while you were away, ${plural(rt.beatsSince, 'beat')} kept ${tokens(rt.s.lastRead)} tokens warm`)
+    }
     await syncSettings($)
     await readTtl($) // the lifetime the cache is judged by, as it is now
     const view = await cacheNow($)
