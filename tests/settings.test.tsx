@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { cells, loopIndex, previewFrame, variant, VARIANTS } from '../hooks/animations'
-import { DEFAULTS, durationText, EPISODE, fmt, lookOf, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, TABS } from '../hooks/settings'
+import { DEFAULTS, durationText, EPISODE, fmt, lookOf, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, TABS, tokens } from '../hooks/settings'
 import { cmd, M, SETTINGS_PANE, setup, stored } from './harness'
 
 test('fmt counts down by the minute, in hours past one', () => {
@@ -174,4 +174,9 @@ test('both flashes and flows at once: lit, the sweep dips to the resting tone', 
     { text: 'bcd', color: 'claude', dim: false },
     { text: 'efgh', color: 'claudeShimmer', dim: false },
   ])
+})
+
+test('tokens rounds first, then picks the unit: 999,600 is 1M, not 1000k', () => {
+  expect([0, 999, 1000, 1499, 1500, 184_000, 999_400, 999_600, 1_000_000, 1_250_000, 1_950_000].map(tokens))
+    .toEqual(['0', '999', '1k', '1k', '2k', '184k', '999k', '1M', '1M', '1.3M', '2M'])
 })
