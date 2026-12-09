@@ -1251,6 +1251,29 @@ test('a call with any bad value is refused whole, saying what each takes', async
   expect((await stateNow($)).session).toEqual({ ...FRESH, usageLimits: LIMITS })
 })
 
+test('a setting or a session key beside session, settings and folder is refused by name, not answered "no change"', async ($: Engine, on: On) => {
+  const { store } = await setup($, on)
+  const denied = async (args: Args) => (await call($, 'set', args)).deny
+  // as a model called it: the setting at the top level, its value a string
+  expect(await denied({ coldGuardTokens: '1000' }))
+    .toBe('nothing changed: coldGuardTokens is a setting: put it in settings (all folders) or folder (this folder), as settings.coldGuardTokens')
+  expect(await denied({ enabled: true, keepAliveMinutes: 30 }))
+    .toBe('nothing changed: enabled belongs in session, as session.enabled; keepAliveMinutes belongs in session, as session.keepAliveMinutes')
+  // refused whole: the rest of the call isn't applied either
+  expect(await denied({ settings: { interval: 30 }, interval: 20 })).toStartWith('nothing changed: interval is a setting')
+  expect(store.has('settings')).toBe(false)
+  expect((await stateNow($)).session.enabled).toBe(false)
+  // the same setting in its place goes through
+  expect((await set($, { settings: { coldGuardTokens: '1000' } })).changed).toEqual(['settings.coldGuardTokens'])
+})
+
+test('the names Claude Code carries beside a call\'s arguments are not read as misplaced', async ($: Engine, on: On) => {
+  await setup($, on)
+  const r = await call($, 'set', { session: { enabled: true }, tool_use_id: 'toolu_1', requestMeta: { trace: 'x' }, somethingNew: 1 })
+  expect(r.deny).toBeUndefined()
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
 test('turned on mid-turn, it says so, and beats an interval after the turn ends', async ($: Engine, on: On) => {
   const { clock, forks } = await setup($, on)
   await $.turn.start({ text: 'hi', turnId: 't2' })

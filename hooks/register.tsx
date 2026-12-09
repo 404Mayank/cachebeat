@@ -1702,7 +1702,7 @@ export const register: Register = on => {
 
   on('tool.call', { tool: 'mcp__cachebeat__set' }, async ($, e) => {
     if (e.agentId) return { deny: 'Only the main conversation changes cachebeat.' }
-    const change = parseSet({ session: e.session, settings: e.settings, folder: e.folder })
+    const change = parseSet(e) // whole: a setting misplaced beside session, settings and folder is refused by name
     if ('error' in change) return { deny: change.error }
     await syncSettings($)
     const before: Before = { enabled: s.enabled, keepUntil: s.keepUntil, guard: s.guard, settings: global, own }
@@ -1731,7 +1731,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'ToolUse', props: { tool: 'mcp__cachebeat__set' } }, async ($, e, next) => {
-    const change = parseSet((e.props.input ?? {}) as { session?: unknown; settings?: unknown; folder?: unknown })
+    const change = parseSet((e.props.input ?? {}) as Record<string, unknown>)
     if (e.props.isErrored || 'error' in change) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     const { root: path } = await read($, folderAtom)

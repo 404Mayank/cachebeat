@@ -162,11 +162,22 @@ export type SetChange = {
   folder?: { own: Partial<BeatSettings>; drop: (keyof BeatSettings)[] } | null
 }
 
-/** Reads a `set` call's input whole, or says every value it refuses. */
-export function parseSet(input: { session?: unknown; settings?: unknown; folder?: unknown }): SetChange | { error: string } {
+const SESSION_KEYS = ['enabled', 'keepAliveMinutes', 'coldGuard']
+
+/**
+ * Reads a `set` call's input whole, or says every value it refuses. A setting or a session key at the top level, beside
+ * `session`, `settings` and `folder` rather than in one, is refused by name: read as nothing, it would answer `no change`
+ * though the call asked for one. Other names there are left alone, as the hook's event carries Claude Code's own beside
+ * the arguments (`tool`, `tool_use_id`, `agentId`, `requestMeta`, and any it adds).
+ */
+export function parseSet(input: { session?: unknown; settings?: unknown; folder?: unknown; [name: string]: unknown }): SetChange | { error: string } {
   const change: SetChange = { patch: {} }
   const bad: string[] = []
   const said = (v: unknown) => JSON.stringify(v)
+  for (const k of Object.keys(input)) {
+    if (Object.hasOwn(ABOUT, k)) bad.push(`${k} is a setting: put it in settings (all folders) or folder (this folder), as settings.${k}`)
+    else if (SESSION_KEYS.includes(k)) bad.push(`${k} belongs in session, as session.${k}`)
+  }
   for (const part of ['session', 'settings'] as const) {
     if (input[part] !== undefined && !isObject(input[part])) bad.push(`${part} is an object, not ${said(input[part])}`)
   }
