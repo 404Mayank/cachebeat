@@ -1,11 +1,26 @@
-# Handoff: 0.10.0 shipped; what's still owed (2026-11-26)
+# Handoff: 0.12.0 built on a worktree branch, not shipped (2026-12-09)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
-**Start here.** Raise the "Open, for the user" list with the user before anything else.
+**Start here.** Raise the "Open, for the user" lists with the user before anything else.
+- [plan-0.12.0.md](plan-0.12.0.md) holds the 0.12.0 UX pass (first contact, the guard's question, the menu's keys and layout, the command grammar, Reduce motion) and what's owed by the engine files; [engine-0.12.0.md](engine-0.12.0.md) the engine pass.
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.12.0 (2026-12-09)
+
+- **Where:** the UX pass's worktree branch, cut from `ccr-c54d07c3-7w0vy4` (the refactor), with the engine pass merged in. Not on `dev` yet, not released; no version bump and no floor change were made. Tests (502), `tsc` (7.0.2) and `validate` pass; `--strict` flags only `CLAUDE.md`, as on `dev`.
+- **Checked live** on 2.1.340 in tmux at 60, 100/120 and 160 columns: see plan-0.12.0.md, "Live check".
+- **Open, for the user:**
+  - The engine-owned copy listed in plan-0.12.0.md ("Owed by the engine files"): `next turn` in pause lines, the doubled `cachebeat: cachebeat:`, one vocabulary for a beat's log and toast, `/cachebeat now`'s out-of-reach line.
+  - A live countdown above the guard's question is possible (`ui.render` on `AskUserQuestion`); the question says the clock time instead. Worth building?
+  - Text typed under the question replaces nothing: it goes into the prompt under the message. Alternative: replace the message with it.
+  - The cooling hint shows once a session; once per conversation, or never again after `/cachebeat on` has been used once, are alternatives.
+  - Not checked live: a click on a tab refocusing the pane, the desktop app's pane with the new Status buttons and footers.
+- **Before release:** bump `version`, raise the floor badge to the installed Claude Code (`PreModelSwitch`, `ui.key`, `$.prompt.fill`, `promptCache.recacheTokens` need 2.1.340's API), and write release notes: new settings `reduceMotion` (off) and `coolHint` (on); renamed rows (Stop when idle for, If cache goes cold, Settings for); `global <minutes>` no longer turns the session on; `/cachebeat help`, `status`, `until`.
+
+# Earlier: 0.10.0 shipped (2026-11-26)
 
 ## Where things are
 
