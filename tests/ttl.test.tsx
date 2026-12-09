@@ -137,3 +137,15 @@ test('under auto with Cache gone cold set to stop, a cache gone before the hour 
   expect(logs.at(-1)).toBe('stopped: the cache was not served (0 read, 90,000 written)')
   expect((await stateNow($)).session.enabled).toBe(false)
 })
+
+test("a lifetime Claude Code reports otherwise after a turn re-arms beats at once, and says so", async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  world.promptCache = { ttl: '5m' }
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [], promptCache: { isWarm: true, ttl: '5m' }, changed: ['promptCache'] } as never)
+  expect(logs.at(-1)).toBe('the cache now lasts 5 minutes: beats come every 4m')
+  await clock.advance(4 * M)
+  expect(forks).toEqual([4 * M])
+})

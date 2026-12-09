@@ -12,7 +12,7 @@ import { load, publish, syncSettings } from './config'
 import { LEFT_BEHIND } from './guard'
 import { countKept, keepAs, keepRecord, pruneRecords, restoreConversation, save, sayResumed, seedFromResume, takeHint } from './records'
 import { pause, resumeIfWarmed, schedule } from './scheduler'
-import { autoContinueMs, isCutShort, splitTtl } from './ttl'
+import { autoContinueMs, isCutShort, readTtl, splitTtl } from './ttl'
 import { stopPaneTicker } from './view'
 import { markWarm } from './warmth'
 
@@ -156,6 +156,20 @@ export function lifecycleHooks(on: On) {
       await save($)
     }
     if (isDone && !rt.busy && rt.s.lastWarm !== null) await pause($, 'compaction replaced the conversation', 'compaction replaced the conversation')
+    return r
+  })
+
+  // Claude Code's own figures for the cache moved (after a main turn): kept for the cache's view, and a lifetime it now
+  // reports otherwise re-arms the beats at once (and is said), rather than at the next schedule
+  on('session.measure', async ($, e, next) => {
+    const r = await next(e)
+    if (e.changed.includes('promptCache') && e.promptCache) {
+      rt.promptCache = { ...e.promptCache, lastMissCauses: e.promptCache.lastMissCauses && [...e.promptCache.lastMissCauses] }
+      if (e.promptCache.ttl !== rt.ttl) {
+        const { before, after } = await readTtl($)
+        if (before !== after && rt.s.enabled) await schedule($)
+      }
+    }
     return r
   })
 

@@ -11,6 +11,9 @@ export type CacheFacts = {
   ttl: Ttl | 'unknown'
   contextTokens: number | null // what the next request re-sends
   isModelNew?: boolean // the current model isn't the one the cache was last read on: it has none of this chat
+  // Claude Code's own figures for the cache (`promptCache`), as last read. It doesn't see what beats renew, so its expiry
+  // is combined with cachebeat's own, the later winning; it is read only once this conversation has been cached here
+  claudeCode?: { isWarm: boolean; expiresAt?: number; recacheTokens?: number; lastMissCauses?: readonly string[] } | null
 }
 
 export type CacheView = {
@@ -18,11 +21,16 @@ export type CacheView = {
   // unknown: nothing cached yet in this conversation (lastWarm null), or its lifetime isn't known and it may have lapsed
   state: 'warm' | 'cold' | 'unknown'
   lastWarm: number | null
-  expiresAt: number | null // lastWarm + the lifetime; with the lifetime unknown, + the longest (past it, it has lapsed whatever it was)
+  // lastWarm + the lifetime (with the lifetime unknown, + the longest: past it, it has lapsed whatever it was), or Claude
+  // Code's own expiry when that is later
+  expiresAt: number | null
+  ownExpiresAt: number | null // cachebeat's own count alone: what beats are timed by, never later than the cache can last
   coldFor: number | null // ms since expiresAt, once now is at or past it; else null
   coldBecause: 'time' | 'model' | null // while cold: its lifetime ran out, or the model changed since it was read
   ttl: Ttl | 'unknown'
   contextTokens: number | null
+  claudeCodeWarm: boolean | null // whether Claude Code calls it warm (it doesn't see beats); null before it reports
+  missCause: string | null // the latest miss's likely cause, as Claude Code examined it, in a few words (`missCauseText`)
 }
 
 /**
@@ -31,14 +39,17 @@ export type CacheView = {
  * cold until the longest lifetime has passed: then it has lapsed, whichever it was.
  */
 export function viewOf(f: CacheFacts, now: number): CacheView {
-  const expiresAt = f.lastWarm === null ? null : f.lastWarm + TTL_MS[f.ttl === 'unknown' ? '1h' : f.ttl]
+  const ownExpiresAt = f.lastWarm === null ? null : f.lastWarm + TTL_MS[f.ttl === 'unknown' ? '1h' : f.ttl]
+  const theirs = f.claudeCode?.expiresAt
+  const expiresAt = ownExpiresAt === null ? null : Math.max(ownExpiresAt, theirs ?? -Infinity)
   const isLapsed = expiresAt !== null && now >= expiresAt
   const state = expiresAt === null ? 'unknown' : isLapsed || f.isModelNew ? 'cold' : f.ttl === 'unknown' ? 'unknown' : 'warm'
   return {
-    at: now, state, lastWarm: f.lastWarm, expiresAt,
+    at: now, state, lastWarm: f.lastWarm, expiresAt, ownExpiresAt,
     coldFor: isLapsed ? now - expiresAt! : null,
     coldBecause: state !== 'cold' ? null : isLapsed ? 'time' : 'model',
     ttl: f.ttl, contextTokens: f.contextTokens,
+    claudeCodeWarm: f.claudeCode ? f.claudeCode.isWarm : null, missCause: missCauseText(f.claudeCode?.lastMissCauses),
   }
 }
 

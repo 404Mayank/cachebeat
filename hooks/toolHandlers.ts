@@ -87,8 +87,19 @@ async function stateOf($: EngineInterface, only: readonly Section[] = [], isSuba
   }
 }
 
-/** What the Status tab draws: the figures `state` reports, read the same way. */
-export async function factsOf($: EngineInterface): Promise<StatusFacts> {
+/**
+ * The Status page's figures with what Claude Code's own cache figures add, beyond `StatusFacts` (status.ts):
+ * `missCause`, the latest miss's likely cause in a few words ("expired (5m)", "evicted by the server", "the prompt
+ * changed: the tools"), null when none; `claudeCodeWarm`, whether Claude Code calls the cache warm (it doesn't see beats),
+ * null before it reports; `expiresAt`, when the cache lapses (wall ms; the later of cachebeat's count and Claude
+ * Code's), null when nothing is cached. `contextTokens` is Claude Code's own re-cache count when it has one.
+ */
+export type EngineStatusFacts = StatusFacts & {
+  cache: StatusFacts['cache'] & { missCause: string | null; claudeCodeWarm: boolean | null; expiresAt: number | null }
+}
+
+/** What the Status tab draws: the figures `state` reports, read the same way, and Claude Code's own beside them. */
+export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   await readTtl($) // usage can cross into credits between turns
   const now = await $.clock.now()
   const { rateLimits } = await $.session.usage()
@@ -96,7 +107,10 @@ export async function factsOf($: EngineInterface): Promise<StatusFacts> {
   const view = await cacheNow($)
   // the time left is drawn as the turn line draws it, rounded up (`fmt`): the page and the line must read alike
   return {
-    cache: { ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null },
+    cache: {
+      ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null,
+      missCause: view.missCause, claudeCodeWarm: view.claudeCodeWarm, expiresAt: view.expiresAt,
+    },
     session: {
       ...await sessionOf($, now), keepAliveLeftMs: rt.s.keepUntil === null ? null : Math.max(0, rt.s.keepUntil - now),
       usageLimits: rateLimits.map(l => ({ kind: l.kind, percentUsed: l.percentUsed })),

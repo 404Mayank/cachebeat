@@ -170,6 +170,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('classic.PostModelSwitch', () => ({}))
   on('classic.SessionStart', () => ({}))
+  on('session.measure', (_$, e) => ({ changed: e.changed }))
   // the cold guard's question, answered from `answers` in turn: a label or free text, a dismissal, or Claude Code's
   // auto-continue after `afk` ms (with any text typed so far); with none queued, held open until `reply` answers it
   const questions: string[] = []

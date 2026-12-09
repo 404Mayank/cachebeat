@@ -129,7 +129,7 @@ async function scheduleAs($: EngineInterface, call: number): Promise<number | un
       if (rt.cfg.interval === 'auto' || rt.s.keepUntil !== null) await readTtl($)
       if (call !== rt.scheduling) return undefined
       // the cache outlives the keep-alive time without a beat: none is armed, and the time's end is waited for
-      rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).expiresAt ?? 0) >= rt.s.keepUntil
+      rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).ownExpiresAt ?? 0) >= rt.s.keepUntil
       if (!rt.isCovered) {
         ms = Math.max(0, rt.retryAt !== null ? rt.retryAt - now : idle() - since)
         rt.s.nextAt = now + ms
@@ -161,7 +161,7 @@ async function scheduleAs($: EngineInterface, call: number): Promise<number | un
  */
 export async function scheduleRetry($: EngineInterface): Promise<'armed' | 'lapses'> {
   const now = await $.clock.now()
-  const lasts = viewOf(cacheFacts(null), now).expiresAt
+  const lasts = viewOf(cacheFacts(null), now).ownExpiresAt
   const latest = lasts === null ? Infinity : lasts - RETRY_MARGIN
   if (latest <= now) return 'lapses'
   rt.retryAt = Math.min(now + RETRY, latest)
