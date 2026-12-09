@@ -1,4 +1,4 @@
-// The plugin's entry: wires the hooks of each module. The modules hold the logic; docs/ARCHITECTURE.md maps them.
+// The plugin's entry: wires the hooks of each module. The modules hold the logic.
 import type { Register } from 'claude-code'
 import { commandHooks } from './commands'
 import { guardHooks } from './guard'
