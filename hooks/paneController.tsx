@@ -1,0 +1,230 @@
+// The settings pane as this session runs it: opening it, moving its focus and pages, and what each action in it does.
+// What it draws is pane.tsx's.
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
+import type { BeatSettings, Folder, PanePage, Pulse } from '../types'
+import { fireAndForget } from './alerts'
+import { cut, PANE, settingsPane } from './pane'
+import { AUTO, DEFAULTS, frameMs, lookOf, PAGES, READ_ONLY, rowOf, tabBeside, TABS } from './settings'
+import { rt } from './runtime'
+import type { Runtime } from './runtime'
+import { label } from './tools'
+import { beatNow } from './beat'
+import { turnOn } from './commands'
+import { changeSettings, setSettings, syncSettings } from './config'
+import type { Target } from './config'
+import { save, statsFacts } from './records'
+import { schedule, STEP, stop } from './scheduler'
+import { clockText, PATH } from './text'
+import { factsOf } from './toolHandlers'
+import { autoContinueMs, readTtl } from './ttl'
+import { stopPaneTicker } from './view'
+
+// the drawn state this module reads or writes: an atom is declared where it is used (see runtime.ts)
+const pulse = atom({ plugin: 'cachebeat', key: 'pulse' } as const, 'hidden' as Pulse)
+const settingsAtom = atom({ plugin: 'cachebeat', key: 'settings' } as const, DEFAULTS)
+const folderAtom = atom({ plugin: 'cachebeat', key: 'folder' } as const, { root: '', own: {} } as Folder)
+const tickAtom = atom({ plugin: 'cachebeat', key: 'tick' } as const, 0)
+const pageAtom = atom({ plugin: 'cachebeat', key: 'page' } as const, { tab: 'beating', picker: null } as PanePage)
+const focusAtom = atom({ plugin: 'cachebeat', key: 'focus' } as const, '')
+
+/** Opens the pane on `tab`: the Beating tab for the settings, Status for a bare /cachebeat. */
+export async function openSettings($: EngineInterface, tab = 'beating') {
+  await syncSettings($)
+  const stored = await $.store.get('customs')
+  rt.customs = (stored as Runtime['customs'] | undefined) ?? {}
+  await readTtl($)
+  rt.autoContinue = await autoContinueMs($)
+  rt.notice = ''
+  rt.isResetArmed = false
+  rt.others = null // read afresh
+  rt.editsFolder = Object.keys(rt.own).length > 0 // a folder with settings of its own opens on them
+  rt.isPaneOpen = true
+  await update($, pageAtom, () => ({ tab, picker: null }))
+  await $.ui.open({ id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 })
+  await focusOn($, `tab:${tab}`, true)
+}
+
+/**
+ * Moves the pane's focus; a move this plugin makes skips its own ui.focus hook, so it notes it here.
+ * A desktop's Tab and clicks move its own focus, and a move made for it after a press lands where the
+ * person didn't look: there it moves only to land somewhere new, the pane or a list of choices opening.
+ */
+async function focusOn($: EngineInterface, key: string, isLanding = false) {
+  if (rt.paneSurface !== 'terminal' && !isLanding) return
+  // a focus that cannot move leaves the page as it is (`claude plugin test` has no focus to move)
+  const focusing = $.ui.focus({ requestId: PANE, key })
+  const moved = await focusing.catch((err: unknown) => ({ deny: String(err) }))
+  if (moved.deny) {
+    $.ui.log(`focus ${key}: ${moved.deny}`, { to: 'debug' })
+    return
+  }
+  await update($, focusAtom, () => key)
+  const scrolling = $.ui.scroll({ to: { key }, in: PANE })
+  const scrolled = await scrolling.catch((err: unknown) => ({ deny: String(err) }))
+  if (scrolled.deny) $.ui.log(`scroll to ${key}: ${scrolled.deny}`, { to: 'debug' })
+}
+
+/** Shows a page of the pane and puts the focus on `key` there; `isLanding` as `focusOn` takes it. */
+async function goTo($: EngineInterface, page: PanePage, key: string, isLanding = false) {
+  rt.isResetArmed = false
+  rt.notice = '' // the last outcome was about where the person was, not where they go
+  await update($, pageAtom, () => page)
+  await focusOn($, key, isLanding)
+}
+
+/** The first element of a tab's settings, where going into it lands; a read-only tab has none, so the focus stays on the tab bar. */
+const firstOf = (id: string, c: BeatSettings) =>
+  READ_ONLY.some(p => p.id === id) ? `tab:${id}` : id === 'beating' ? 'session' : `row:${TABS.find(t => t.id === id)!.rows.find(r => !r.show || r.show(c))!.key}`
+
+/** Puts a line in the pane's footer. */
+function say($: EngineInterface, text: string) {
+  rt.notice = text
+  fireAndForget($, update($, tickAtom, t => t + 1), 'pane notice')
+}
+
+/** The settings pane: its drawing, focus, scrolling and closing. */
+export function paneHooks(on: On) {
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const c = await read($, settingsAtom)
+    const page = await read($, pageAtom)
+    const tick = await read($, tickAtom)
+    const focus = await read($, focusAtom)
+    const place = await read($, folderAtom)
+    const now = await $.clock.now()
+    await read($, pulse) // redraws "This session" as it turns on or off
+    // the preview's clock runs only while there is a preview to move
+    const picked = page.picker ? rowOf(page.picker) : undefined
+    const isMoving = picked ? picked.row.key === 'variant' || !!picked.tab.preview : !!TABS.find(t => t.id === page.tab)?.preview
+    // at the speed of the part on show: the turn line's on its tab, the heart's elsewhere
+    const part = (picked?.tab.id ?? page.tab) === 'status' ? 'line' : 'heart'
+    // the Status tab reads the session as it is now, and nothing else redraws it while beats wait or are off: one redraw a step
+    const status = page.tab === 'summary' ? await factsOf($) : null
+    const stats = page.tab === 'stats' ? await statsFacts($) : null
+    const wanted = !rt.isPaneOpen ? 0 : isMoving ? frameMs(lookOf(c, part)) : status || stats ? STEP : 0
+    if (wanted !== rt.paneEvery) {
+      stopPaneTicker()
+      if (wanted) rt.paneTicker = $.clock.every(wanted, () => fireAndForget($, update($, tickAtom, () => ++rt.paneTick), 'pane tick'))
+      rt.paneEvery = wanted
+    }
+    const els = $.ui.resolve(e)
+    rt.paneSurface = e.surface
+    const { Text } = els // every surface has it: taken before the check, which may narrow `els` to never
+    // a read-only page needs no input: Status draws where the settings can't be changed
+    if (!('Input' in els) && !READ_ONLY.some(p => p.id === page.tab)) return <Text>Open cachebeat's settings in the terminal.</Text>
+    // the menu shows the settings it saves to: this folder's own over all folders', or all folders'
+    const shownSettings = rt.editsFolder ? c : rt.global
+    const to: Target = rt.editsFolder ? 'folder' : 'global'
+    const where = cut(place.root, PATH)
+    const view = {
+      page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: rt.s.enabled, keepUntil: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now), guard: rt.s.guard,
+      autoMinutes: AUTO[rt.s.isCacheShort ? '5m' : rt.ttl], autoContinue: rt.autoContinue, notice: rt.notice, isResetArmed: rt.isResetArmed, isTerminal: e.surface === 'terminal', customs: rt.customs,
+      own: place.own, path: where, editsFolder: rt.editsFolder, allFolders: rt.global,
+    }
+    const { tree, ring: walk } = settingsPane(els as never, shownSettings, view, {
+      set: patch => fireAndForget($, setSettings($, patch, to), 'set'),
+      // a press on a tab (Enter, 1-6, a click) shows it and goes into its settings
+      tab: id => fireAndForget($, goTo($, { tab: id, picker: null }, firstOf(id, shownSettings)), 'tab'),
+      at: key => fireAndForget($, focusOn($, key), 'focus'),
+      open: key => {
+        // the focus starts on the value set: one of the choices, or the custom field
+        const { row } = rowOf(key)!
+        const i = row.values.indexOf(shownSettings[key])
+        fireAndForget($, goTo($, { ...page, picker: key }, i >= 0 ? `opt:${i}` : row.custom ? 'custom' : 'opt:0', true), 'open')
+      },
+      pick: (key, value) => fireAndForget($, setSettings($, { [key]: value }, to).then(() => (say($, ''), goTo($, { ...page, picker: null }, `row:${key}`))), 'pick'),
+      refuse: text => say($, text),
+      resetRow: key => {
+        if (!rt.editsFolder) return fireAndForget($, setSettings($, { [key]: DEFAULTS[key] }, 'global').then(() => say($, `${label(key)} back to its default`)), 'reset row')
+        fireAndForget($, changeSettings($, { drop: [key] }).then(() => say($, `${label(key)} follows all folders again`)), 'reset row')
+      },
+      dropGuard: () => {
+        rt.s.guard = null
+        fireAndForget($, save($).then(() => say($, 'Cold guard follows the settings again in this session')), 'drop guard')
+      },
+      dropKeep: () => {
+        rt.s.keepUntil = null
+        fireAndForget($, schedule($).then(() => say($, 'this session beats with no time limit')), 'drop keep-alive')
+      },
+      toggleFolder: () => {
+        rt.editsFolder = !rt.editsFolder
+        say($, `menu changes now save for ${rt.editsFolder ? `${where} only` : 'all folders'}`)
+      },
+      back: () => fireAndForget($, goTo($, { ...page, picker: null }, `row:${page.picker}`), 'back'),
+      toggleSession: () => fireAndForget($, (rt.s.enabled ? stop($) : turnOn($)).then(t => say($, `this session: ${t}`)), 'this session'),
+      beatNow: () => fireAndForget($, beatNow($).then(t => say($, t)), 'beat now'),
+      reset: () => {
+        if (!rt.isResetArmed) {
+          rt.isResetArmed = true
+          return say($, '')
+        }
+        rt.isResetArmed = false
+        if (rt.editsFolder) return fireAndForget($, changeSettings($, { drop: 'all' }).then(() => say($, `${where}'s own settings dropped: it follows all folders`)), 'reset')
+        fireAndForget($, changeSettings($, { global: DEFAULTS }).then(() => say($, 'settings reset to the defaults')), 'reset')
+      },
+    })
+    rt.ring = walk
+    return tree
+  })
+
+  on('ui.focus', { requestId: PANE }, async ($, e, next) => {
+    // a desktop moves its own focus (Tab, a click): the pane notes where, and a tab opens when pressed
+    if (rt.paneSurface !== 'terminal') {
+      const r = await next(e)
+      if (!r.deny) await update($, focusAtom, () => e.element ?? '')
+      return r
+    }
+    // the tab bar and a tab's settings are two levels: the arrows never cross between them
+    let to = e.element
+    if (e.origin.kind === 'person' && to) {
+      const from = await read($, focusAtom)
+      const isToTab = to.startsWith('tab:')
+      // with nothing focused yet, the first move goes anywhere
+      if (from && from.startsWith('tab:') !== isToTab) {
+        // off either end of the tab bar, round to the other end; between the levels, Enter and Esc
+        const at = PAGES.findIndex(t => `tab:${t.id}` === from)
+        const end = !isToTab && at === PAGES.length - 1 ? PAGES[0] : !isToTab && at === 0 ? PAGES.at(-1) : undefined
+        if (!end) return { deny: 'Enter goes into a tab, Esc back out' }
+        to = `tab:${end.id}`
+      }
+      const tab = to.startsWith('tab:') ? to.slice(4) : undefined
+      if (tab) await update($, pageAtom, () => ({ tab, picker: null })) // the page follows the tabs
+    }
+    const r = await next(to === e.element ? e : { ...e, element: to })
+    if (!r.deny) await update($, focusAtom, () => to ?? '')
+    return r
+  })
+
+  // the arrows walk the focus ring, and the window follows it; the wheel and page keys scroll
+  on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
+    if (rt.paneSurface !== 'terminal' || e.origin.kind !== 'person' || e.pointer || Math.abs(e.by) !== 1) return next(e)
+    const focus = await read($, focusAtom)
+    if (focus.startsWith('tab:')) {
+      const t = tabBeside(focus, e.by)
+      await goTo($, { tab: t.id, picker: null }, `tab:${t.id}`)
+      return {}
+    }
+    const i = rt.ring.indexOf(focus)
+    const j = i < 0 ? (e.by > 0 ? 0 : rt.ring.length - 1) : i + e.by
+    if (j < 0 || j >= rt.ring.length) return next(e) // past either end, the window scrolls on to its edge
+    await focusOn($, rt.ring[j]!)
+    return {}
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    const page = await read($, pageAtom)
+    // Esc steps back a level: a picker to its row, a tab's settings to the tab bar; the tab bar closes.
+    // A desktop has no levels to its focus: there Esc leaves a picker, and otherwise closes
+    const focus = await read($, focusAtom)
+    const isInTab = rt.paneSurface === 'terminal' && !focus.startsWith('tab:')
+    if (e.origin.kind === 'person' && (page.picker || isInTab)) {
+      // Esc has handed the keys back to the prompt: open asks for them again
+      await $.ui.open({ id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 })
+      await goTo($, { ...page, picker: null }, page.picker ? `row:${page.picker}` : `tab:${page.tab}`, true)
+      return { value: undefined }
+    }
+    rt.isPaneOpen = false
+    stopPaneTicker()
+    return next(e)
+  })
+}

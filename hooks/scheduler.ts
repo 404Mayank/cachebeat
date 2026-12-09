@@ -1,0 +1,167 @@
+// When the next beat comes: the timer, walked a step at a time against the wall clock, the keep-alive time's end,
+// and the pauses and stops that hold beats back.
+import type { EngineInterface } from 'claude-code'
+import type { Pulse } from '../types'
+import { viewOf } from './cache'
+import { AUTO, DEFAULTS } from './settings'
+import { sameModel } from './prices'
+import { MIN, MODEL_CHANGED, rt } from './runtime'
+import { announce, fireAndForget, tell } from './alerts'
+import { scheduledBeat } from './beat'
+import { save } from './records'
+import { clockText } from './text'
+import { idle, readTtl } from './ttl'
+import { refreshLine, setPulse } from './view'
+import { cacheFacts, smallContext } from './warmth'
+
+export const IDLE = AUTO['1h'] * MIN // the default silence before a beat on a subscription's one-hour cache
+export const DEADLINE = DEFAULTS.stopAfterHours * 60 * MIN // default stop this long after the last real turn
+export const RETRY = MIN // after a transient API error
+export const STEP = MIN // the longest one timer waits: the deadline is the wall clock's, checked at each step (a sleep costs one)
+export const MAX_TTL = 60 * MIN // past this since the last cache read, the cache is gone whatever the TTL
+
+/** Notes whether this chat is under the minimum, saying so in the log as it goes under. */
+async function checkSmall($: EngineInterface) {
+  const small = await smallContext($)
+  if (small && !rt.s.small) tell($, `beats will skip: ${small}`)
+  rt.s.small = small
+  return small !== null
+}
+
+/**
+ * Waits for the next beat or the end of the keep-alive time, whichever comes first, at most a step: the deadline is the
+ * wall clock's, and a timer stops while the machine sleeps, so one long wait would run on for what was left of it.
+ * `call` is the `schedule()` call this chain belongs to.
+ */
+export function armStep($: EngineInterface, call: number, now: number) {
+  const at = Math.min(rt.s.nextAt ?? Infinity, rt.s.keepUntil ?? Infinity)
+  if (at === Infinity) return
+  const wait = Math.min(STEP, Math.max(0, at - now))
+  rt.timer = $.clock.after(wait, () => fireAndForget($, checkSafely($, call), 'step'))
+}
+
+/**
+ * A step check whose error would otherwise end the chain, with no timer left and the line still counting: said once,
+ * and checked again a minute later. The cold and Stop after idle checks still bound how long that goes on.
+ */
+async function checkSafely($: EngineInterface, call: number) {
+  try {
+    await wallCheck($, call)
+  } catch (err) {
+    if (!rt.isFaultSaid) $.ui.log(`cachebeat: a beat check failed (${err instanceof Error ? err.message : String(err)}); trying again in a minute`)
+    rt.isFaultSaid = true
+    if (call !== rt.scheduling || !rt.s.enabled) return
+    rt.timer?.cancel()
+    rt.timer = $.clock.after(RETRY, () => fireAndForget($, checkSafely($, call), 'step'))
+  }
+}
+
+/**
+ * The keep-alive time is up: this session turns off. It says "kept warm" only when the cache did last to the time;
+ * a session that never had a turn, a cache gone cold on the way, beats waiting for a turn, or a sleep past the time
+ * kept nothing warm, and the words don't claim it.
+ */
+function endKeep($: EngineInterface, now: number) {
+  const until = clockText(rt.s.keepUntil!, now)
+  const lasts = viewOf(cacheFacts(null), now).expiresAt
+  const isKept = !rt.s.paused && lasts !== null && lasts >= rt.s.keepUntil!
+  return stop($, isKept ? `kept warm until ${until}, as asked` : `keep-alive time up (${until})`)
+}
+
+/**
+ * A step's end: the keep-alive time over when it has come by the wall clock (a turn running ends it at its own end),
+ * else the beat when its deadline has, else the line redrawn and another step.
+ */
+async function wallCheck($: EngineInterface, call: number) {
+  const now = await $.clock.now()
+  // a newer schedule() armed its own chain meanwhile: two would each beat
+  if (call !== rt.scheduling || (rt.s.nextAt === null && rt.s.keepUntil === null)) return
+  if (rt.s.keepUntil !== null && now >= rt.s.keepUntil) {
+    if (rt.busy) await refreshLine($) // the line says the time is up, not the minute it last counted
+    else await endKeep($, now)
+    return
+  }
+  if (rt.s.nextAt !== null && now >= rt.s.nextAt) return scheduledBeat($)
+  await refreshLine($)
+  if (call !== rt.scheduling) return
+  armStep($, call, now)
+}
+
+/** Sets the next beat from the last cache read; resolves its delay, or undefined when none is set. */
+export async function schedule($: EngineInterface): Promise<number | undefined> {
+  const call = ++rt.scheduling
+  rt.timer?.cancel()
+  rt.timer = undefined
+  rt.s.nextAt = null
+  rt.isCovered = false
+  let ms: number | undefined
+  let p: Pulse = 'armed'
+  if (!rt.s.enabled) {
+    rt.s.small = null
+    rt.s.keepUntil = null // a keep-alive time is for a session that beats: off ends it
+  }
+  if (!rt.s.enabled) p = 'hidden'
+  else if (rt.stepping) p = 'waiting' // a request on its way keeps the cache warm; once answered, the count runs from when it was sent
+  else if (rt.resent) p = 'waiting' // a beat would write the conversation again: the turn's next request or its end counts
+  // a conversation's first turn: its next request may send it anew, and a beat would write what that won't read
+  else if (rt.busy && rt.s.turns === 0) p = 'waiting'
+  else if (await checkSmall($)) p = 'waiting' // nothing to beat for until a turn grows it
+  else {
+    const now = await $.clock.now()
+    const since = rt.s.lastWarm === null ? Infinity : now - rt.s.lastWarm
+    if (since >= MAX_TTL || rt.s.paused) p = 'waiting' // nothing warm to keep, or none of use: the next turn starts it
+    else {
+      // usage can cross into credits; the keep-alive time's check below judges the cache by the lifetime too
+      if (rt.cfg.interval === 'auto' || rt.s.keepUntil !== null) await readTtl($)
+      if (call !== rt.scheduling) return undefined
+      // the cache outlives the keep-alive time without a beat: none is armed, and the time's end is waited for
+      rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).expiresAt ?? 0) >= rt.s.keepUntil
+      if (!rt.isCovered) {
+        ms = Math.max(0, idle() - since)
+        rt.s.nextAt = now + ms
+      }
+      armStep($, call, now)
+    }
+  }
+  // a newer call, begun while this one awaited, sets the timer and the heart: two would each arm one
+  if (call !== rt.scheduling) return undefined
+  // the keep-alive time's end is watched whatever the beats are doing (waiting, skipping, a request on its way)
+  if (rt.s.enabled && rt.s.keepUntil !== null) {
+    const now = await $.clock.now()
+    if (call !== rt.scheduling) return undefined
+    if (now >= rt.s.keepUntil && !rt.busy) {
+      await endKeep($, now)
+      return undefined
+    }
+    if (!rt.timer) armStep($, call, now)
+  }
+  setPulse($, p)
+  await save($)
+  await refreshLine($)
+  return ms
+}
+
+/** Beats wait for the next turn, which will cache what a beat would have to write: says why, once. */
+export async function pause($: EngineInterface, why: string, said: string) {
+  if (rt.s.enabled && rt.s.paused !== why) tell($, `beats wait for your next turn: ${said}`)
+  rt.s.paused = why
+  await schedule($)
+}
+
+/** Beats paused for a model switch go on once the model is back to the one the cache was warmed on. */
+export async function resumeIfWarmed($: EngineInterface) {
+  if (rt.s.paused !== MODEL_CHANGED || rt.busy) return
+  const model = await $.session.model()
+  if (rt.s.warmModel === null || !sameModel(model, rt.s.warmModel)) return
+  rt.s.paused = null
+  if (rt.s.enabled) tell($, 'beats go on: back on the model the cache was warmed on')
+  await schedule($)
+}
+
+export async function stop($: EngineInterface, why?: string) {
+  rt.s.enabled = false
+  await schedule($) // and the conversation's record says it's off
+  if (!why) return 'off'
+  announce($, `stopped: ${why}`)
+  return `stopped: ${why}`
+}

@@ -1,5 +1,7 @@
 // This process's state: one object, `rt`, that every module of the plugin reads and changes. What survives a reload
 // of the module is `rt.s`, saved in the `saved` atom; the rest is this load's own.
+// The drawn state (the `cachebeat.*` atoms types/index.d.ts lists) is not here: the engine reads an atom's plugin and key
+// only from a const of the file that reads or writes it, so each module declares the atoms it uses, alike everywhere.
 import type { BeatSettings, Days, Saved, Ttl } from '../types'
 import { DEFAULTS } from './settings'
 import type { Value } from './settings'
@@ -126,3 +128,17 @@ export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others'
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
 export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince'] as const satisfies readonly (keyof Runtime)[]
+
+export const MIN = 60_000
+
+export const MODEL_CHANGED = 'the model changed'
+export const COLD = 'the cache went cold'
+export const REWOUND = 'the conversation was rewound'
+export const REFUSED = 'the API refused the beat'
+export const FAILING = 'beats kept failing'
+// nothing of a resumed conversation is cached in this process, and Claude Code may warn it's uncached before the next
+// message re-reads it: a beat would pay for that re-read before the user chose to
+export const RESUMED = 'this conversation was resumed'
+export const OUT_OF_REACH = 'Claude Code cached this conversation anew, out of a beat\'s reach'
+/** Tokens past which a beat wrote more than its own line: it missed what the last request cached. */
+export const MISSED = 1000

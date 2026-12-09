@@ -6,11 +6,14 @@ import { VARIANTS, cells, loopIndex, previewFrame, slotText, slotWidths, variant
 import { PANE, cut } from './pane'
 import { TTL_MS, viewOf } from './cache'
 import { ratiosOf } from './prices'
-import { DEADLINE, IDLE, RETRY, STEP, clockText, coldOutcome, fmt, restored } from './register'
+import { coldOutcome } from './guard'
+import { restored } from './runtime'
+import { DEADLINE, IDLE, RETRY, STEP } from './scheduler'
+import { clockText } from './text'
 import { beatAdd, statsText, addTo, dayAgo, dayKey, emptyDay, stripOf, signed, statsLines, keptAdd, factsFrom } from './stats'
 import type { StatusFacts } from './status'
 import { STATUS_NOTE, statusRows } from './status'
-import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES, TABS } from './settings'
+import { DEFAULTS, EPISODE, SESSION_HELP, accept, durationText, fmt, glyphs, lookOf, minutesText, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, tabBeside, PAGES, TABS } from './settings'
 import { SET, STATE } from './tools'
 
 /** The tools as the model calls them: `mcp__<plugin>__<name>`, spelled out as register.tsx's matchers are. */
@@ -2960,7 +2963,6 @@ test('state says what the last beat read and wrote', async ($: Engine, on: On) =
   expect((await stateNow($)).session).toMatchObject({ lastBeatReadTokens: 44_783, lastBeatWrittenTokens: 12 })
 })
 
-
 // ---- the cache as one view, and the wall clock as the authority on when a beat is due ----
 
 test('viewOf: unknown before anything is cached, warm to the last millisecond, then cold for as long as it has been', () => {
@@ -3211,7 +3213,6 @@ test('usage crossing into credits before an on-time beat stops it for the limit,
   expect(logs).toEqual(['stopped: five-hour usage limit reached'])
   expect((await stateNow($)).session.enabled).toBe(false)
 })
-
 
 // ---- how dear a cached token is next to an input token, per model: tokens are weighed by it, never priced ----
 
