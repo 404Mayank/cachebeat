@@ -5,7 +5,7 @@ import { durationText, fmt, minutesText, tokens } from './settings'
 export type StatusFacts = {
   cache: {
     state: 'warm' | 'cold' | 'unknown'
-    ttl: '5m' | '1h'
+    ttl: '5m' | '1h' | 'unknown'
     lastReadMinutesAgo: number | null
     leftMs: number | null // while warm, rounded up as the turn line does
     coldForMinutes: number | null
@@ -42,7 +42,8 @@ const span = (m: number) => (m < 1 ? 'under 1m' : durationText(m))
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 function cacheRow(c: StatusFacts['cache']) {
-  const life = `${c.ttl === '1h' ? '1h' : '5m'} TTL`
+  const life = c.ttl === 'unknown' ? 'TTL not known yet' : `${c.ttl} TTL`
+  if (c.state === 'unknown' && c.lastReadMinutesAgo !== null) return `may have lapsed (${life}, last read ${span(c.lastReadMinutesAgo)} ago)`
   if (c.state === 'unknown') return `nothing cached yet (${life})`
   const read = `last read ${span(c.lastReadMinutesAgo ?? 0)} ago`
   if (c.state === 'cold') return `${c.coldBecause === 'model' ? 'cold since the model changed' : `cold for ${span(c.coldForMinutes ?? 0)}`} (${life}, ${read})`

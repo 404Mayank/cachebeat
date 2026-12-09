@@ -23,6 +23,8 @@ export type Saved = {
   lastCompactAt: number | null // when the latest was
   guard: boolean | null // this session's own Cold guard, over the setting's; null follows the setting
   stats: Days // this conversation's counts, by day, for the Stats page
+  seenTtl: Ttl | null // the cache lifetime the main conversation's last response showed; kept in its record, for a new process before its first response
+  turnAt: number | null // when the main conversation's last request was sent; kept in its record, for a new process to count the cache from
 }
 
 /** One day's counts for a conversation. `beatCost` and `avoided` are weighed when counted, by the request's own model and lifetime. */
