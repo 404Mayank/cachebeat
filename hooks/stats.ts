@@ -37,16 +37,23 @@ export function addTo(days: Days, now: number, add: Partial<Omit<Day, 'common'>>
   return out
 }
 
-/** The model's weights for a cache of this lifetime: a read, a write, and whether they are the model's own. */
+/** The model's weights for a cache of this lifetime: a read, a write, output, and whether they are the model's own. */
 function weighOf(model: string, ttl: Ttl) {
   const r = ratiosOf(model)
-  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, isListed: r.isListed }
+  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, output: r.output, isListed: r.isListed }
 }
 
-/** What a beat adds: the tokens it read and wrote, and their weight. */
-export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean) {
+/** A beat's uncached input and its output: its own line, and the reply. They are paid for as its reads and writes are. */
+export type Rest = { input: number; output: number }
+
+/**
+ * What a beat adds: the tokens it read and wrote, and their weight, with its uncached input (at an input token each)
+ * and its output (at the model's output ratio) in the cost.
+ */
+export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean, rest: Rest = { input: 0, output: 0 }) {
   const w = weighOf(model, ttl)
-  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(read * w.read + wrote * w.write), common: !w.isListed }
+  const cost = read * w.read + wrote * w.write + rest.input + rest.output * w.output
+  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(cost), common: !w.isListed }
 }
 
 /** What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. */

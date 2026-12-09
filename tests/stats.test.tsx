@@ -12,8 +12,9 @@ test('a beat adds to today: its tokens, and their weight by its model and the ca
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  // Opus 5.5 reads at a twentieth of an input token, a one-hour write at twice
-  expect(store.get('session:s1')).toMatchObject({ stats: { [dayKey(0)]: day({ beats: 1, read: 90_000, wrote: 1_200, beatCost: 90_000 * 0.05 + 1_200 * 2 }) } })
+  // Opus 5.5 reads at a twentieth of an input token, a one-hour write at twice; its own 5 input tokens at one each, and
+  // its 1 output token at five
+  expect(store.get('session:s1')).toMatchObject({ stats: { [dayKey(0)]: day({ beats: 1, read: 90_000, wrote: 1_200, beatCost: 90_000 * 0.05 + 1_200 * 2 + 5 + 1 * 5 }) } })
 })
 
 test('a five-minute cache weighs a write at 1.25', async ($: Engine, on: On) => {
@@ -21,7 +22,7 @@ test('a five-minute cache weighs a write at 1.25', async ($: Engine, on: On) => 
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  expect((store.get('session:s1') as { stats: Record<string, { beatCost: number }> }).stats[dayKey(0)]!.beatCost).toBe(1_250)
+  expect((store.get('session:s1') as { stats: Record<string, { beatCost: number }> }).stats[dayKey(0)]!.beatCost).toBe(1_250 + 5 + 5)
 })
 
 test('a model the price table lacks is weighed by the common ratios, and the day says so', async ($: Engine, on: On) => {
@@ -30,7 +31,7 @@ test('a model the price table lacks is weighed by the common ratios, and the day
   await cmd($, 'on')
   await $.turn.complete({ ...turn, usage: { ...turn.usage, model: 'claude-future-9' } })
   await clock.advance(3 * M)
-  expect(store.get('session:s1')).toMatchObject({ stats: { [dayKey(0)]: day({ beats: 1, read: 90_000, beatCost: 9_000, common: true }) } })
+  expect(store.get('session:s1')).toMatchObject({ stats: { [dayKey(0)]: day({ beats: 1, read: 90_000, beatCost: 9_000 + 5 + 5, common: true }) } })
 })
 
 test('a turn that comes back to a cache only beats kept warm is counted, with the re-cache it avoided', async ($: Engine, on: On) => {
@@ -274,5 +275,6 @@ test('a store that refuses the record costs the record and Stats, and no beat; i
 
 test('a beat\'s cost and a kept turn\'s re-cache avoided are whole tokens', () => {
   expect(beatAdd('claude-opus-5-5', '5m', 90_001, 1, true).beatCost).toBe(4_501) // 4500.05 + 1.25
+  expect(beatAdd('claude-opus-5-5', '1h', 0, 0, false, { input: 3, output: 1_000 }).beatCost).toBe(5_003) // output at five input tokens
   expect(keptAdd('claude-opus-5-5', '1h', 3).avoided).toBe(6) // 3 × 1.95
 })

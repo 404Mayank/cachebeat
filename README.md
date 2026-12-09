@@ -165,13 +165,13 @@ A command typed while Claude is working takes effect at once. Claude Code shows 
 
 **The Stats page** is the second tab, and `/cachebeat stats` opens it. It adds up what beats cost and what they saved, for today, the last 7 and 30 days, and this session, across every session on your machine:
 
-- **Beats · cost:** the beats sent, and the tokens they read and wrote.
+- **Beats · cost:** the beats sent, and the tokens they read and wrote, with each beat's own short line and reply.
 - **Kept warm · avoided:** the turns that came back to a cache only beats had kept warm, and the tokens they didn't have to cache again. A turn that came back before the cache would have lapsed anyway isn't counted.
 - **Net:** the avoided tokens less the cost, which can be negative: a beat costs something even when no message follows.
 - **Cold sends · re-cached:** the messages sent on a cold cache, and the tokens they cached again.
 - **Guard asked:** the messages the cold guard asked about.
 
-Cost, avoided and net are in input tokens: each request counts by its model's cache prices, a read for a small part of an input token and a write for more than one (an hour's cache twice as much, five minutes' a quarter more). A model cachebeat has no prices for is counted at the usual ones, and the page says so. Under them, one block a day shows the beats of the last 30. It is all counted by cachebeat itself, so it begins when you update to this version.
+Cost, avoided and net are in input tokens: each request counts by its model's prices, a cache read for a small part of an input token and a write for more than one (an hour's cache twice as much, five minutes' a quarter more), and a beat's reply at the model's output price. A model cachebeat has no prices for is counted at the usual ones, and the page says so. Under them, one block a day shows the beats of the last 30. It is all counted by cachebeat itself, so it begins when you update to this version.
 
 ## Settings
 

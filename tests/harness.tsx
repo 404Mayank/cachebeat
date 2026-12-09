@@ -241,8 +241,11 @@ export const stored = (store: Map<string, unknown>) => normalize(store.get('sett
 
 export const WORKING = { ...HINT, props: { ...HINT.props, isWorking: true } } as const
 
-/** The day a 90k-token beat on Opus 5.5 leaves: it read 90,000 at a twentieth of an input token each. */
-export const BEAT_DAY = { ...emptyDay(), beats: 1, read: 90_000, beatCost: 4_500 }
+/**
+ * The day a 90k-token beat on Opus 5.5 leaves: it read 90,000 at a twentieth of an input token each, and its own 5 input
+ * tokens and 1 output token (five times an input token) cost 10 more.
+ */
+export const BEAT_DAY = { ...emptyDay(), beats: 1, read: 90_000, beatCost: 4_510 }
 
 export const buttons = async (ui: { findAll: (q: { type: string }) => Promise<{ key?: string }[]> }, prefix: string) =>
   (await ui.findAll({ type: 'Button' })).map(b => b.key ?? '').filter(k => k.startsWith(prefix))

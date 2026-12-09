@@ -176,6 +176,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     rt.beating = false
     release()
   })
+  const rest = { input: r.usage?.input_tokens ?? 0, output: r.usage?.output_tokens ?? 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
   })
@@ -184,7 +185,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'stop': return end(action.why)
     case 'read-then-failed':
       warmFrom(sentAt)
-      await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false))
+      await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false, rest))
       await schedule($)
       return `${action.label} after the cache was read; it counts as kept warm`
     case 'refused':
@@ -218,7 +219,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       // the first beat on a new model writes its cache, as the next turn would have: kept warm from here
       rt.s.warmModel = model
       warmFrom(sentAt)
-      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false)) // it paid for the write, though it is no beat of the count
+      await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // it paid for the write, though it is no beat of the count
       const warmed = `♥ warmed the new model's cache (${action.wrote.toLocaleString()} written)`
       tell($, warmed)
       await schedule($)
@@ -228,7 +229,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       const { got, wrote } = action
       // stamped before any await: the claim is released, and a beat entering meanwhile must count from this one
       warmFrom(sentAt)
-      await countDay($, beatAdd(model, ttlBefore, got, wrote, false)) // what it cost, though no beat of the count
+      await countDay($, beatAdd(model, ttlBefore, got, wrote, false, rest)) // what it cost, though no beat of the count
       // the evidence read again: the lifetime may have moved since the beat was timed (credits, a setting, Claude Code's
       // report), and Claude Code may have examined this miss
       const { after } = await readTtl($, true)
@@ -266,7 +267,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       rt.s.lastWrote = wrote
       rt.s.beats++
       rt.beatsSince++
-      await countDay($, beatAdd(model, lifetime(), got, wrote, true))
+      await countDay($, beatAdd(model, lifetime(), got, wrote, true, rest))
       if (rt.cfg.heartAnimate) rt.blast = 0
       const renewed = `♥ cache renewed (${got.toLocaleString()} read, ${wrote.toLocaleString()} written)`
       if (logs(rt.cfg.onBeat) || (rt.s.row === null && !rt.isStatusOnBand)) $.ui.log(renewed) // else no line at all says it
