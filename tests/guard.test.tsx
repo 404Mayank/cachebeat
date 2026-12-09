@@ -69,7 +69,7 @@ test('a /model landing while a request is on its way: the cache is the request\'
   answers.push('Send')
   await $.turn.complete(turn)
   await $.turn.start({ text: 'run the tests', turnId: 't2' })
-  switchTo('claude-sonnet-5-5') // the session's model by the time the request on Opus is answered
+  switchTo(SWITCH.to_model) // the session's model by the time the request on Opus is answered
   await step($, 't2', 0)
   await $.turn.complete({ ...turn, turnId: 't2' })
   await clock.advance(10 * M)
@@ -101,7 +101,7 @@ test('after /model and past the lifetime, the cache is cold for the time: said s
 test('a cache known only from a resume hint, with no request seen on any model, is never cold for the model', async ($: Engine, on: On) => {
   const { switchTo, questions } = await setup($, on, { chat: CHAT, stored: { 'session:s1': on2 }, contextTokens: 184_000 })
   await $.classic.SessionStart(hintOf(10 * 60))
-  switchTo('claude-sonnet-5-5')
+  switchTo(SWITCH.to_model)
   await $.classic.PostModelSwitch(SWITCH)
   expect((await stateNow($)).cache).toMatchObject({ state: 'warm', coldBecause: null })
   expect((await submit($)).drop).toBe(undefined)
@@ -568,7 +568,7 @@ test("after a /model switch Claude Code asked about (a warm cache, the person's 
   await $.turn.complete(turn)
   await clock.advance(10 * M)
   await $.classic.PreModelSwitch(SWITCH)
-  switchTo('claude-sonnet-5-5')
+  switchTo(SWITCH.to_model)
   await $.classic.PostModelSwitch(SWITCH)
   expect((await submit($)).drop).toBe(undefined)
   expect([questions, sent]).toEqual([[], ['go on']])
@@ -580,7 +580,7 @@ for (const [what, pre] of [['a switch from Remote Control or the SDK', { ...SWIT
     await $.turn.complete(turn)
     await clock.advance(10 * M)
     await $.classic.PreModelSwitch(pre)
-    switchTo('claude-sonnet-5-5')
+    switchTo(SWITCH.to_model)
     await $.classic.PostModelSwitch(SWITCH)
     answers.push("Don't send")
     await submit($)

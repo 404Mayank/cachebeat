@@ -97,7 +97,7 @@ test('Reduce motion: the heart is a still glyph for its state, the count beside 
   await clock.advance(3 * M + 3 * TICK)
   await draw($, HINT)
   expect(tails.at(-1)).toBe('♥ ×1') // no blast
-  switchTo('claude-sonnet-5-5')
+  switchTo(SWITCH.to_model)
   await $.classic.PostModelSwitch(SWITCH)
   await draw($, HINT)
   expect(tails.at(-1)).toBe('◌ ×1') // paused for the new model
