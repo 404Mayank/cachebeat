@@ -1,0 +1,80 @@
+# cachebeat's architecture
+
+cachebeat is a Claude Code mod: one hooks module, `hooks/register.tsx`, named in `hooks/hooks.json`. Claude Code loads it, calls `register(on)`, and from then on runs the hooks it registered. This page maps the modules behind it, the state they share, and how a beat and the cold guard flow through them. The README is the user's guide; this page is for whoever changes the code.
+
+## Module map
+
+`register.tsx` only wires hooks: it calls each area's registration function, and each of those registers that area's `on(...)` hooks.
+
+| Module | What it holds |
+| --- | --- |
+| `register.tsx` | The entry: `lifecycleHooks`, `guardHooks`, `commandHooks`, `toolHooks`, `renderHooks`, `paneHooks`, in that order |
+| **Engine** | |
+| `runtime.ts` | `rt`, the one runtime state object (see below); `fresh` and `restored` for the saved state; `MIN`; the reasons beats pause for (`COLD`, `RESUMED`, …) and `MISSED` |
+| `ttl.ts` | The cache's lifetime (`ttlOf`, `readTtl`), Claude Code's question auto-continue (`autoContinueMs`, `isCutShort`), and the interval that follows (`idle`, `lifetime`) |
+| `warmth.ts` | What this session knows of its cache: `warmFrom`, `markWarm`, `cacheFacts`, `cacheNow`, the chat's size, `coldText` |
+| `records.ts` | Each conversation's record in the store (`keepRecord`, `restoreConversation`, the resume hint, `pruneRecords`), `save`, and the Stats counts (`countDay`, `countKept`, `statsFacts`) |
+| `config.ts` | The settings: `load` from the store, `publish` to the drawings, `changeSettings`, `setSettings`, `syncSettings`, the custom values |
+| `scheduler.ts` | When the next beat comes: `schedule`, `armStep`, `wallCheck`, `checkSafely`, the keep-alive time's end (`endKeep`), `pause`, `stop`, `resumeIfWarmed`; `IDLE`, `RETRY`, `STEP`, `MAX_TTL` |
+| `beat.ts` | One beat: `beat` (the claim), its checks, the fork, and `classifyBeat` / `missOutcome`, the pure reading of its answer; `/rewind` detection (`tailOf`, `isRewound`) |
+| `guard.ts` | The cold guard: `prompt.submit` and the `AskUserQuestion` hook, `askCold`, `coldOutcome`, `noteColdSend` |
+| `lifecycle.ts` | `session.start`, `/clear`, `/resume`, `classic.SessionStart`, `/model`, compaction, and the main turn's `turn.start`, `turn.step`, `turn.complete` |
+| `alerts.ts` | `tell`, `announce`, `logs`, `toasts` as the Alerts settings say; `fireAndForget` |
+| **Replies and tools** | |
+| `text.ts` | Words more than one part says alike: `clockText`, `keepLeft`, `untilNext`, `firstOrNext`, `intervalFrom`, `PATH` |
+| `commands.ts` | `/cachebeat` and its words (`turnOn`, `scoped`, `guardCommand`), and the line each answers with |
+| `toolHandlers.ts` | The `state` and `set` tools' answers (`stateOf`, `sessionOf`, `cacheOf`, `contextOf`, `answerSet`), and `factsOf`, the Status page's figures |
+| `tools.ts` | The tools' specs and the reading of their input (`parseOnly`, `parseSet`), and their transcript summaries |
+| **Drawing** | |
+| `view.ts` | What the drawings read, without drawing: the turn line's text (`refreshLine`), the heart's pulse (`setPulse`), and the animation tickers |
+| `render.tsx` | The tool rows in the transcript, the turn line under the latest turn, the heart on the hint row, the desktop's band |
+| `paneController.tsx` | The settings pane as the session runs it: `openSettings`, focus and pages (`focusOn`, `goTo`), each action, the `ui.focus`, `ui.scroll` and `ui.close` hooks |
+| `pane.tsx` | The pane's drawing, pure: `settingsPane`, `statusText`, `paint`, `cut` |
+| **Pure helpers** | |
+| `settings.ts` | The settings' defaults, rows and tabs, readers (`parseMinutes`, …), formatters (`fmt`, `tokens`, `plural`, `shown`), looks and effects |
+| `cache.ts` | `viewOf`: warm, cold or unknown, from the facts. The one place that judges it |
+| `animations.ts` | The heart's animations and their frames |
+| `stats.ts`, `status.ts` | The Stats and Status pages' counts and rows |
+| `prices.ts` | Cache prices per model, as ratios to an input token |
+
+The engine modules import no drawing module except `view.ts`, and `commands.ts` imports `paneController.tsx` only to open the pane. Two pairs import each other, which ES modules allow since neither uses the other while it loads: `scheduler.ts` and `beat.ts` (a step that comes due beats; a beat schedules the next), and `commands.ts` and `paneController.tsx` (the command opens the pane; the pane's This session row turns beating on as the command does).
+
+Two rules of Claude Code's own check on a hooks module (`claude plugin validate`) shape the code:
+
+- **`$` crosses a file only into a function declaration.** A helper that takes `$` and is called from another file is `function name($, …) { … }`, never `const name = ($, …) => …`.
+- **An atom is read where it is declared.** `read($, x)` and `update($, x, …)` need `x` to be an `atom(...)` const of the same file, so each module that reads or writes the drawn state declares the atoms it uses, the same plugin, key and initial everywhere.
+
+## Runtime state
+
+All the module's mutable state is one object, `rt` in `runtime.ts`, made by `newRuntime()`. Every module imports it and reads or writes its fields: `rt.s`, `rt.cfg`, `rt.busy`, `rt.timer`, and so on, each with a comment on what it holds.
+
+- **`rt.s`** (type `Saved`) is what survives a reload: it is written to the `saved` atom by `save()` and read back at `session.start`. Part of it (on or off, the keep-alive time, the beat count, the cold guard, the Stats days, the cache's last read) is also the conversation's record in the store, by its id, for 30 days.
+- **The settings** are `rt.cfg` (as they apply here), `rt.global` (for all folders) and `rt.own` (this folder's own), read by `config.ts`'s `load` from the store, since another session may change them.
+- **The rest** is this load's own: the turn in progress, the timer and its call number (`rt.scheduling`), the beat's claim, the pane, the animation tickers.
+- **Resets** are declarative: `reset(ON_START)` at each `session.start` (a reload or a worker respawn may keep the module's state), and `reset(ON_NEW_CONVERSATION)` after `/clear` or `/resume`.
+
+What the drawings read is not in `rt` but in atoms (`cachebeat.pulse`, `cachebeat.line`, `cachebeat.settings`, …, listed in `types/index.d.ts`), so a change to one redraws what reads it.
+
+`fireAndForget($, promise, label?, to?)` in `alerts.ts` is the one way to leave a promise running with nothing awaiting it (a timer's callback, a redraw, a pane action): a failure is logged, to the debug log by default, or to the transcript for the jobs that always said theirs.
+
+## A beat, from timer to answer
+
+1. **Something moves the cache's count**: a turn's request is answered (`turn.step` in `lifecycle.ts` calls `markWarm` with when it was sent), a turn ends, a setting changes, `/cachebeat on`. Each calls `schedule()`.
+2. **`schedule()`** (`scheduler.ts`) cancels the timer, works out whether beats wait (off, a request on its way, a small chat, a pause such as `/model` or a cold cache) or are armed, sets `rt.s.nextAt` to the last read plus `idle()`, sets the heart's pulse, saves, and redraws the line. Each call takes a new call number; one still awaiting when a newer starts leaves the timer to it.
+3. **`armStep()`** waits at most `STEP` (a minute): a timer stops while the machine sleeps, so the deadline is the wall clock's. At each step `wallCheck()` (through `checkSafely()`, which retries a check that throws) ends the keep-alive time if it has come, beats if `nextAt` has come, or redraws and steps again.
+4. **`beat()`** (`beat.ts`) takes the claim before its first await, so a timer's beat and `/cachebeat now` never both fork. Its checks: Stop after idle, a cache gone cold (`viewOf`), usage limits, a small chat, a `/rewind`, a new model.
+5. **The fork**: `$.model.fork` re-sends the conversation with cachebeat's own line, tagged `[cachebeat]`. The claim ends when it is answered.
+6. **`classifyBeat(result, context)`** reads the answer, purely: set aside (the conversation changed), stop, kept warm though it failed, refused, failing, retry, out of reach, a new model's cache written, not served, or renewed. `beatChecked` then acts on it: counts it for Stats, pauses, stops, retries a minute later, or schedules the next. A beat the cache didn't serve, idle, is read by `missOutcome`: one miss goes on, a second on an hour's cache means it lasts five minutes.
+
+## The cold guard, from message to send
+
+1. **`prompt.submit`** (`guard.ts`) passes a message mid-turn. Between turns it syncs the settings, reads the lifetime, and asks `cacheNow()` (`warmth.ts`, judged by `viewOf`) whether the cache is cold, or may have lapsed with its lifetime unknown.
+2. A cold send the guard doesn't ask about (it is off, the chat is under its size, the model changed with **after /model** off, or the message comes from where nobody can be asked) goes through, counted for Stats by `noteColdSend`.
+3. **`askCold()`** counts the question, sets its own timer (the send-after wait, or the 5-minute ceiling under don't send) and asks with `$.ui.ask`. While it's open, `rt.asking` holds it: the `AskUserQuestion` hook knows the question by its text, closes it when the timer fires, and notes Claude Code's auto-continue closing it.
+4. **`coldOutcome(answer, closed, wait)`** turns that into send, send unanswered, drop, drop unanswered or drop for a changed conversation. A drop returns `{ drop }` with the reason; a send says it was sent on a cold cache, and goes on with `next(e)`.
+
+## Tests and type-check
+
+- **Tests**: `claude plugin test .` from the repository's root runs every `*.test.tsx` under it, each file in a process of its own, against the engine itself. They live in `tests/`, one file per area, with `tests/harness.tsx` holding `setup()`, which stands a mocked world (clock, store, session, model, the question dialog) beneath the plugin, and the shared fixtures. About 20 seconds.
+- **Type-check**: CI's `Type-check` step. The plugin-authoring skill writes Claude Code's declarations (`claude-code.d.ts`) as it loads; copy them to `.claude-plugin/types/` (not committed) and run `tsc -p .` with the pinned TypeScript. See [CONTRIBUTING.md](../CONTRIBUTING.md).
+- **Validate**: `claude plugin validate --strict .`, as CI does, which also runs Claude Code's checks on the hooks module.
