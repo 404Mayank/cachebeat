@@ -340,7 +340,7 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'onCold', label: 'If cache goes cold', values: ['wait', 'stop'],
-        fmt: v => (v === 'wait' ? 'beat again after your next message' : 'stop beating'),
+        fmt: v => (v === 'wait' ? 'wait for your next message' : 'stop beating'),
         help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message, or on auto beat on, every 4m once two in a row find it lasts 5m; or stop.',
       },
       {

@@ -62,7 +62,7 @@ test('Status draws warm with the time left, and the beating row with its interva
   await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
-  expect(rows.Cache).toBe('warm (1h lifetime, last read 12m ago) · 48m left')
+  expect(rows.Cache).toBe('warm, 48m left (1h lifetime, last read 12m ago)')
   expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
   await ui.unmount()
 })
@@ -75,7 +75,7 @@ test('Status rounds a time left up, as the turn line does, and an age down', asy
   const line = await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
-  expect(rows.Cache).toBe('warm (1h lifetime, last read 12m ago) · 48m left')
+  expect(rows.Cache).toBe('warm, 48m left (1h lifetime, last read 12m ago)')
   expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
   expect(line).toContain('1h 48m left') // the answer line says the same
   await ui.unmount()

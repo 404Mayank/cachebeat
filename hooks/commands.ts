@@ -148,17 +148,17 @@ const OPENED = 'settings opened'
 
 /** `/cachebeat help`: every word, with an example each. */
 export const HELP = [
-  '/cachebeat                 on or off here, the cache, the next beat (also: status)',
-  "/cachebeat on | off        keep this session's cache warm with no time limit, or stop",
-  '/cachebeat 2h              keep it warm that long, then off: 45m, 2h, 1h30m (5m to 48h)',
-  '/cachebeat until 5pm       keep it warm until a time: 5pm, 5:30pm, 17:30 (past today: tomorrow)',
-  '/cachebeat now             beat right away',
-  '/cachebeat guard on | off  the cold guard, for this session',
-  '/cachebeat global on | off new sessions start on or off, in all folders, and this one too',
-  '/cachebeat global 30       beat after 30 minutes idle, in all folders (1–55, or auto)',
-  '/cachebeat local …         the same for this folder alone; local reset drops its own',
-  '/cachebeat stats           the last 30 days',
-  '/cachebeat settings        the menu',
+  'commands, each after /cachebeat:',
+  '  (nothing), status   on or off here, the cache, the next beat',
+  "  on | off            this session's beats, with no time limit",
+  '  2h                  keep it warm 2 hours, then off (5m to 48h: 45m, 1h30m)',
+  '  until 5pm           keep it warm until then (5pm, 5:30pm, 17:30)',
+  '  now                 beat right away',
+  '  guard on | off      the cold guard, for this session',
+  '  global on | off     new sessions start on or off, in all folders',
+  '  global 30           beat after 30 minutes idle, in all folders (or auto)',
+  '  local …             the same for this folder alone; local reset drops it',
+  '  stats | settings    the last 30 days | the menu',
   'Or ask Claude in your own words: "keep the cache warm while I\'m at lunch".',
 ].join('\n')
 

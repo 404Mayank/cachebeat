@@ -90,14 +90,24 @@ const firstOf = (id: string, c: BeatSettings) =>
   id === 'summary' ? STATUS_ACTIONS[0]! : READ_ONLY.some(p => p.id === id) ? `tab:${id}` : id === 'beating' ? 'session' : `row:${TABS.find(t => t.id === id)!.rows.find(r => !r.show || r.show(c))!.key}`
 
 /** What a key the pane hooks does: pass it on, put it in the prompt, take it for nothing, go back from a list, or show a tab. */
-export type PaneKey = { kind: 'pass' } | { kind: 'prompt' } | { kind: 'none' } | { kind: 'back' } | { kind: 'tab'; id: string; isOnBar: boolean }
+export type PaneKey = { kind: 'pass' } | { kind: 'prompt' } | { kind: 'none' } | { kind: 'back' } | { kind: 'tab'; id: string; isOnBar: boolean } | { kind: 'focus'; key: string }
 
 /**
  * A key the pane hooks (←, →, a digit), by where the focus is and whether the prompt holds text. A field (a custom
  * value, a hex) keeps every key; a digit after text in the prompt was meant for it; ←→ in a list go back (←) or nowhere
  * (→); anywhere else they show the tab beside, on the bar or in the tab as the focus was.
  */
-export function paneKey(key: string, focus: string, page: PanePage, hasPromptText: boolean): PaneKey {
+export function paneKey(key: string, focus: string, page: PanePage, hasPromptText: boolean, ring: readonly string[] = []): PaneKey {
+  if (key === 'up' || key === 'down') {
+    // ↑↓ walk the page's own elements: ↓ on the tab bar goes in, ↑ from the first climbs back to it; past the last, the
+    // window scrolls on (a list's own first, its ‹, stays put)
+    const isOnBar = focus.startsWith('tab:') || focus === ''
+    if (isOnBar) return key === 'down' && ring.length ? { kind: 'focus', key: ring[0]! } : { kind: 'none' }
+    const i = ring.indexOf(focus)
+    const j = i < 0 ? 0 : i + (key === 'down' ? 1 : -1)
+    if (j < 0) return page.picker ? { kind: 'none' } : { kind: 'focus', key: `tab:${page.tab}` }
+    return j < ring.length ? { kind: 'focus', key: ring[j]! } : { kind: 'pass' }
+  }
   if (focus === 'custom' || HEX_KEYS.includes(focus)) return { kind: 'pass' }
   if (/^\d$/.test(key)) return hasPromptText ? { kind: 'prompt' } : { kind: 'pass' }
   if (page.picker) return key === 'left' ? { kind: 'back' } : { kind: 'none' }
@@ -251,13 +261,17 @@ export function paneHooks(on: On) {
   // ←→ move between tabs wherever the focus is (in a list, ← goes back to its row), so neither reaches the prompt, where
   // ← on an empty one opens the agents view. A digit jumps to a tab only while the prompt is empty: typed after text
   // there, it was meant for the prompt. A field of the pane (a custom value, a hex) keeps every key it takes
-  on('ui.key', { component: 'Pane', requestId: 'cachebeat-settings', key: ['left', 'right', '1', '2', '3', '4', '5', '6', '7'] }, async ($, e, next) => {
+  on('ui.key', { component: 'Pane', requestId: 'cachebeat-settings', key: ['left', 'right', 'up', 'down', '1', '2', '3', '4', '5', '6', '7'] }, async ($, e, next) => {
     if (rt.paneSurface !== 'terminal' || e.ctrl || e.meta || e.shift) return next(e)
     const focus = await read($, focusAtom)
     const page = await read($, pageAtom)
     const hasText = /^\d$/.test(e.key) && (await $.prompt.read()).text !== ''
-    const to = paneKey(e.key, focus, page, hasText)
+    const to = paneKey(e.key, focus, page, hasText, rt.ring)
     if (to.kind === 'pass') return next(e)
+    if (to.kind === 'focus') {
+      if (to.key.startsWith('tab:')) await update($, pageAtom, () => ({ tab: page.tab, picker: null }))
+      await focusOn($, to.key)
+    }
     if (to.kind === 'prompt') await $.prompt.fill({ text: e.key, mode: 'insert' })
     if (to.kind === 'back') await goTo($, { ...page, picker: null }, `row:${page.picker}`)
     if (to.kind === 'tab') await goTo($, { tab: to.id, picker: null }, to.isOnBar ? `tab:${to.id}` : firstOf(to.id, rt.editsFolder ? rt.cfg : rt.global))

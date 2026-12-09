@@ -82,9 +82,10 @@ async function introduce($: EngineInterface) {
   const keys = await $.store.keys()
   await $.store.set(INTRODUCED, true)
   if (keys.some(k => k === 'settings' || k === 'folders' || (k.startsWith('session:') && k !== `session:${id}`))) return
-  const beating = rt.s.enabled ? 'beating is on here' : 'beating is off here (/cachebeat on keeps this session\'s cache warm while you\'re away)'
-  const guard = rt.s.guard ?? rt.cfg.coldGuard ? ' Its cold guard is on: it asks before a message goes to a cache that has gone cold.' : ''
-  $.ui.log(`cachebeat is installed: ${beating}.${guard} /cachebeat help lists the commands.`)
+  const beating = rt.s.enabled ? 'Beating is on here' : 'Beating is off here: /cachebeat on keeps this session\'s cache warm while you\'re away'
+  const guard = rt.s.guard ?? rt.cfg.coldGuard ? ' The cold guard is on: it asks before a message goes to a cache that has gone cold.' : ''
+  // Claude Code draws a plugin's line after its name (`cachebeat: `), so the line doesn't say it again
+  $.ui.log(`installed. ${beating}.${guard} /cachebeat help lists the commands.`)
 }
 
 /** Spans in a row joined where they look alike, so a line draws as few runs of text as it can. */

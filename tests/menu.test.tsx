@@ -20,6 +20,17 @@ test('← and → show the tab beside, round at either end, on the bar or in the
   expect(paneKey('right', 'opt:2', { tab: 'beating', picker: 'interval' }, false)).toEqual({ kind: 'none' })
 })
 
+test('↓ on the tab bar goes into the tab and ↑ from its first element climbs back; ↑ in a list stays in it', () => {
+  const ring = ['folder', 'row:stopAfterHours', 'row:onCold']
+  const limits = { tab: 'limits', picker: null }
+  expect(paneKey('down', 'tab:limits', limits, false, ring)).toEqual({ kind: 'focus', key: 'folder' })
+  expect(paneKey('up', 'tab:limits', limits, false, ring)).toEqual({ kind: 'none' })
+  expect(paneKey('up', 'folder', limits, false, ring)).toEqual({ kind: 'focus', key: 'tab:limits' })
+  expect(paneKey('down', 'folder', limits, false, ring)).toEqual({ kind: 'focus', key: 'row:stopAfterHours' })
+  expect(paneKey('down', 'row:onCold', limits, false, ring)).toEqual({ kind: 'pass' }) // past the last: the window scrolls
+  expect(paneKey('up', 'back', { tab: 'limits', picker: 'stopAfterHours' }, false, ['back', 'opt:0'])).toEqual({ kind: 'none' })
+})
+
 test('a digit jumps to a tab while the prompt is empty, and goes into the prompt after text there; a field keeps every key', () => {
   expect(paneKey('3', 'tab:summary', BAR, false)).toEqual({ kind: 'pass' })
   expect(paneKey('3', 'tab:summary', BAR, true)).toEqual({ kind: 'prompt' })

@@ -6,7 +6,7 @@ import type { On } from 'claude-code'
 import { narrowAt, variant } from '../hooks/animations'
 import { BEAT, cmd, draw, HINT, M, row, setup, submit, SWITCH, TICK, turn } from './harness'
 
-const FIRST = "cachebeat is installed: beating is off here (/cachebeat on keeps this session's cache warm while you're away). Its cold guard is on: it asks before a message goes to a cache that has gone cold. /cachebeat help lists the commands."
+const FIRST = "installed. Beating is off here: /cachebeat on keeps this session's cache warm while you're away. The cold guard is on: it asks before a message goes to a cache that has gone cold. /cachebeat help lists the commands."
 
 test('the first session after install says once that cachebeat is there, off, with its cold guard on', async ($: Engine, on: On) => {
   const { logs, store, start } = await setup($, on, { isFirstRun: true })

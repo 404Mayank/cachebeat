@@ -93,8 +93,8 @@ test('a command\'s answer starts with the words it understood; status is the bar
 test('/cachebeat help lists every word with an example, a line each', async ($: Engine, on: On) => {
   await setup($, on)
   expect(await cmdEchoed($, 'help')).toBe(HELP)
-  for (const word of ['on | off', '2h', 'until 5pm', 'now', 'guard on | off', 'global 30', 'local', 'stats', 'settings']) expect(HELP).toContain(`/cachebeat ${word}`)
-  expect(HELP.split('\n').length).toBeGreaterThan(8)
+  for (const word of ['on | off', '2h', 'until 5pm', 'now', 'guard on | off', 'global 30', 'local', 'stats | settings', '(nothing), status']) expect(HELP).toContain(`\n  ${word}`)
+  for (const line of HELP.split('\n')) expect([line, line.length <= 76]).toEqual([line, true]) // unwrapped beside the reply's own indent
 })
 
 test('global and local minutes set only the interval: a session that is off stays off', async ($: Engine, on: On) => {
