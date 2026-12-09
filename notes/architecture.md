@@ -19,7 +19,7 @@ cachebeat is a Claude Code mod: one hooks module, `hooks/register.tsx`, named in
 | `beat.ts` | One beat: `beat` (the claim), its checks, the fork, and `classifyBeat` / `missOutcome`, the pure reading of its answer; `/rewind` detection (`tailOf`, `isRewound`) |
 | `guard.ts` | The cold guard: `prompt.submit` and the `AskUserQuestion` hook, `askCold`, `coldOutcome`, `noteColdSend` |
 | `lifecycle.ts` | `session.start`, `/clear`, `/resume`, `classic.SessionStart`, `/model`, compaction, and the main turn's `turn.start`, `turn.step`, `turn.complete` |
-| `alerts.ts` | `tell`, `announce`, `logs`, `toasts` as the Alerts settings say; `fireAndForget` |
+| `alerts.ts` | `tell`, `announce`, `logs`, `toasts` as the Alerts settings say; `fault` for an action the person asked for that failed; `fireAndForget` |
 | **Replies and tools** | |
 | `text.ts` | Words more than one part says alike: `clockText`, `keepLeft`, `untilNext`, `firstOrNext`, `intervalFrom`, `PATH` |
 | `commands.ts` | `/cachebeat` and its words (`turnOn`, `scoped`, `guardCommand`), and the line each answers with |
@@ -64,7 +64,7 @@ What the drawings read is not in `rt` but in atoms (`cachebeat.pulse`, `cachebea
 3. **`armStep()`** waits at most `STEP` (a minute): a timer stops while the machine sleeps, so the deadline is the wall clock's. At each step `wallCheck()` (through `checkSafely()`, which retries a check that throws) ends the keep-alive time if it has come, beats if `nextAt` has come, or redraws and steps again.
 4. **`beat()`** (`beat.ts`) takes the claim before its first await, so a timer's beat and `/cachebeat now` never both fork. Its checks: Stop after idle, a cache gone cold (`viewOf`), usage limits, a small chat, a `/rewind`, a new model.
 5. **The fork**: `$.model.fork` re-sends the conversation with cachebeat's own line, tagged `[cachebeat]`. The claim ends when it is answered.
-6. **`classifyBeat(result, context)`** reads the answer, purely: set aside (the conversation changed), stop, kept warm though it failed, refused, failing, retry, out of reach, a new model's cache written, not served, or renewed. `beatChecked` then acts on it: counts it for Stats, pauses, stops, retries a minute later, or schedules the next. A beat the cache didn't serve, idle, is read by `missOutcome`: one miss goes on, a second on an hour's cache means it lasts five minutes.
+6. **`classifyBeat(result, context)`** reads the answer, purely: set aside (the conversation changed), stop, kept warm though it failed, refused, failing, retry, out of reach, a new model's cache written, not served, or renewed. `beatChecked` then acts on it: counts it for Stats, pauses, stops, retries a minute later, or schedules the next. A beat the cache didn't serve, idle, reads the lifetime again and is judged by `missOutcome`: a changed lifetime retimes beats; else one miss goes on and a second in a row pauses until the next turn ([engine-0.12.0.md](engine-0.12.0.md)). A failed beat's retry goes through `scheduleRetry`, no later than the cache would last.
 
 ## The cold guard, from message to send
 
