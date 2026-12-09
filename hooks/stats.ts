@@ -129,17 +129,28 @@ export const statsText = (f: StatsFacts) =>
 const LABEL = 23
 /** The columns' widths: the last one wider, so "This session" stands two cells clear of "30 days". */
 const COLS = [13, 13, 13, 14]
-const cells = (texts: readonly string[]) => texts.map((t, i) => t.padStart(COLS[i]!)).join('')
+const TITLES = ['Today', '7 days', '30 days', 'This session']
+/** Which columns stay as the pane narrows: the month and this session first, then the week, then today. */
+const KEPT = [2, 3, 1, 0]
+const STRIP_TAIL = ' 30 days ago → today'
 /** A count and its figure, or 0 for neither: a figure with no count (a paid write no beat of the count) still shows. */
 const both = (n: number, amount: number) => (n === 0 && Math.round(amount) === 0 ? '0' : `${n} · ${tokens(Math.round(amount))}`)
 
-/** The page's lines, each its own row: the spans as columns, in the order of use. The note says so when a figure used the common rates. */
-export function statsLines(f: StatsFacts): { header: string; rows: string[]; strip: string; note: string } {
-  const spans = [f.today, f.week, f.month, f.session]
-  const row = (label: string, of: (d: Day) => string) => `${label.padEnd(LABEL)}${cells(spans.map(of))}`
+/**
+ * The page's lines, each its own row and none wider than `columns`: the spans as columns, in the order of use, as many as
+ * fit (the month and this session first), so a narrow or docked pane drops columns rather than wrapping them. The note
+ * says so when a figure used the common rates.
+ */
+export function statsLines(f: StatsFacts, columns = LABEL + 53): { header: string; rows: string[]; strip: string; note: string } {
+  const all = [f.today, f.week, f.month, f.session]
+  const fits = Math.max(1, Math.min(4, Math.floor((columns - 1 - LABEL) / 13)))
+  const shown = KEPT.slice(0, fits).sort((a, b) => a - b)
+  const cells = (texts: readonly string[]) => shown.map(i => texts[i]!.padStart(COLS[i]!)).join('')
+  const row = (label: string, of: (d: Day) => string) => `${label.padEnd(LABEL)}${cells(all.map(of))}`
   const common = f.month.common || f.session.common
+  const strip = `${'Beats by day'.padEnd(LABEL)}${stripOf(f.strip)}`
   return {
-    header: `${''.padEnd(LABEL)}${cells(['Today', '7 days', '30 days', 'This session'])}`,
+    header: `${''.padEnd(LABEL)}${cells(TITLES)}`,
     rows: [
       row('Beats · cost', d => both(d.beats, d.beatCost)),
       row('Kept warm · avoided', d => both(d.kept, d.avoided)),
@@ -147,7 +158,7 @@ export function statsLines(f: StatsFacts): { header: string; rows: string[]; str
       row('Cold sends · re-cached', d => both(d.cold, d.coldTokens)),
       row('Guard asked', d => `${d.held}`),
     ],
-    strip: `${'Beats by day'.padEnd(LABEL)}${stripOf(f.strip)} 30 days ago → today`,
+    strip: strip.length + STRIP_TAIL.length < columns ? `${strip}${STRIP_TAIL}` : strip,
     note: common ? "A model missing from the price table was weighed at a nearby model's rates or the common ones." : "Input-token equivalents: each request weighed by its model's cache rates.",
   }
 }

@@ -40,7 +40,7 @@ export const usageName = (kind: string) => kind.replace('_', '-')
 const span = (m: number) => (m < 1 ? 'under 1m' : durationText(m))
 
 function cacheRow(c: StatusFacts['cache']) {
-  const life = c.ttl === 'unknown' ? 'TTL not known yet' : `${c.ttl} TTL`
+  const life = c.ttl === 'unknown' ? 'lifetime not known yet' : `${c.ttl} lifetime`
   if (c.state === 'unknown' && c.lastReadMinutesAgo !== null) return `may have lapsed (${life}, last read ${span(c.lastReadMinutesAgo)} ago)`
   if (c.state === 'unknown') return `nothing cached yet (${life})`
   const read = `last read ${span(c.lastReadMinutesAgo ?? 0)} ago`

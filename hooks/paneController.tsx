@@ -4,8 +4,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Folder, PanePage, Pulse } from '../types'
 import { fireAndForget } from './alerts'
-import { cut, PANE, settingsPane } from './pane'
-import { AUTO, DEFAULTS, frameMs, lookOf, PAGES, READ_ONLY, rowOf, tabBeside, TABS } from './settings'
+import { cut, PANE, settingsPane, STATUS_ACTIONS } from './pane'
+import { AUTO, DEFAULTS, frameMs, HEX_KEYS, lookOf, PAGES, READ_ONLY, rowOf, tabBeside, TABS } from './settings'
 import { rt } from './runtime'
 import type { Runtime } from './runtime'
 import { label } from './tools'
@@ -28,6 +28,15 @@ const tickAtom = atom({ plugin: 'cachebeat', key: 'tick' } as const, 0)
 const pageAtom = atom({ plugin: 'cachebeat', key: 'page' } as const, { tab: 'beating', picker: null } as PanePage)
 const focusAtom = atom({ plugin: 'cachebeat', key: 'focus' } as const, '')
 
+/**
+ * Whether the pane held the keyboard when it last drew: typing in the prompt takes it away, with nothing else to say so.
+ * A press on a tab then asks for it back.
+ */
+let isPaneFocused = true
+
+/** The pane as `openSettings` opens it, and as a press or Esc asks for the keyboard again. */
+const OPEN = { id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 } as const
+
 /** Opens the pane on `tab`: the Beating tab for the settings, Status for a bare /cachebeat. */
 export async function openSettings($: EngineInterface, tab = 'beating') {
   await syncSettings($)
@@ -41,7 +50,7 @@ export async function openSettings($: EngineInterface, tab = 'beating') {
   rt.editsFolder = Object.keys(rt.own).length > 0 // a folder with settings of its own opens on them
   rt.isPaneOpen = true
   await update($, pageAtom, () => ({ tab, picker: null }))
-  await $.ui.open({ id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 })
+  await $.ui.open(OPEN)
   await focusOn($, `tab:${tab}`, true)
 }
 
@@ -73,9 +82,27 @@ async function goTo($: EngineInterface, page: PanePage, key: string, isLanding =
   await focusOn($, key, isLanding)
 }
 
-/** The first element of a tab's settings, where going into it lands; a read-only tab has none, so the focus stays on the tab bar. */
+/**
+ * The first element of a tab, where going into it lands: Status's first action, a settings tab's first row. Stats has
+ * none, so the focus stays on the tab bar.
+ */
 const firstOf = (id: string, c: BeatSettings) =>
-  READ_ONLY.some(p => p.id === id) ? `tab:${id}` : id === 'beating' ? 'session' : `row:${TABS.find(t => t.id === id)!.rows.find(r => !r.show || r.show(c))!.key}`
+  id === 'summary' ? STATUS_ACTIONS[0]! : READ_ONLY.some(p => p.id === id) ? `tab:${id}` : id === 'beating' ? 'session' : `row:${TABS.find(t => t.id === id)!.rows.find(r => !r.show || r.show(c))!.key}`
+
+/** What a key the pane hooks does: pass it on, put it in the prompt, take it for nothing, go back from a list, or show a tab. */
+export type PaneKey = { kind: 'pass' } | { kind: 'prompt' } | { kind: 'none' } | { kind: 'back' } | { kind: 'tab'; id: string; isOnBar: boolean }
+
+/**
+ * A key the pane hooks (←, →, a digit), by where the focus is and whether the prompt holds text. A field (a custom
+ * value, a hex) keeps every key; a digit after text in the prompt was meant for it; ←→ in a list go back (←) or nowhere
+ * (→); anywhere else they show the tab beside, on the bar or in the tab as the focus was.
+ */
+export function paneKey(key: string, focus: string, page: PanePage, hasPromptText: boolean): PaneKey {
+  if (focus === 'custom' || HEX_KEYS.includes(focus)) return { kind: 'pass' }
+  if (/^\d$/.test(key)) return hasPromptText ? { kind: 'prompt' } : { kind: 'pass' }
+  if (page.picker) return key === 'left' ? { kind: 'back' } : { kind: 'none' }
+  return { kind: 'tab', id: tabBeside(`tab:${page.tab}`, key === 'left' ? -1 : 1).id, isOnBar: focus.startsWith('tab:') || focus === '' }
+}
 
 /** Puts a line in the pane's footer. */
 function say($: EngineInterface, text: string) {
@@ -109,6 +136,7 @@ export function paneHooks(on: On) {
     }
     const els = $.ui.resolve(e)
     rt.paneSurface = e.surface
+    isPaneFocused = e.props.isFocused
     const { Text } = els // every surface has it: taken before the check, which may narrow `els` to never
     // a read-only page needs no input: Status draws where the settings can't be changed
     if (!('Input' in els) && !READ_ONLY.some(p => p.id === page.tab)) return <Text>Open cachebeat's settings in the terminal.</Text>
@@ -120,11 +148,14 @@ export function paneHooks(on: On) {
       page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: rt.s.enabled, keepUntil: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now), guard: rt.s.guard,
       autoMinutes: AUTO[rt.s.isCacheShort ? '5m' : rt.ttl], autoContinue: rt.autoContinue, notice: rt.notice, isResetArmed: rt.isResetArmed, isTerminal: e.surface === 'terminal', customs: rt.customs,
       own: place.own, path: where, editsFolder: rt.editsFolder, allFolders: rt.global,
+      isFocused: e.props.isFocused, bodyRows: e.props.scroll.bodyRows, offset: e.props.scroll.offset,
     }
     const { tree, ring: walk } = settingsPane(els as never, shownSettings, view, {
       set: patch => fireAndForget($, setSettings($, patch, to), 'set'),
-      // a press on a tab (Enter, 1-6, a click) shows it and goes into its settings
-      tab: id => fireAndForget($, goTo($, { tab: id, picker: null }, firstOf(id, shownSettings)), 'tab'),
+      // a press on a tab (Enter, 1-7, a click) shows it and goes into its settings. A click on a pane that lost the keyboard
+      // to the prompt asks for it back first; Claude Code gives it only over an empty prompt
+      tab: id => fireAndForget($, (isPaneFocused || rt.paneSurface !== 'terminal' ? Promise.resolve() : $.ui.open(OPEN).then(() => undefined))
+        .then(() => goTo($, { tab: id, picker: null }, firstOf(id, shownSettings), !isPaneFocused)), 'tab'),
       at: key => fireAndForget($, focusOn($, key), 'focus'),
       open: key => {
         // the focus starts on the value set: one of the choices, or the custom field
@@ -152,6 +183,7 @@ export function paneHooks(on: On) {
       },
       back: () => fireAndForget($, goTo($, { ...page, picker: null }, `row:${page.picker}`), 'back'),
       toggleSession: () => fireAndForget($, (rt.s.enabled ? stop($) : turnOn($)).then(t => say($, `this session: ${t}`)), 'this session'),
+      keep: minutes => fireAndForget($, turnOn($, undefined, minutes).then(t => say($, `this session: ${t}`)), 'keep warm'),
       beatNow: () => fireAndForget($, beatNow($).then(t => say($, t)), 'beat now'),
       reset: () => {
         if (!rt.isResetArmed) {
@@ -195,19 +227,40 @@ export function paneHooks(on: On) {
     return r
   })
 
-  // the arrows walk the focus ring, and the window follows it; the wheel and page keys scroll
+  // ↑↓ walk the focus ring, and the window follows it; the wheel and page keys scroll. On the tab bar ↓ goes into the
+  // tab; from a tab's first element ↑ climbs back to the bar
   on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
     if (rt.paneSurface !== 'terminal' || e.origin.kind !== 'person' || e.pointer || Math.abs(e.by) !== 1) return next(e)
     const focus = await read($, focusAtom)
+    const page = await read($, pageAtom)
     if (focus.startsWith('tab:')) {
-      const t = tabBeside(focus, e.by)
-      await goTo($, { tab: t.id, picker: null }, `tab:${t.id}`)
+      if (e.by > 0 && rt.ring.length) await focusOn($, rt.ring[0]!)
       return {}
     }
     const i = rt.ring.indexOf(focus)
     const j = i < 0 ? (e.by > 0 ? 0 : rt.ring.length - 1) : i + e.by
+    if (j < 0 && !page.picker) {
+      await focusOn($, `tab:${page.tab}`)
+      return {}
+    }
     if (j < 0 || j >= rt.ring.length) return next(e) // past either end, the window scrolls on to its edge
     await focusOn($, rt.ring[j]!)
+    return {}
+  })
+
+  // ←→ move between tabs wherever the focus is (in a list, ← goes back to its row), so neither reaches the prompt, where
+  // ← on an empty one opens the agents view. A digit jumps to a tab only while the prompt is empty: typed after text
+  // there, it was meant for the prompt. A field of the pane (a custom value, a hex) keeps every key it takes
+  on('ui.key', { component: 'Pane', requestId: 'cachebeat-settings', key: ['left', 'right', '1', '2', '3', '4', '5', '6', '7'] }, async ($, e, next) => {
+    if (rt.paneSurface !== 'terminal' || e.ctrl || e.meta || e.shift) return next(e)
+    const focus = await read($, focusAtom)
+    const page = await read($, pageAtom)
+    const hasText = /^\d$/.test(e.key) && (await $.prompt.read()).text !== ''
+    const to = paneKey(e.key, focus, page, hasText)
+    if (to.kind === 'pass') return next(e)
+    if (to.kind === 'prompt') await $.prompt.fill({ text: e.key, mode: 'insert' })
+    if (to.kind === 'back') await goTo($, { ...page, picker: null }, `row:${page.picker}`)
+    if (to.kind === 'tab') await goTo($, { tab: to.id, picker: null }, to.isOnBar ? `tab:${to.id}` : firstOf(to.id, rt.editsFolder ? rt.cfg : rt.global))
     return {}
   })
 
@@ -219,7 +272,7 @@ export function paneHooks(on: On) {
     const isInTab = rt.paneSurface === 'terminal' && !focus.startsWith('tab:')
     if (e.origin.kind === 'person' && (page.picker || isInTab)) {
       // Esc has handed the keys back to the prompt: open asks for them again
-      await $.ui.open({ id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 })
+      await $.ui.open(OPEN)
       await goTo($, { ...page, picker: null }, page.picker ? `row:${page.picker}` : `tab:${page.tab}`, true)
       return { value: undefined }
     }

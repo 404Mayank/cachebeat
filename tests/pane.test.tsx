@@ -13,8 +13,8 @@ test('the settings pane: seven tabs (Status, Stats and five of settings), two ch
   const ui = await $.ui.mount(SETTINGS_PANE)
   expect(await buttons(ui, 'tab:')).toEqual(['tab:summary', 'tab:stats', 'tab:beating', 'tab:limits', 'tab:heart', 'tab:status', 'tab:alerts'])
   expect(await ui.find({ key: 'session' })).toBeDefined() // `settings` opens on Beating
-  expect([(await ui.find({ key: 'beatNow' }))?.text, (await ui.find({ key: 'reset' }))?.text]).toEqual(['Beat now', 'Reset all'])
-  expect((await ui.find({ key: 'folder' }))?.text).toBe('Settings for          all folders')
+  expect([(await ui.find({ key: 'beatNow' }))?.text, (await ui.find({ key: 'reset' }))?.text]).toEqual([undefined, 'Reset all']) // Beat now is on Status
+  expect((await ui.find({ key: 'folder' }))?.text).toBe('Settings for          All folders (global)')
 
   await ui.press({ key: 'row:defaultOn' }) // two values: flips
   expect(stored(store).defaultOn).toBe(true)

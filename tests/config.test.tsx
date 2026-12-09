@@ -71,7 +71,7 @@ test('Settings for picks where menu changes save; this folder\'s own are marked,
   expect(await buttons(ui, '')).toContain('folder')
   expect((await ui.find({ key: 'folder' }))?.props).toMatchObject({ dimColor: true }) // all folders, the usual: out of the way
   await ui.press({ key: 'folder' })
-  expect((await ui.find({ key: 'folder' }))?.text).toBe(`Settings for          this folder · ${HOME}`)
+  expect((await ui.find({ key: 'folder' }))?.text).toBe(`Settings for          This folder (local) · ${HOME}`)
   await ui.press({ key: 'row:defaultOn' }) // saved for this folder alone
   await ui.press({ key: 'row:onModelSwitch' })
   expect(store.has('settings')).toBe(false)
@@ -111,7 +111,7 @@ test('the menu opens on this folder\'s settings when it has its own; This sessio
   await setup($, on, { folders: { [HOME]: { interval: 5 } } })
   await cmd($, 'settings')
   const ui = await $.ui.mount(SETTINGS_PANE)
-  expect((await ui.find({ key: 'folder' }))?.text).toBe(`Settings for          this folder · ${HOME}`)
+  expect((await ui.find({ key: 'folder' }))?.text).toBe(`Settings for          This folder (local) · ${HOME}`)
   const order = await buttons(ui, '')
   expect(order.indexOf('session')).toBeLessThan(order.indexOf('folder'))
   expect((await ui.find({ key: 'row:interval' }))?.text).toBe('Beat after idle       5m · this folder ›')

@@ -43,7 +43,7 @@ test('Status after a sleep says cold for how long, with the conversation\'s size
   await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   expect(await statusOf(ui)).toEqual({
-    Cache: 'cold for 2h 14m (1h TTL, last read 3h 14m ago)',
+    Cache: 'cold for 2h 14m (1h lifetime, last read 3h 14m ago)',
     Size: '184k tokens',
     Beating: 'off',
     'This session': 'no beats yet',
@@ -62,7 +62,7 @@ test('Status draws warm with the time left, and the beating row with its interva
   await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
-  expect(rows.Cache).toBe('warm (1h TTL, last read 12m ago) · 48m left')
+  expect(rows.Cache).toBe('warm (1h lifetime, last read 12m ago) · 48m left')
   expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
   await ui.unmount()
 })
@@ -75,7 +75,7 @@ test('Status rounds a time left up, as the turn line does, and an age down', asy
   const line = await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
-  expect(rows.Cache).toBe('warm (1h TTL, last read 12m ago) · 48m left')
+  expect(rows.Cache).toBe('warm (1h lifetime, last read 12m ago) · 48m left')
   expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
   expect(line).toContain('1h 48m left') // the answer line says the same
   await ui.unmount()
@@ -100,7 +100,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   }
   const rows = (f: StatusFacts) => Object.fromEntries(statusRows(f).map(r => [r.label, r.value]))
   expect(rows(facts)).toEqual({
-    Cache: 'nothing cached yet (5m TTL)', Size: 'not counted yet',
+    Cache: 'nothing cached yet (5m lifetime)', Size: 'not counted yet',
     Beating: "on · every 4m idle (this folder's) · next beat after the next turn",
     'This session': '1 beat · the last read 184k, wrote 412', 'Cold guard': 'off · this session', 'Last message': 'none yet',
   })
@@ -114,7 +114,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
   // a long cold reads in days, but the interval a user typed keeps its hours
   const long = rows({ ...facts, cache: { ...facts.cache, state: 'cold', coldForMinutes: 1270 * 60 + 38, lastReadMinutesAgo: 1271 * 60 + 38 }, lastMessageMinutesAgo: 49 * 60 })
-  expect([long.Cache, long['Last message']]).toEqual(['cold for 52d 22h (5m TTL, last read 52d 23h ago)', '2d 1h ago'])
+  expect([long.Cache, long['Last message']]).toEqual(['cold for 52d 22h (5m lifetime, last read 52d 23h ago)', '2d 1h ago'])
   expect(later({ intervalMinutes: 48 * 60 })).toContain('every 48h idle')
 })
 
@@ -123,20 +123,21 @@ test('Status fits 40 rows: eleven rows with every figure, the note one line unde
   await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const texts = (await ui.findAll({ type: 'Text' })).map(x => x.text ?? '')
-  // the tab bar, the rule, seven rows of a label and a value, the note, the footer
-  expect(1 + 1 + (texts.length - 3) / 2 + 1 + 1).toBe(11)
+  // the tab bar, the rule, seven rows of a label and a value, the note, the actions (their one Text, keep warm), the footer
+  expect(1 + 1 + (texts.length - 4) / 2 + 1 + 1 + 1).toBe(12)
   expect(texts.filter(x => /^─+$/.test(x))).toHaveLength(1)
   expect(STATUS_NOTE.length).toBeLessThan(76)
   expect(Object.keys(await statusOf(ui))).toEqual(['Cache', 'Beating', 'Size', 'Cold guard', 'Usage', 'This session', 'Last message'])
   await ui.unmount()
 })
 
-test('Status takes the pane\'s real width, and has no rows to focus or press', async ($: Engine, on: On) => {
+test('Status takes the pane\'s real width, and has no settings rows: only its actions', async ($: Engine, on: On) => {
   await setup($, on)
   await cmd($, '')
   const ui = await $.ui.mount({ ...SETTINGS_PANE, props: { ...SETTINGS_PANE.props, bodyColumns: 60 } })
   expect((await ui.findAll({ type: 'Text' })).filter(x => /^─+$/.test(x.text ?? '')).map(x => x.text?.length)).toEqual([60])
-  for (const key of ['session', 'folder', 'beatNow', 'reset', 'resetRow']) expect(await ui.find({ key })).toBeUndefined()
+  for (const key of ['session', 'folder', 'reset', 'resetRow']) expect(await ui.find({ key })).toBeUndefined()
+  expect([...(await buttons(ui, 'act:')), ...(await buttons(ui, 'keep:')), ...(await buttons(ui, 'beat'))]).toEqual(['act:toggle', 'keep:30', 'keep:60', 'keep:120', 'keep:240', 'beatNow'])
   expect((await buttons(ui, 'row:')).length + (await buttons(ui, 'opt:')).length).toBe(0)
   await ui.unmount()
 })
@@ -153,7 +154,7 @@ test('the tab hotkeys reach every tab, Status and Stats first, and the footer co
   expect(tabs.map(b => [b.key, b.props?.hotkey])).toEqual([
     ['tab:summary', '1'], ['tab:stats', '2'], ['tab:beating', '3'], ['tab:limits', '4'], ['tab:heart', '5'], ['tab:status', '6'], ['tab:alerts', '7'],
   ])
-  expect((await ui.findAll({ type: 'Text' })).some(x => x.text === '↑↓ tabs · enter or 1-7 opens · esc closes')).toBe(true)
+  expect((await ui.findAll({ type: 'Text' })).map(x => x.text)).toContain('←→ tabs · ↓ or enter goes in · 1-7 · esc closes')
   await ui.press({ key: 'tab:limits' })
   expect(await ui.find({ key: 'row:skipSmall' })).toBeDefined()
   await ui.press({ key: 'tab:summary' }) // a press on Status shows it, with nothing to go into
@@ -172,9 +173,9 @@ test('Status counts on while beating is off and nothing else redraws it: the col
   const { clock, sleep } = await coldSetup($, on)
   await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
-  expect((await statusOf(ui)).Cache).toBe('cold for 2h 14m (1h TTL, last read 3h 14m ago)')
+  expect((await statusOf(ui)).Cache).toBe('cold for 2h 14m (1h lifetime, last read 3h 14m ago)')
   sleep(10 * M)
   await clock.advance(STEP)
-  expect((await statusOf(ui)).Cache).toBe('cold for 2h 25m (1h TTL, last read 3h 25m ago)')
+  expect((await statusOf(ui)).Cache).toBe('cold for 2h 25m (1h lifetime, last read 3h 25m ago)')
   await ui.unmount()
 })
