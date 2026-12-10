@@ -1,4 +1,4 @@
-# Handoff: 0.12.0 ready on `ccr-c54d07c3-7w0vy4`, not shipped (2026-12-10)
+# Handoff: 0.12.0 shipped (2026-12-10); 0.12.1 next
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -8,7 +8,26 @@
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
-## 0.12.0 (2026-12-10)
+## 0.12.0 shipped (2026-12-10)
+
+- **Released:** [PR #19](https://github.com/404Mayank/cachebeat/pull/19), `main` fast-forwarded to `4d133c1` (`git push origin <sha>:main`), CI tagged `v0.12.0` and made the release. `main` merged back into `dev`.
+- **The release branch's first commit missed files:** `git checkout dev -- …` then a `git stash`/`pop` left half the files unstaged, and the commit took only the staged ones (version, README, manifests, CI, types and tsconfig missing; CI failed on version and floor). Fixed by a second commit. Before committing a release branch, `git status --short` must be empty of unstaged plugin files.
+- **Release notes:** this session type can't edit releases (403); the summary below must be pasted into the release by hand (`gh release edit v0.12.0`).
+- **Final live check on `4d133c1`** (two runs, 5m and 1h caches, 2.1.340): every flow passed. Low nits for 0.12.1:
+  - After a dialog, the pane's footer says it takes the keys back, but when the request was typed with the menu open it doesn't (footer then right, digits go to the prompt).
+  - The shorter beat prompt cut replies about 19% (105 to 85 output tokens, 20 beats each), not to a few tokens: no beat replied `.` alone. Correct any note that says otherwise.
+  - `10m` echoes `(10m)` and the turn line then reads `9m left`; the 5m cooling hint first reads `1m` (README says 2); the away line prints above the message (README: "followed by"); the Status Beating row is cut at 120 columns.
+
+## 0.12.1, next: a session moved by `←` or `/background`
+
+Probe on 2.1.340/2.1.341 (2026-12-10; evidence in the session's scratch `bgprobe/`): `←` and `/background` continue the conversation under a new id with `source: "fork"`, like `/fork` and `--fork-session`; the old process stays alive as the agent-view host with the mod loaded and gets no event, so two processes could beat one prefix. Plan:
+1. Keep the session record with `$.state.set(ref, v, { lasts: 'transcript' })`: restored before `session.start` on `←`, `/background`, `/fork`, `--fork-session` and resume (not `/clear`).
+2. Move or copy: the predecessor's transcript has `{"type":"continued-in","continuedInSessionId":"<new id>"}` only for `←`/`/background` (read with `$.fs`). Naming this session: moved, take the state over. Absent: a copy, start fresh as the README says.
+3. Before each beat, the parked process checks its own transcript for `continued-in` and stands down.
+4. Never read the daemon's `roster.json`: it holds auth tokens.
+Content matching was ruled out: unrelated short chats share a tail, and no `session.end` precedes the move. Upstream: anthropics/claude-code#99920 asks for `previous_session_id`; the user may add a confirmation comment.
+
+## 0.12.0 work (2026-12-10)
 
 - **Where:** `ccr-c54d07c3-7w0vy4` (refactor, engine pass, UX pass, final pass), pushed. Not on `dev` yet. Release step 1 is done: `version` 0.12.0, the README's badge and Requirements line at 2.1.340. Tests (506), `tsc` (7.0.2) and `validate` pass; `--strict` flags only `CLAUDE.md`.
 - **Next:** fast-forward `dev` to the branch, then release steps 2 onward. Step 2 now takes `tests` and `tsconfig.json` too, and must `git rm hooks/cachebeat.test.tsx` (README.md, "Releasing, step by step").
