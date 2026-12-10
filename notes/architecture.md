@@ -31,7 +31,7 @@ cachebeat is a Claude Code mod: one hooks module, `hooks/register.tsx`, named in
 | `paneController.tsx` | The settings pane as the session runs it: `openSettings`, focus and pages (`focusOn`, `goTo`), each action, the `ui.focus`, `ui.scroll` and `ui.close` hooks |
 | `pane.tsx` | The pane's drawing, pure: `settingsPane`, `statusText`, `paint`, `cut` |
 | **Pure helpers** | |
-| `settings.ts` | The settings' defaults, rows and tabs, readers (`parseMinutes`, …), formatters (`fmt`, `tokens`, `plural`, `shown`), looks and effects |
+| `settings.ts` | The settings' defaults, rows and tabs, readers (`parseMinutes`, …), formatters (`fmt` for the time to the next beat, `floored` for a time gone by or left, `tokens`, `plural`, `shown`), looks and effects |
 | `cache.ts` | `viewOf`: warm, cold or unknown, from the facts. The one place that judges it |
 | `animations.ts` | The heart's animations and their frames |
 | `stats.ts`, `status.ts` | The Stats and Status pages' counts and rows |
