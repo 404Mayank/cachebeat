@@ -73,8 +73,11 @@ const dropped = (why: string) => `cachebeat: not sent. ${why} Your message is ba
  */
 let askedAtSwitch: string | null = null
 
-/** The beat count the away line was last said at: a message sent again (dropped, then sent) says it once. */
-let awaySaidAt = -1
+/**
+ * The conversation and beat count the away line was last said at: a message sent again (dropped, then sent) says it
+ * once. The conversation too, as /clear starts the count again from zero.
+ */
+let awaySaidAt = ''
 
 /**
  * A message about to go to the cache the guard asked about, read again: a turn or a beat may have warmed it while the
@@ -128,8 +131,9 @@ export function guardHooks(on: On) {
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || rt.busy) return next(e)
     // back from a stretch in which beats ran, the person's first message hears what they did, in tokens
-    if (ASKED_ORIGINS.includes(e.origin.kind) && rt.beatsSince > 0 && rt.s.lastRead && awaySaidAt !== rt.s.beats) {
-      awaySaidAt = rt.s.beats
+    const awayAt = `${rt.conv}:${rt.s.beats}`
+    if (ASKED_ORIGINS.includes(e.origin.kind) && rt.beatsSince > 0 && rt.s.lastRead && awaySaidAt !== awayAt) {
+      awaySaidAt = awayAt
       tell($, `while you were away, ${plural(rt.beatsSince, 'beat')} kept ${tokens(rt.s.lastRead)} tokens warm`)
     }
     await syncSettings($)

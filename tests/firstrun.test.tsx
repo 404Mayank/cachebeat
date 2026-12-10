@@ -86,6 +86,21 @@ test('back from a stretch in which beats ran, the first message hears what they 
   expect(away().length).toBe(1)
 })
 
+test('the away line after /clear is the new conversation\'s: a count the last one already said is said again', async ($: Engine, on: On) => {
+  const { clock, logs } = await setup($, on, { settings: { interval: 3 } })
+  const away = () => logs.filter(l => l.startsWith('while'))
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(6 * M)
+  await submit($)
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
+  await $.turn.complete(turn)
+  await clock.advance(6 * M) // two beats again, in the new conversation
+  await submit($)
+  expect(away()).toEqual(['while you were away, 2 beats kept 90k tokens warm', 'while you were away, 2 beats kept 90k tokens warm'])
+})
+
 test('Reduce motion: the heart is a still glyph for its state, the count beside it from the first beat', async ($: Engine, on: On) => {
   const { clock, tails, switchTo } = await setup($, on, { settings: { interval: 3, reduceMotion: true } })
   await cmd($, 'on')
