@@ -14,6 +14,7 @@
 - **The release branch's first commit missed files:** `git checkout dev -- …` then a `git stash`/`pop` left half the files unstaged, and the commit took only the staged ones (version, README, manifests, CI, types and tsconfig missing; CI failed on version and floor). Fixed by a second commit. Before committing a release branch, `git status --short` must be empty of unstaged plugin files.
 - **Release notes:** this session type can't edit releases (403); the summary below must be pasted into the release by hand (`gh release edit v0.12.0`).
 - **Final live check on `4d133c1`** (two runs, 5m and 1h caches, 2.1.340): every flow passed. Low nits for 0.12.1:
+  - (Fixed on the branch after the release, [plan-0.12.0.md](plan-0.12.0.md), "The release check's nits": the footer after a dialog, `10m` then `9m left`, the README's cooling hint and away line, the Beating row at 120 columns, and the notes on a beat's reply. Not released: ships with 0.12.1.) Listed as found:
   - After a dialog, the pane's footer says it takes the keys back, but when the request was typed with the menu open it doesn't (footer then right, digits go to the prompt).
   - The shorter beat prompt cut replies about 19% (105 to 85 output tokens, 20 beats each), not to a few tokens: no beat replied `.` alone. Correct any note that says otherwise.
   - `10m` echoes `(10m)` and the turn line then reads `9m left`; the 5m cooling hint first reads `1m` (README says 2); the away line prints above the message (README: "followed by"); the Status Beating row is cut at 120 columns.
