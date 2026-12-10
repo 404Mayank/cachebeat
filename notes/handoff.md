@@ -34,13 +34,13 @@
 > - New: **Cooling hint** (Alerts, on): with beating off, on a chat the cold guard would ask about, the turn line says once a session when the cache goes cold in a few minutes.
 > - **On stop** now also tells when auto's interval changes because the cache's lifetime did (before: **Notices**).
 >
-> **Renamed** (the settings' keys and saved values are unchanged): Stop after idle → **Stop when idle for**; Cache gone cold → **If cache goes cold** (`wait for your next message` / `stop beating`); the scope row → **Settings for** (All folders / This folder).
+> **Renamed** (the settings' keys and saved values are unchanged): Stop after idle → **Stop when idle for**; Cache gone cold → **If cache goes cold** (`wait for your next message` / `stop beating`); **Settings for** now reads All folders (global) / This folder (local).
 >
 > **Behaviour you may notice**
 > - Two beats in a row that miss an hour's cache no longer switch to beating every 4 minutes: the first goes on, the second waits for your next message. Beats follow a real change in how long the cache lasts (usage credits, a setting, Claude Code's report) and say so.
 > - `/cachebeat global <minutes>` (and `local`) only sets the interval: a session that is off stays off.
 > - New commands: `/cachebeat help`, `status`, `until <time>`; answers start with what they understood. The `set` tool takes `keepAliveUntil` and `global`/`local`.
-> - The cold guard: when Claude Code already asked at a `/model` switch, it doesn't ask again; a fourth answer, Send and keep warm, while beating is off; it says the clock time it acts at, and the cause of the last miss.
+> - The cold guard: when Claude Code already asked at a `/model` switch, it doesn't ask again; a new answer, Send and keep warm, while beating is off; it says the clock time it acts at, and the cause of the last miss.
 > - A beat's line reads `♥ kept warm · 90k read, 0 written`; coming back after beats, your first message hears what they kept warm.
 > - The menu: ←→ between tabs, ↑↓ in and out, digits as hotkeys, actions on Status (on/off, keep warm, beat now).
 > - Settings saved from two sessions at once no longer lose one; a save the store refuses is said.
