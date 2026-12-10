@@ -76,6 +76,11 @@ Captures in the session's scratchpad (`ux/cap-*.txt`). At 100/120 columns (inlin
 - The narrow heart at 60, Reduce motion's `♥`.
 - Not checked live: a click on a tab (refocus), desktop.
 
+## Known limitations (left as they are)
+
+- The away line says what beats kept warm even when the cache has gone cold since (beats stopped after idle, a sleep); the guard's question then says it's cold. Both are true, together odd.
+- First-run detection prunes first, so a user whose records are all older than 30 days sees the first-run line again.
+
 ## Gotchas found
 
 - `validate` (and so `plugin test`) refuses `const say = cond ? announce : tell; say($, …)`: `$` may only be passed to a function declared at the top of a file or imported, never to one chosen at run time. Use an `if`.
@@ -85,3 +90,5 @@ Captures in the session's scratchpad (`ux/cap-*.txt`). At 100/120 columns (inlin
 - Hooks registered first are outermost (`register.tsx`'s order: lifecycle, guard, command, tool, render, pane).
 - The kit raises no `ui.key` on a pane; `prompt.read` can't be hooked after the test's first `$` call.
 - A `--plugin-dir` session hot-reloads on every save: module timers (the cooling hint's) are lost, and the next `session.start` re-arms them.
+- A `set` call that saves `settings` and then fails on `folders` answers with both: what failed, `Saved for all folders: …`, and "Nothing else was changed" (the session's own fields aren't applied on a refusal). `changeSettings` writes all folders first, so only that part can be saved when the folder's fails; `SettingsError.saved` carries it, and the tool calls `syncSettings` so the saved part is drawn and times the next beat. The kit's `fillStore` refuses every write and `refuseOnce` only the first, which `patchKey`'s prune-and-retry survives; `refuseKey(key)` refuses one key's writes until let through.
+- On a narrow terminal the one-cell heart plays the beat only with Animate on; otherwise it is `stateGlyph` (♥ armed, ♡ waiting, ◌ paused), the glyph Reduce motion draws.

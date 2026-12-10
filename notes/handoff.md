@@ -13,10 +13,8 @@
 - **Where:** `ccr-c54d07c3-7w0vy4` (refactor, engine pass, UX pass, final pass), pushed. Not on `dev` yet. Release step 1 is done: `version` 0.12.0, the README's badge and Requirements line at 2.1.340. Tests (506), `tsc` (7.0.2) and `validate` pass; `--strict` flags only `CLAUDE.md`.
 - **Next:** fast-forward `dev` to the branch, then release steps 2 onward. Step 2 now takes `tests` and `tsconfig.json` too, and must `git rm hooks/cachebeat.test.tsx` (README.md, "Releasing, step by step").
 - **Final pass (2026-12-09/10):** the engine copy the UX pass owed (plan-0.12.0.md, "Owed by the engine files"), and an independent review of the 0.12.0 diff. Review fix: the away line was keyed by the beat count alone, so after `/clear` a new conversation reaching the count the last one said stayed silent; now keyed by conversation and count (test in firstrun.test.tsx).
-- **Review, left as they are (raise if wanted):**
-  - The `set` tool's refusal says "Nothing was changed" even when `settings` landed and `folders` failed (the known window: each key is atomic alone, engine-0.12.0.md).
+- **Review, left as they are (raise if wanted)** (the `set` refusal's "Nothing was changed" and the narrow heart's `♡` with Animate off were fixed after, with tests; plan-0.12.0.md, "Gotchas found"):
   - The away line says what beats kept warm even when the cache went cold since (beats stopped after idle, a sleep); the guard's question then says it's cold. Both true, together odd.
-  - On a narrow terminal with Animate off, an armed heart draws `♡` (the waiting glyph) rather than the variant's still `♥`.
   - `/cachebeat` typed mid-turn still toasts `cachebeat: …`: the floating toast draws under the name, the bar's doesn't.
   - First-run detection prunes first: a user whose only records are over 30 days old sees the first-run line.
 - **Open, for the user:**
