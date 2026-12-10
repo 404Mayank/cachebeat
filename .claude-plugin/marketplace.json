@@ -6,7 +6,7 @@
     {
       "name": "cachebeat",
       "source": "./",
-      "description": "Keeps the prompt cache warm while a session sits idle, with a beating heart under the prompt and a countdown to the next beat",
+      "description": "Keeps the prompt cache warm while a session sits idle, with small background beats that never touch the transcript. Each beat counts toward your usage.",
       "homepage": "https://github.com/404Mayank/cachebeat",
       "repository": "https://github.com/404Mayank/cachebeat",
       "license": "MIT",

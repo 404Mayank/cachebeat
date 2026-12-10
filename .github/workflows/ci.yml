@@ -87,8 +87,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           # Claude Code updates an installed plugin only when its version changes: a change that ships without a new
-          # version would reach new installs and never the ones already out there. The tests and docs don't ship code
-          shipped=$(git diff --name-only "$BASE" HEAD -- hooks types .claude-plugin | grep -v '^hooks/cachebeat.test.tsx$' || true)
+          # version would reach new installs and never the ones already out there. The tests (tests/) and docs don't ship code
+          shipped=$(git diff --name-only "$BASE" HEAD -- hooks types .claude-plugin || true)
           [ -z "$shipped" ] && { echo "Nothing that ships changed"; exit 0; }
           old=$(git show "$BASE:.claude-plugin/plugin.json" | jq -r .version)
           new=$(jq -r .version .claude-plugin/plugin.json)

@@ -12,8 +12,7 @@ export type Saved = {
   beats: number // in this session
   row: string | null // the latest turn's closing row, which carries the status line
   small: string | null // why the context is not kept warm, while it is under the minimum
-  isCacheShort: boolean // beats found this session's cache lasts five minutes, whatever its settings say; a request reading it later undoes it
-  missed: number // idle beats in a row the cache didn't serve: one is an eviction, a second the cache's lifetime
+  missed: number // idle beats in a row the cache didn't serve, its lifetime unchanged: one is an eviction, a second pauses beats; a turn reading the cache resets it
   paused: string | null // why beats wait for the next turn though the cache was warm: a model switch, a compaction
   warmModel: string | null // the model the last request ran on, whose cache a beat keeps warm
   tail: string | null // how the conversation ended after the last turn: another ending means /rewind took it back
@@ -42,6 +41,9 @@ export type Day = {
 }
 /** Days by local date, `2026-11-23`: at most the last 30. */
 export type Days = Record<string, Day>
+
+/** A section of what the `state` tool reads, as its `only` names it. */
+export type Section = 'context' | 'cache' | 'session' | 'settings'
 
 /** How long the main conversation's prompt cache lives. */
 export type Ttl = '5m' | '1h'
@@ -95,6 +97,8 @@ export type BeatSettings = {
   notices: Alert
   autoContinueWarning: boolean // at a session's start, say when Claude Code's question auto-continue cuts the cold guard's send-after wait short
   onModelSwitch: 'wait' | 'warm' // after /model while idle: wait for the next turn, or have the next beat write the new model's cache
+  reduceMotion: boolean // the heart and the turn line hold still, the heart a glyph for its state: ♥ armed, ♡ waiting, ◌ paused, × stopped
+  coolHint: boolean // while beating is off, once a session, a hint in the turn line when the cache is about to go cold
 }
 
 /** A session's folder, and the settings it has of its own: those win over the ones for all folders there. */
@@ -106,11 +110,13 @@ export type PanePage = { tab: string; picker: keyof BeatSettings | null }
 declare module 'claude-code' {
   /** The tools this plugin registers, as the model calls them; `parseSet` checks every value. */
   interface McpToolInputs {
-    mcp__cachebeat__state: Record<string, never>
+    mcp__cachebeat__state: { only?: readonly Section[] } // the sections to read; none named: all of them
     mcp__cachebeat__set: {
-      session?: { enabled?: boolean; keepAliveMinutes?: number | null; coldGuard?: boolean | null }
+      session?: { enabled?: boolean; keepAliveMinutes?: number | null; keepAliveUntil?: string; coldGuard?: boolean | null }
       settings?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // null resets to the default
       folder?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
+      global?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
+      local?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // and for folder
     }
   }
   interface PluginState {
@@ -125,6 +131,10 @@ declare module 'claude-code' {
       tick: number // the settings pane's preview clock
       page: PanePage
       focus: string // the key of the pane's focused element, or ''
+      cloudNoted: boolean // the cloud note was said in full in this session: one line after
+      nudge: string // the hint while beating is off and the cache is about to go cold, or ''
+      nudged: boolean // that hint was shown in this session: once is enough
+      away: string // what beats did while the person was away, said on their return, or ''
     }
   }
 }
