@@ -4,7 +4,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
-import { cmd, draw, M, ok, OPUS, row, said, setup, stateNow, stored, SWITCH, turn, usage } from './harness'
+import { cmd, draw, HINT, M, ok, OPUS, row, said, setup, stateNow, stored, SWITCH, turn, usage } from './harness'
 import type { World } from './harness'
 
 test('off by default: no beats', async ($: Engine, on: On) => {
@@ -202,6 +202,23 @@ test('a /clear starts the count afresh, still on at the same interval', async ($
   await $.turn.complete(turn)
   await clock.advance(3 * M)
   expect(forks).toHaveLength(2)
+})
+
+test('after /clear the prompt heart waits for the first message, as on a fresh session, though the drawn state went with the old id', async ($: Engine, on: On) => {
+  // Claude Code keeps the drawn state by session id, and /clear moves to a new one: what the hand-over drew is the conversation
+  // left behind's, and the new id's starts empty. Here the pulse it drew is lost the same way
+  let isHandingOver = false
+  on('state.set', { plugin: 'cachebeat', key: 'pulse' }, (_$, e, next) => next(isHandingOver ? { ...e, value: 'hidden' } : e))
+  const { tails } = await setup($, on, { settings: { heartAnimate: false } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  isHandingOver = true
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  isHandingOver = false
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
+  await draw($, HINT)
+  expect(tails.at(-1)).toBeDefined() // the heart, still: beats wait for the first message
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, nextBeat: 'after the first message' })
 })
 
 test('with no closing row seen, a beat logs a line instead', async ($: Engine, on: On) => {

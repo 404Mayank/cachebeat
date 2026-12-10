@@ -91,7 +91,7 @@ test('the record keeps the lifetime across /clear: it is the account\'s, not the
 test('in a cloud session, /cachebeat says what beats can\'t do there, and a restored session reads paused with the session', async ($: Engine, on: On) => {
   const { clock, logs } = await setup($, on, { env: CLOUD, isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true } } })
   await clock.advance(6 * M)
-  expect(logs).toEqual(['beats paused with the session, and resume after your next message · cache likely warm for 1h more'])
+  expect(logs).toEqual(['beats paused with the session, and resume after your next message · cache likely warm for 59m more' /* said a second after the start: 59m 59s, rounded down */])
   const line = (await cmd($, '')) ?? ''
   expect(line.split('\n')).toEqual([
     'on, every 50m idle · 0 beats · paused with the session · starts after your next message · cache warm, 54m left',
@@ -124,7 +124,7 @@ for (const [what, env] of [['unset', {}], ['anything but true', { CLAUDE_CODE_RE
   test(`in a local session (CLAUDE_CODE_REMOTE ${what}) nothing changes: no cloud notice, and a resumed conversation reads as before`, async ($: Engine, on: On) => {
     const { clock, logs } = await setup($, on, { env, isSubscription: false, chat: CHAT, stored: { 'session:s1': { ...RESTORED, enabled: true } } })
     await clock.advance(6 * M)
-    expect(logs).toEqual(['beats resume after your next message · cache likely warm for 1h more'])
+    expect(logs).toEqual(['beats resume after your next message · cache likely warm for 59m more' /* said a second after the start: 59m 59s, rounded down */])
     expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · starts after your next message · cache warm, 54m left')
     expect((await stateNow($)).session.paused).toBe('this conversation was resumed')
     expect(await cmd($, 'on')).not.toContain('cloud')

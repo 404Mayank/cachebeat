@@ -105,7 +105,7 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   const { rateLimits } = await $.session.usage()
   const { lastMessageMinutesAgo } = await contextOf($, now, false)
   const view = await cacheNow($)
-  // the time left is drawn as the turn line draws it, rounded up (`fmt`): the page and the line must read alike
+  // the time left is drawn as the turn line draws it, rounded down (`floored`): the page and the line must read alike
   return {
     cache: {
       ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null,

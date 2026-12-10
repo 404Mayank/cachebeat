@@ -123,7 +123,7 @@ test('a deadline that has passed reads "due now" on the line, in state and in /c
   await clock.advance(2000)
   expect(await draw($, row('r1'))).toEqual(['engine', '♡ next beat due now'])
   expect((await stateNow($)).session.nextBeat).toBe('due now')
-  expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · next beat due now · cache warm, 10m left')
+  expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · next beat due now · cache warm, 9m left')
 })
 
 test('with both animations off, the countdown still moves, a step at a time', async ($: Engine, on: On) => {
@@ -230,7 +230,7 @@ test('a schedule that throws before it arms a timer tries again a minute later, 
 test('a five-minute cache a short sleep let lapse, short of the late mark, is cold too', async ($: Engine, on: On) => {
   const { forks, logs } = await sleepThrough($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' } }, 3, 1.5) // 5m30s since the turn; late only from 6m
   expect(forks).toEqual([])
-  expect(logs).toEqual(['beats wait for your next message: the cache went cold (6m since it was last read)'])
+  expect(logs).toEqual(['beats wait for your next message: the cache went cold (5m since it was last read)'])
 })
 
 test('a custom interval on a five-minute cache: a sleep leaves it cold, with the age said', async ($: Engine, on: On) => {

@@ -77,14 +77,14 @@ test('the resume hint says the cache is likely warm, and for how long', async ($
   const { cache } = await stateNow($)
   expect([cache.state, cache.lastReadMinutesAgo, cache.minutesLeft]).toEqual(['warm', 42, 18])
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 18m more'])
+  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 17m more'])
 })
 
 test('the resume line reads the cache by its lifetime: five minutes, where that is what it lasts', async ($: Engine, on: On) => {
   const { clock, logs } = await setup($, on, { chat: CHAT, stored: { 'session:s1': on2 }, env: { FORCE_PROMPT_CACHING_5M: '1' } })
   await $.classic.SessionStart(hintOf(3 * 60))
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 2m more'])
+  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 1m more'])
 })
 
 test('the resume hint says the cache is cold, and for how long', async ($: Engine, on: On) => {
@@ -93,7 +93,7 @@ test('the resume hint says the cache is cold, and for how long', async ($: Engin
   const { cache } = await stateNow($)
   expect([cache.state, cache.coldForMinutes]).toEqual(['cold', 120])
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache cold for 2h 1m']) // a second on: minutes round up, as every count's do
+  expect(logs).toEqual(['beats resume after your next message · cache cold for 2h']) // a second on: an age rounds down
 })
 
 test('the resume hint applies when it comes before session.start', async ($: Engine, on: On) => {
@@ -102,7 +102,7 @@ test('the resume hint applies when it comes before session.start', async ($: Eng
   await start()
   expect((await stateNow($)).cache.lastReadMinutesAgo).toBe(10)
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 50m more'])
+  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 49m more'])
 })
 
 test('the resume hint applies when it comes while session.start is restoring', async ($: Engine, on: On) => {
@@ -116,7 +116,7 @@ test('the resume hint applies when it comes while session.start is restoring', a
   await starting
   expect((await stateNow($)).cache.lastReadMinutesAgo).toBe(10)
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 50m more'])
+  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 49m more'])
 })
 
 test('a hint naming another conversation is a hand-over: from then on, changes go to that one\'s record', async ($: Engine, on: On) => {
@@ -231,7 +231,7 @@ test('a resume reads the cache as the beats left it: the hint counts from the la
   const { cache } = await stateNow($)
   expect([cache.state, cache.lastReadMinutesAgo, cache.minutesLeft]).toEqual(['warm', 20, 40])
   await clock.advance(1000)
-  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 40m more'])
+  expect(logs).toEqual(['beats resume after your next message · cache likely warm for 39m more'])
 })
 
 test('a beat on its way across /resume is set aside: the resumed conversation keeps its count and its cache', async ($: Engine, on: On) => {

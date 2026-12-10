@@ -3,11 +3,16 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { cells, loopIndex, previewFrame, variant, VARIANTS } from '../hooks/animations'
-import { DEFAULTS, durationText, EPISODE, fmt, lookOf, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, TABS, tokens } from '../hooks/settings'
+import { DEFAULTS, durationText, EPISODE, floored, fmt, lookOf, mixedMode, normalize, parseDuration, parseFrameMs, parseHours, parseMinutes, parsePercent, parseTokens, spans, TABS, tokens } from '../hooks/settings'
 import { cmd, M, SETTINGS_PANE, setup, stored } from './harness'
 
 test('fmt counts down by the minute, in hours past one', () => {
   expect([fmt(49.2 * M), fmt(10_000), fmt(60 * M), fmt(125 * M)]).toEqual(['50m', '1m', '1h', '2h 5m'])
+})
+
+test('a time gone by, or left before something lapses, rounds down, and under a minute says so', () => {
+  expect([floored(82_000), floored(246_000), floored(59_999), floored(0), floored(60 * M), floored(125.9 * M), floored(48 * 60 * M + 59 * M)])
+    .toEqual(['1m', '4m', 'under 1m', 'under 1m', '1h', '2h 5m', '2d'])
 })
 
 test('fmt reads from 24 hours as days and hours, the minutes dropped, and never as 0d or 24h', () => {

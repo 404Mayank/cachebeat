@@ -4,7 +4,7 @@ import { atom, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 import type { Days, Saved, Ttl } from '../types'
 import { TTL_MS, viewOf } from './cache'
-import { fmt, isObject } from './settings'
+import { floored, isObject } from './settings'
 import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
 import type { ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
@@ -176,9 +176,9 @@ export async function sayResumed($: EngineInterface) {
   }
   await readTtl($)
   const view = viewOf(cacheFacts(null), await $.clock.now())
-  const cache = view.state === 'warm' ? ` · cache likely warm for ${fmt(view.expiresAt! - view.at)} more`
-    : view.state === 'cold' ? ` · cache cold for ${fmt(view.coldFor!)}`
-    : view.lastWarm !== null ? ` · cache last read ${fmt(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
+  const cache = view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
+    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
+    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
   tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${cache}`)
 }
 

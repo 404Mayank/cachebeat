@@ -108,10 +108,15 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   // one request of a turn: it read the cache (as `reads` says, else all 90k), then called a tool
   const reads: ReturnType<typeof usage>[] = []
   const lengths: number[] = [] // how long each request takes to answer, timers firing meanwhile; none, at once
+  // how each request answers, in turn: `plain`, in text alone, or `thought`, in text after thinking; none queued, a tool call
+  const answersAs: ('plain' | 'thought')[] = []
   on('turn.step', async function* (_$, e) {
     const ms = lengths.shift()
     if (ms) await clock.advance(ms)
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use', usage: { ...(reads.shift() ?? usage(90_000, 0)), model: OPUS } } as never
+    const as = answersAs.shift()
+    if (as === 'thought') yield { kind: 'thinking', index: 0, text: 'a greeting, then' } as never
+    const isText = as !== undefined
+    return { turnId: e.turnId, index: e.index, answer: isText ? 'Hi!' : '', toolUses: [], stopReason: isText ? 'end_turn' : 'tool_use', usage: { ...(reads.shift() ?? usage(90_000, 0)), model: OPUS } } as never
   })
   on('ui.log', (_$, e) => (logs.push(e.text), { value: undefined }) as never)
   on('ui.toast', (_$, e) => (toasts.push(e.text), { value: undefined }) as never)
@@ -211,7 +216,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
     clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
-    store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
   }

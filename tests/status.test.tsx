@@ -67,7 +67,19 @@ test('Status draws warm with the time left, and the beating row with its interva
   await ui.unmount()
 })
 
-test('Status rounds a time left up, as the turn line does, and an age down', async ($: Engine, on: On) => {
+test('a cold cache reads its age rounded down, and a warm one its time left: never warmer than it is', async ($: Engine, on: On) => {
+  const { clock, questions, answers } = await setup($, on, { contextTokens: 184_000, env: { FORCE_PROMPT_CACHING_5M: '1' } })
+  await $.turn.complete(turn)
+  await clock.advance(54_000) // 4m 6s left
+  expect(await cmd($, '')).toBe('off · cache warm, 4m left')
+  await clock.advance(5 * M + 28_000) // cold for 1m 22s
+  expect(await cmd($, '')).toBe('off · cache cold for 1m')
+  answers.push("Don't send")
+  await $.prompt.submit({ text: 'go on', origin: { kind: 'composer' }, wait: false } as never)
+  expect(questions[0]).toStartWith('The cache has been cold for 1m,')
+})
+
+test('Status rounds a time left down, as the turn line does, and an age down: never more warmth than there is', async ($: Engine, on: On) => {
   const { clock } = await setup($, on, { contextTokens: 184_000 })
   await cmd($, '2h')
   await $.turn.complete(turn)
@@ -75,9 +87,9 @@ test('Status rounds a time left up, as the turn line does, and an age down', asy
   const line = await cmd($, '')
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
-  expect(rows.Cache).toBe('warm, 48m left (1h lifetime, last read 12m ago)')
-  expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
-  expect(line).toContain('1h 48m left') // the answer line says the same
+  expect(rows.Cache).toBe('warm, 47m left (1h lifetime, last read 12m ago)')
+  expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 47m left') // the next beat counts down to it, rounded up
+  expect(line).toContain('1h 47m left') // the answer line says the same
   await ui.unmount()
 })
 

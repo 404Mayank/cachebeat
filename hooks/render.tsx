@@ -7,7 +7,7 @@ import { cells, loopIndex, narrowAt, slotText, slotWidths, statusFrame, variant 
 import { cut, paint } from './pane'
 import { DEFAULTS, glyphs, isLit, lookOf, spans } from './settings'
 import type { Span } from './settings'
-import { rt } from './runtime'
+import { FIRST_TURN, rt } from './runtime'
 import { parseSet, readSummary, summary } from './tools'
 import { PATH } from './text'
 import { animate, animateLine } from './view'
@@ -27,7 +27,7 @@ const folderAtom = atom({ plugin: 'cachebeat', key: 'folder' } as const, { root:
 export function stateGlyph(p: Pulse) {
   if (p === 'armed') return '♥'
   if (p === 'hidden') return '×'
-  return rt.s.paused || rt.s.small ? '◌' : '♡'
+  return (rt.s.paused && rt.s.paused !== FIRST_TURN) || rt.s.small ? '◌' : '♡' // after a first turn, beats wait for a message
 }
 
 /**

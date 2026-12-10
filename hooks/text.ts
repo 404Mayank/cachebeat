@@ -1,5 +1,5 @@
 // Words more than one part says the same way: times of day, the time left and to the next beat, where the interval comes from.
-import { fmt } from './settings'
+import { fmt, floored } from './settings'
 import { rt } from './runtime'
 
 /** A time of day, with the weekday when it isn't `now`'s day: `4:30 PM`, `Thu 4:30 PM`. */
@@ -10,9 +10,12 @@ export const clockText = (at: number, now: number) => {
 }
 
 /** The keep-alive time left in words; past it, that it is up (a turn still running ends it at its own end). */
-export const keepLeft = (keepUntil: number, now: number) => (keepUntil > now ? `${fmt(keepUntil - now)} left` : rt.busy ? "time's up · ends after this turn" : "time's up")
+export const keepLeft = (keepUntil: number, now: number) => (keepUntil > now ? `${floored(keepUntil - now)} left` : rt.busy ? "time's up · ends after this turn" : "time's up")
 
-/** The time to the next beat in words, so a deadline that has passed reads the same everywhere. */
+/**
+ * The time to the next beat in words, so a deadline that has passed reads the same everywhere. Rounded up: it counts down to
+ * the beat itself, which comes as it reads `due now`, and right after a turn it reads the interval, not a minute less.
+ */
 export const untilNext = (ms: number) => (ms <= 0 ? 'due now' : `in ${fmt(ms)}`)
 /** A conversation with nothing cached and no message yet waits for its first; one whose message cached nothing, its next. */
 export const firstOrNext = () => (rt.s.lastWarm === null && rt.s.turns === 0 && rt.s.lastReal === null && rt.s.paused === null ? 'first' : 'next') // a resumed one has messages

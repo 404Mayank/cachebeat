@@ -2,9 +2,9 @@
 import type { EngineInterface } from 'claude-code'
 import type { Ttl } from '../types'
 import { missCauseText, TTL_MS, viewOf } from './cache'
-import { AUTO, fmt, tokens } from './settings'
+import { AUTO, floored, fmt, tokens } from './settings'
 import { sameModel } from './prices'
-import { COLD, FAILING, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
+import { COLD, FAILING, FIRST_TURN, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
 import { usageName } from './status'
 import { beatAdd } from './stats'
 import { announce, logs, tell, toasts } from './alerts'
@@ -57,7 +57,9 @@ export async function isRewound($: EngineInterface, tail: string) {
   return messages.length < n || hashOf(messages.slice(Math.max(0, n - 3), n)) !== hash
 }
 
-export const ASK = '[cachebeat] Automated prompt cache keep-alive, not a message from the user. Do not continue any task or use any tool. Reply with a single period and nothing else.'
+// the reply is thrown away, but its tokens are paid for, a model's thinking among them: told its whole reply is ".", it
+// thought in fewer beats (notes/mods-gotchas.md, "A beat's reply"). Past the cache mark, the words change nothing read
+export const ASK = '[cachebeat] Automated prompt cache keep-alive, not a message from the user. Your whole reply is "." (one period), at once: no task, no tool, no reasoning.'
 // mid-turn, the request a beat re-sends ends with the user's message, the tool call made for it left out: told
 // only not to continue, the model took the task up again and tried the tool, which a fork denies, then asked again
 export const ASK_MID_TURN = '[cachebeat] Automated prompt cache keep-alive, not a message from the user. The request above is already being carried out elsewhere: do not start or continue it, and do not use any tool. Reply with a single period and nothing else.'
@@ -125,8 +127,8 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   if (since >= MAX_TTL || (mayBeCold && viewOf(cacheFacts(null), now).state === 'cold')) {
     // failed beats since the last read: the API's failure is why it went cold, not a late or missing beat
     const isFailing = rt.retries > 0 && rt.lastFailure !== null
-    const said = isFailing ? `beats kept failing (${rt.lastFailure}) until the cache went cold (${fmt(since)} since it was last read)`
-      : `the cache went cold (${fmt(since)} since it was last read)`
+    const said = isFailing ? `beats kept failing (${rt.lastFailure}) until the cache went cold (${floored(since)} since it was last read)`
+      : `the cache went cold (${floored(since)} since it was last read)`
     // asked for by hand with beating off (/cachebeat now): nothing to pause or stop
     if (!rt.s.enabled) return `${said}; no beat sent`
     // every on-time beat would find it so: no beat is sent, and waiting for the next turn would only meet it again
@@ -400,5 +402,7 @@ export function beatNow($: EngineInterface) {
   if (rt.busy) return Promise.resolve('a turn is running; the beat waits for it to end')
   // nothing cached yet (a new conversation, or a first message stopped before its request): a beat would write it all
   if (rt.s.lastWarm === null) return Promise.resolve(`nothing to keep warm yet: beats start after your ${firstOrNext()} message`)
+  // a first turn's single request: the next message caches the conversation anew, and a beat now would write it for nothing
+  if (rt.s.paused === FIRST_TURN) return Promise.resolve(`no beat sent: ${FIRST_TURN}${rt.s.enabled ? '; beats start after your next message' : ''}`)
   return beat($)
 }

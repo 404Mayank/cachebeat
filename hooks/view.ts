@@ -6,8 +6,8 @@ import type { Pulse } from '../types'
 import { fireAndForget, tell } from './alerts'
 import { variant } from './animations'
 import { statusText } from './pane'
-import { fmt, frameMs, lookOf } from './settings'
-import { COLD, MIN, rt } from './runtime'
+import { floored, frameMs, lookOf } from './settings'
+import { COLD, FIRST_TURN, MIN, rt } from './runtime'
 import type { Clock } from './runtime'
 import { keepLeft, untilNext } from './text'
 import { readTtl } from './ttl'
@@ -39,7 +39,8 @@ function stopHint() {
  * a timer brings the next look at it. With the turn line off it is told as Notices says, once.
  */
 async function coolingHint($: EngineInterface): Promise<string> {
-  if (rt.s.enabled || !rt.cfg.coolHint || rt.isCloud || rt.busy) {
+  // after a first turn's single request, turning beating on would keep nothing warm until the next message
+  if (rt.s.enabled || !rt.cfg.coolHint || rt.isCloud || rt.busy || rt.s.paused === FIRST_TURN) {
     stopHint()
     hintFor = null
     return ''
@@ -57,7 +58,7 @@ async function coolingHint($: EngineInterface): Promise<string> {
   stopHint()
   hintTimer = $.clock.after(until > 0 ? until : Math.min(MIN, left), () => fireAndForget($, refreshLine($), 'cooling hint'))
   if (until > 0) return ''
-  const text = `♡ cache goes cold in ${fmt(left)} · /cachebeat on keeps it warm`
+  const text = `♡ cache goes cold in ${floored(left)} · /cachebeat on keeps it warm`
   if (!isShown) {
     hintFor = view.expiresAt
     await update($, nudged, () => true)
@@ -81,6 +82,7 @@ export async function refreshLine($: EngineInterface) {
   let hint = '' // with beating off, the cooling hint
   if (rt.s.enabled && rt.s.small) text = `♡ beats skip · ${rt.s.small}`
   else if (rt.s.enabled && rt.s.paused === COLD) text = '♡ cache went cold · beats start again on your next message'
+  else if (rt.s.enabled && rt.s.paused === FIRST_TURN) text = '♡ beats start after your next message'
   else if (rt.s.enabled && rt.s.paused) text = rt.s.beats > 0 ? `${statusText(rt.cfg, rt.s.beats, rt.s.lastRead, null)} · waits for your next message` : '♡ beats wait for your next message'
   else if (!rt.s.enabled && (hint = await coolingHint($))) text = hint
   else if (rt.s.enabled || rt.s.beats > 0) {

@@ -68,7 +68,7 @@ test('beats keep the cache warm until the time is up, then this session turns of
   await clock.advance(2 * H - 1)
   expect(forks).toEqual([50 * M, 100 * M]) // the cache at 100m lasts to 160m: the beat that would follow is not needed
   expect((await stateNow($)).session).toMatchObject({ enabled: true, nextBeat: 'none needed' })
-  expect(await cmd($, '')).toBe('on, every 50m idle · 1m left · 2 beats · no beat needed · cache warm, 41m left')
+  expect(await cmd($, '')).toBe('on, every 50m idle · under 1m left · 2 beats · no beat needed · cache warm, 40m left')
   await clock.advance(1)
   expect(logs.filter(l => l.startsWith('stopped'))).toEqual([`stopped: kept warm until ${clockText(2 * H, 2 * H)}, as asked`])
   expect(await cmd($, '')).toBe('off · cache warm, 40m left')

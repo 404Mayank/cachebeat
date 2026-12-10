@@ -3,7 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 import { viewOf } from './cache'
 import type { CacheFacts, CacheView } from './cache'
-import { fmt, tokens } from './settings'
+import { floored, tokens } from './settings'
 import { sameModel } from './prices'
 import { rt } from './runtime'
 
@@ -54,7 +54,7 @@ export async function cacheNow($: EngineInterface): Promise<CacheView> {
 }
 
 /** Why a cold cache is cold, as a message says it: for how long, or the model changed. */
-export const coldText = (view: CacheView) => (view.coldBecause === 'model' ? 'cold since the model changed' : `cold for ${fmt(view.coldFor!)}`)
+export const coldText = (view: CacheView) => (view.coldBecause === 'model' ? 'cold since the model changed' : `cold for ${floored(view.coldFor!)}`)
 
 /**
  * A request sent at `at` read or wrote the cache. Its lifetime runs from a request's start, not the end of its answer,

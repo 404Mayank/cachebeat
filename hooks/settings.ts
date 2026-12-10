@@ -220,6 +220,12 @@ export const secondsText = (ms: number) => (ms < 120_000 ? `${Math.round(ms / 10
 
 /** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m, 2d 3h. */
 export const fmt = (ms: number) => durationText(Math.max(1, Math.ceil(ms / 60_000)))
+/**
+ * A time gone by, or one left before something lapses, in whole minutes rounded down, so it never says more than it is:
+ * `cold for 1m` at 1m 59s, `warm, 4m left` at 4m 59s. Under a minute, `under 1m`. `fmt`, rounded up, is for the time to
+ * the next beat and for lengths set in whole minutes.
+ */
+export const floored = (ms: number) => (ms < 60_000 ? 'under 1m' : durationText(Math.floor(ms / 60_000)))
 
 const DURATION_PART = '(\\d+(?:\\.\\d+)?)\\s*'
 const DURATION = new RegExp(`^(?:${DURATION_PART}(?:h|hr|hrs|hour|hours))?\\s*(?:${DURATION_PART}(?:m|min|mins|minute|minutes))?$`)

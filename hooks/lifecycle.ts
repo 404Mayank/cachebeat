@@ -4,7 +4,7 @@ import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { Saved } from '../types'
 import { secondsText } from './settings'
-import { fresh, MISSED, MODEL_CHANGED, ON_NEW_CONVERSATION, ON_START, reset, restored, RESUMED, rt } from './runtime'
+import { FIRST_TURN, fresh, MISSED, MODEL_CHANGED, ON_NEW_CONVERSATION, ON_START, reset, restored, RESUMED, rt } from './runtime'
 import { SET, STATE } from './tools'
 import { fireAndForget, tell } from './alerts'
 import { ASK, ASK_MID_TURN, isRewound, tailOf } from './beat'
@@ -12,6 +12,7 @@ import { load, publish, syncSettings } from './config'
 import { LEFT_BEHIND } from './guard'
 import { countKept, keepAs, keepRecord, pruneRecords, restoreConversation, save, sayResumed, seedFromResume, takeHint } from './records'
 import { pause, resumeIfWarmed, schedule } from './scheduler'
+import { firstOrNext } from './text'
 import { autoContinueMs, isCutShort, readTtl, splitTtl } from './ttl'
 import { stopPaneTicker } from './view'
 import { markWarm } from './warmth'
@@ -110,6 +111,10 @@ export function lifecycleHooks(on: On) {
       keepAs(id)
       rt.lastKept = ''
       await keepRecord($)
+      // the drawn state is the session's, and the session has a new id now: the heart, the line and the looks the
+      // hand-over drew went with the one left behind, so they are drawn afresh for this one
+      await publish($)
+      await schedule($)
     }
     if (e.source === 'resume' || e.source === 'fork') {
       const hint = { id: e.session_id, secondsSince: e.seconds_since_last_response, at: await $.clock.now() }
@@ -181,6 +186,7 @@ export function lifecycleHooks(on: On) {
       rt.turnId = e.turnId
       rt.stepping = true // its first request goes out next
       rt.isFirstStep = true
+      rt.plainFirst = false // set by its first request's answer
       rt.isTurnWarmed = false // a turn.complete skipped (one ending while a beat runs, after a reload) left it set
       // /rewind runs between turns: a read of cachebeat's state made in the turns it took back went with them
       if (rt.s.tail !== null && await isRewound($, rt.s.tail)) rt.fullReads.clear()
@@ -196,15 +202,25 @@ export function lifecycleHooks(on: On) {
   // run, a permission prompt left waiting) gets a beat
   on('turn.step', async function* ($, e, next) {
     const isMain = rt.busy && e.agentId === undefined && e.turnId === rt.turnId
+    // the conversation's first request: nothing of it cached or answered yet
+    const isFirst = isMain && e.index === 0 && firstOrNext() === 'first'
     let sentAt = 0
     if (isMain) {
       rt.stepping = true
       await schedule($)
       sentAt = await $.clock.now() // the cache's lifetime runs from the request's start, not the end of its answer
     }
-    const r = yield* next(e)
+    const stream = next(e)
+    let isThought = false
+    for await (const chunk of stream) {
+      if (chunk.kind === 'thinking') isThought = true
+      yield chunk
+    }
+    const r = await stream.result
     if (isMain) {
       rt.stepping = false
+      // answered in text alone, it may be the turn's only request: see turn.complete
+      rt.plainFirst = isFirst && r.usage !== null && !isThought && r.stopReason !== 'tool_use' && r.toolUses.length === 0 && !r.serverToolUses?.length
       if (r.usage) {
         const { cache_read_input_tokens: got, cache_creation_input_tokens: wrote } = r.usage
         // reading well short of what the last request cached (a few tokens short is usual: 44,964 of 44,989), it
@@ -249,7 +265,12 @@ export function lifecycleHooks(on: On) {
         }
         rt.s.tail = await tailOf($)
         rt.s.turns++
+        // a first turn of one request answered in text alone: the next message sends the conversation anew, out of a
+        // beat's reach, every time it was seen (notes/mods-gotchas.md). Beats start after it; a first turn that thought or
+        // called tools may stay in reach, and a beat there that finds it out of reach still pauses (beat.ts)
+        if (rt.s.turns === 1 && rt.plainFirst && e.reason === 'answer') rt.s.paused = FIRST_TURN
       }
+      rt.plainFirst = false
       rt.isTurnWarmed = false
       await syncSettings($)
       await schedule($)

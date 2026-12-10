@@ -1,7 +1,7 @@
 // The cold guard: asks before a message goes to a cache that has gone cold, and sends or drops it by the answer.
 import type { EngineInterface, On } from 'claude-code'
 import { TTL_MS } from './cache'
-import { fmt, parseDuration, plural, secondsText, tokens } from './settings'
+import { floored, fmt, parseDuration, plural, secondsText, tokens } from './settings'
 import { sameModel } from './prices'
 import { MIN, rt } from './runtime'
 import type { Asking } from './runtime'
@@ -153,7 +153,7 @@ export function guardHooks(on: On) {
       return next(e)
     }
     const why = isModelNew ? 'The model changed'
-      : isUnsure ? `The cache was last read ${fmt(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${fmt(view.coldFor!)}${missed(view.missCause)}`
+      : isUnsure ? `The cache was last read ${floored(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${floored(view.coldFor!)}${missed(view.missCause)}`
     const cost = (size: number) => `${isUnsure ? 'may cache' : 'caches'} ${tokens(size)} tokens again${isUnsure ? ' if the cache has lapsed' : ''}`
     if (!ASKED_ORIGINS.includes(e.origin.kind)) {
       await noteColdSend($, '')

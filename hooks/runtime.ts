@@ -68,6 +68,7 @@ export type Runtime = {
   isTurnWarmed: boolean // a request of that turn read the cache, and stamped when it was sent
   cached: number // tokens the main conversation's last request read from the cache or wrote to it
   resent: boolean // that turn's last request sent the conversation anew, caching it where a beat can't reach
+  plainFirst: boolean // the running turn is the conversation's first, answered so far by one request in text alone: no thinking, no tool
   beatsSince: number // beats since the main conversation's last request: a turn coming back after them may have been kept warm by them
   // the cache's lifetime
   ttl: Ttl // the main conversation's cache lifetime, as last read; beats are timed by it. An hour until something tells it
@@ -110,7 +111,7 @@ export const newRuntime = (): Runtime => ({
   editsFolder: false, paneTicker: undefined, paneTick: 0, paneEvery: 0, isPaneOpen: false, ring: [], notice: '', isResetArmed: false,
   paneSurface: 'terminal', autoContinue: null,
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
-  busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, beatsSince: 0,
+  busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, plainFirst: false, beatsSince: 0,
   ttl: '1h', isTtlSet: false, isTtlKnown: false, promptCache: null, isCloud: false,
   timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, retryAt: null, lastFailure: null, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
@@ -146,6 +147,9 @@ export const FAILING = 'beats kept failing'
 // message re-reads it: a beat would pay for that re-read before the user chose to
 export const RESUMED = 'this conversation was resumed'
 export const OUT_OF_REACH = "this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet"
+// a conversation's first turn, one request answered in text alone: Claude Code sends the conversation anew with the next
+// message, and a beat before it reads only the part every chat shares and writes the rest, for nothing (notes/mods-gotchas.md)
+export const FIRST_TURN = "Claude Code caches a chat's first message again with the next, where a beat can't reach"
 // two beats in a row the cache didn't serve, its lifetime as it was: something else evicts it or changes its prefix, and
 // beating more often would only pay for more writes
 export const UNREACHED = "beats aren't reaching the cache"

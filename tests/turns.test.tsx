@@ -3,15 +3,16 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { IDLE } from '../hooks/scheduler'
+import { FIRST_TURN } from '../hooks/runtime'
 import { DEFAULTS } from '../hooks/settings'
-import { cmd, draw, M, ok, on2, row, said, SETTINGS_PANE, setup, stateNow, step, turn, usage } from './harness'
+import { CHAT, cmd, draw, HINT, M, ok, on2, row, said, SETTINGS_PANE, setup, stateNow, statusOf, step, turn, usage } from './harness'
 
 test('a beat is tagged, so a request log tells it from the user\'s messages', async ($: Engine, on: On) => {
   const { clock, prompts } = await setup($, on, { settings: { interval: 3 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  expect(prompts).toEqual(['[cachebeat] Automated prompt cache keep-alive, not a message from the user. Do not continue any task or use any tool. Reply with a single period and nothing else.'])
+  expect(prompts).toEqual(['[cachebeat] Automated prompt cache keep-alive, not a message from the user. Your whole reply is "." (one period), at once: no task, no tool, no reasoning.'])
 })
 
 test('after /rewind, beats wait for the next turn instead of warming the conversation as it was', async ($: Engine, on: On) => {
@@ -438,4 +439,84 @@ test('the /resume line waits for the resumed conversation to be drawn', async ($
   expect(logs.some(l => l.includes('resume'))).toBe(false)
   await clock.advance(1000)
   expect(logs).toContain('beats resume after your next message')
+})
+
+// a conversation's first turn, one request answered in text alone: Claude Code sends the conversation anew with the next
+// message, out of a beat's reach (notes/mods-gotchas.md), so no beat is sent for it and every surface says when they start
+
+test('after a first turn of one request answered in text alone, no beat comes until the next message, and every surface says so', async ($: Engine, on: On) => {
+  const { clock, forks, answersAs, tails } = await setup($, on, { settings: { interval: 3, reduceMotion: true }, contextTokens: 50_000 })
+  await cmd($, 'on')
+  answersAs.push('plain')
+  await $.turn.start({ text: 'say hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await clock.advance(9 * M)
+  expect(forks).toEqual([]) // it would read the part every chat shares, and write the rest for nothing
+  expect(await draw($, row('r1'))).toEqual(['engine', '♡ beats start after your next message'])
+  await draw($, HINT)
+  expect(tails.at(-1)).toBe('♡') // waiting for a message, not paused
+  expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message · cache warm, 51m left')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  expect((await statusOf(ui)).Beating).toBe('on · every 3m idle · beats start after your next message')
+  await ui.unmount()
+  expect((await stateNow($)).session).toMatchObject({ paused: FIRST_TURN, nextBeat: 'after the next message' })
+  expect(await cmd($, 'now')).toBe(`no beat sent: ${FIRST_TURN}; beats start after your next message`)
+  expect(forks).toEqual([])
+  await $.turn.start({ text: 'and again', turnId: 't2' })
+  await step($, 't2', 0)
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([12 * M]) // from the second message on, beats as ever
+})
+
+test('a first turn that thought, or called a tool, still gets its beat: the out-of-reach check stands behind it', async ($: Engine, on: On) => {
+  const thought = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  thought.answersAs.push('thought')
+  await $.turn.start({ text: 'say hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await thought.clock.advance(3 * M)
+  expect(thought.forks).toEqual([3 * M])
+})
+
+test('a first turn that called a tool, its last request in text alone, still gets its beat', async ($: Engine, on: On) => {
+  const { clock, forks, answersAs } = await setup($, on, { settings: { interval: 3 } })
+  await cmd($, 'on')
+  await $.turn.start({ text: 'list the files', turnId: 't1' })
+  await step($, 't1', 0) // a tool call
+  answersAs.push('plain')
+  await step($, 't1', 1)
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M])
+})
+
+test("a resumed conversation's first turn here, or one after a compaction, is not the conversation's first", async ($: Engine, on: On) => {
+  const { clock, forks, answersAs } = await setup($, on, { settings: { interval: 3 }, chat: CHAT, stored: { 'session:s1': on2 } })
+  answersAs.push('plain', 'plain')
+  await $.turn.start({ text: 'say hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M])
+  await $.session.compact({ trigger: 'manual' } as never)
+  await $.turn.start({ text: 'go on', turnId: 't2' })
+  await step($, 't2', 0)
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+})
+
+test('with beating off after a plain first turn, turning it on says beats start after the next message, and no cooling hint offers it', async ($: Engine, on: On) => {
+  const { clock, answersAs, logs } = await setup($, on, { contextTokens: 50_000 })
+  answersAs.push('plain')
+  await $.turn.start({ text: 'say hi', turnId: 't1' })
+  await step($, 't1', 0)
+  await $.turn.complete({ ...turn, turnId: 't1' })
+  await clock.advance(56 * M) // the hint's stretch: turning on would keep nothing warm until the next message
+  expect(await draw($, row('r1'))).toEqual(['engine'])
+  expect(logs).toEqual([])
+  expect(await cmd($, 'on')).toBe('this session: on, every 50m idle · starts after your next message')
 })

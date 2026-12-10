@@ -7,6 +7,7 @@ import { fit, PANE } from '../hooks/pane'
 import { paneKey } from '../hooks/paneController'
 import { statsLines } from '../hooks/stats'
 import { cmd, day, M, SETTINGS_PANE, setup, stateNow, stored, turn } from './harness'
+import type { Engine as Kit } from 'claude-code/testing'
 
 const focused = async (ui: { find: (q: { type: string; text: RegExp }) => Promise<{ text?: string } | undefined> }) => (await ui.find({ type: 'Text', text: /^(←→|↑↓|click)/ }))?.text
 
@@ -46,6 +47,45 @@ test('the footer says how to get the keys back once the prompt has them, and a p
   const before = opened.length
   await ui.press({ key: 'tab:heart' })
   expect(opened.length).toBe(before + 1) // opened again, with focus
+  await ui.unmount()
+})
+
+// a dialog or a survey (Claude Code's own: a permission prompt, /model, the session survey) takes the keys while it shows
+const pane = (isFocused: boolean, isPromptCovered?: true) => ({ ...SETTINGS_PANE.props, isFocused, ...(isPromptCovered ? { isPromptCovered } : {}) })
+const onPane = async ($: Kit) => $.ui.mount({ ...SETTINGS_PANE, props: pane(true) })
+
+test('a dialog that takes the keys from the pane says so, and once it is gone the pane asks for them back', async ($: Engine, on: On) => {
+  const { opened, clock } = await setup($, on)
+  await cmd($, 'settings')
+  const ui = await onPane($)
+  const before = opened.length
+  await ui.redraw(pane(false, true))
+  expect(await ui.find({ type: 'Text', text: /dialog/ })).toMatchObject({ text: 'the menu takes the keys back after the dialog' })
+  await clock.advance(1)
+  expect(opened.length).toBe(before) // not while it shows
+  await ui.redraw(pane(false))
+  await clock.advance(1)
+  expect(opened.slice(before)).toEqual(['cachebeat-settings']) // asked as the pane opening does: granted only over an empty prompt
+  await ui.redraw(pane(false))
+  await clock.advance(1)
+  expect(opened.length).toBe(before + 1) // once
+  await ui.unmount()
+})
+
+test('a pane opened under a dialog asks for the keys once it is gone; one that lost them to the prompt does not', async ($: Engine, on: On) => {
+  const { opened, clock } = await setup($, on)
+  const ui = await $.ui.mount({ ...SETTINGS_PANE, props: pane(false) }) // the prompt has the keys
+  await cmd($, 'settings') // opened again while the survey shows: refused them
+  await ui.redraw(pane(false, true))
+  const before = opened.length
+  await ui.redraw(pane(false))
+  await clock.advance(1)
+  expect(opened.length).toBe(before + 1)
+  await ui.redraw(pane(true))
+  await ui.redraw(pane(false)) // the person typed in the prompt: theirs
+  await clock.advance(1)
+  expect(opened.length).toBe(before + 1)
+  expect(await focused(ui)).toBe('click a tab or /cachebeat settings to use the menu')
   await ui.unmount()
 })
 

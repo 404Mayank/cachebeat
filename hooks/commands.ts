@@ -3,7 +3,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings } from '../types'
 import { cut } from './pane'
-import { AUTO, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
+import { AUTO, floored, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'
@@ -69,7 +69,7 @@ export async function turnOn($: EngineInterface, change?: () => Promise<void>, k
   rt.s.enabled = true
   if (keep !== undefined) rt.s.keepUntil = keep === null ? null : now + keep * MIN
   // on until 4:30 PM (2h); with no time limit once one was dropped
-  const lead = rt.s.keepUntil !== null ? `on until ${clockText(rt.s.keepUntil, now)} (${fmt(rt.s.keepUntil - now)})` : limit !== null ? 'on with no time limit' : 'on'
+  const lead = rt.s.keepUntil !== null ? `on until ${clockText(rt.s.keepUntil, now)} (${floored(rt.s.keepUntil - now)})` : limit !== null ? 'on with no time limit' : 'on'
   if (rt.stepping) {
     await save($)
     return `${lead}, ${every()}; ${when(undefined)}`
@@ -234,8 +234,8 @@ export function commandHooks(on: On) {
     if (!rt.busy && e.origin.kind === 'composer') await openSettings($, 'summary')
     // the cache as it stands, on or off: what a message sent now would find
     const view = await cacheNow($)
-    const cache = view.state === 'warm' ? ` · cache warm, ${fmt(view.expiresAt! - view.at)} left` : view.state === 'cold' ? ` · cache ${coldText(view)}`
-      : view.lastWarm !== null ? ` · cache last read ${fmt(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
+    const cache = view.state === 'warm' ? ` · cache warm, ${floored(view.expiresAt! - view.at)} left` : view.state === 'cold' ? ` · cache ${coldText(view)}`
+      : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
     if (!rt.s.enabled) return { text: await withCloud($, `off${cache}`) }
     const now = await $.clock.now()
     const at = rt.s.nextAt

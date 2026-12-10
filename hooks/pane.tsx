@@ -50,6 +50,7 @@ export type View = {
   editsFolder: boolean // the menu shows and saves this folder's own settings; else all folders'
   allFolders: BeatSettings // the settings for all folders, which a folder's own setting goes back to
   isFocused: boolean // the pane holds the keyboard; else typing went to the prompt, and the keys don't reach it
+  isCovered?: boolean // a dialog or a survey has the keys: the pane asks for them back once it's gone
   bodyRows: number // the rows the pane's window may show
   offset: number // the first row it shows
 }
@@ -103,12 +104,12 @@ const barRows = (columns: number) => {
 
 /**
  * The footer: the keys that work here. Where the pane has lost the keyboard (the person typed in the prompt), it says how
- * to give it back, as its keys would otherwise read as working.
+ * to give it back, as its keys would otherwise read as working; while a dialog holds it, that the pane will ask for it.
  */
 function footer(v: View, where: 'bar' | 'tab' | 'page' | 'picker') {
   const keys = `1-${PAGES.length}`
   if (!v.isTerminal) return where === 'picker' ? 'enter or a click picks · esc back' : `tab moves · enter or a click changes · ${keys} tabs · esc closes`
-  if (!v.isFocused) return 'click a tab or /cachebeat settings to use the menu'
+  if (!v.isFocused) return v.isCovered ? 'the menu takes the keys back after the dialog' : 'click a tab or /cachebeat settings to use the menu'
   if (where === 'picker') return '↑↓ move · enter picks · ← or esc back'
   if (where === 'bar') return `←→ tabs · ↓ in · ${keys} · esc closes`
   if (where === 'page') return '←→ tabs · ↑↓ · enter presses · esc back'
