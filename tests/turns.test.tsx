@@ -442,7 +442,7 @@ test('the /resume line waits for the resumed conversation to be drawn', async ($
 })
 
 // a conversation's first turn, one request answered in text alone: Claude Code sends the conversation anew with the next
-// message, out of a beat's reach (notes/mods-gotchas.md), so no beat is sent for it and every surface says when they start
+// message, out of a beat's reach, so no beat is sent for it and every surface says when they start
 
 test('after a first turn of one request answered in text alone, no beat comes until the next message, and every surface says so', async ($: Engine, on: On) => {
   const { clock, forks, answersAs, tails } = await setup($, on, { settings: { interval: 3, reduceMotion: true }, contextTokens: 50_000 })

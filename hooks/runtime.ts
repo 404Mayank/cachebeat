@@ -148,7 +148,7 @@ export const FAILING = 'beats kept failing'
 export const RESUMED = 'this conversation was resumed'
 export const OUT_OF_REACH = "this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet"
 // a conversation's first turn, one request answered in text alone: Claude Code sends the conversation anew with the next
-// message, and a beat before it reads only the part every chat shares and writes the rest, for nothing (notes/mods-gotchas.md)
+// message, and a beat before it reads only the part every chat shares and writes the rest, for nothing
 export const FIRST_TURN = "Claude Code caches a chat's first message again with the next, where a beat can't reach"
 // two beats in a row the cache didn't serve, its lifetime as it was: something else evicts it or changes its prefix, and
 // beating more often would only pay for more writes

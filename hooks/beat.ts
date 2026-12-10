@@ -58,7 +58,7 @@ export async function isRewound($: EngineInterface, tail: string) {
 }
 
 // the reply is thrown away, but its tokens are paid for, a model's thinking among them: told its whole reply is ".", it
-// thought in fewer beats (notes/mods-gotchas.md, "A beat's reply"). Past the cache mark, the words change nothing read
+// thought in fewer beats. Past the cache mark, the words change nothing read
 export const ASK = '[cachebeat] Automated prompt cache keep-alive, not a message from the user. Your whole reply is "." (one period), at once: no task, no tool, no reasoning.'
 // mid-turn, the request a beat re-sends ends with the user's message, the tool call made for it left out: told
 // only not to continue, the model took the task up again and tried the tool, which a fork denies, then asked again

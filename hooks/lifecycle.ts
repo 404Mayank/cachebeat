@@ -266,7 +266,7 @@ export function lifecycleHooks(on: On) {
         rt.s.tail = await tailOf($)
         rt.s.turns++
         // a first turn of one request answered in text alone: the next message sends the conversation anew, out of a
-        // beat's reach, every time it was seen (notes/mods-gotchas.md). Beats start after it; a first turn that thought or
+        // beat's reach, every time it was seen. Beats start after it; a first turn that thought or
         // called tools may stay in reach, and a beat there that finds it out of reach still pauses (beat.ts)
         if (rt.s.turns === 1 && rt.plainFirst && e.reason === 'answer') rt.s.paused = FIRST_TURN
       }

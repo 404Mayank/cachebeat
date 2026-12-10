@@ -11,7 +11,7 @@ import type { Engine as Kit } from 'claude-code/testing'
 
 const focused = async (ui: { find: (q: { type: string; text: RegExp }) => Promise<{ text?: string } | undefined> }) => (await ui.find({ type: 'Text', text: /^(←→|↑↓|click)/ }))?.text
 
-// the kit raises no ui.key on a pane: the keys' reading is checked here, and live in the terminal (notes/plan-0.12.0.md)
+// the kit raises no ui.key on a pane: the keys' reading is checked here, and live in the terminal
 const BAR = { tab: 'summary', picker: null }
 test('← and → show the tab beside, round at either end, on the bar or in the tab as the focus was; a list takes ← as back', () => {
   expect(paneKey('right', 'tab:summary', BAR, false)).toEqual({ kind: 'tab', id: 'stats', isOnBar: true })
