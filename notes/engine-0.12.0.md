@@ -32,7 +32,7 @@ Decisions and gotchas from the engine pass on top of the refactor (`hooks/runtim
 
 **A `ttl_expired_5m` cause doesn't override the lifetime on its own.** A cause comes only with `promptCache`, whose `ttl` ranks above it. If that `ttl` says an hour, the beat's request just wrote the cache for an hour, so the expiry was the old entry's; the cause is shown, and the miss counts as any other. If it says five minutes, the lifetime already changed and beats follow it.
 
-**Any interval change from the lifetime is said** (Notices): `readTtl` tells "the cache now lasts 5 minutes: beats come every 4m" (or an hour, 50m) when a lifetime it already knew changes and moves the interval, with beating on. The first read (unknown to known) isn't said: that's a new session learning its lifetime, not a change.
+**Any interval change from the lifetime is said**, through `announce` (On stop) since the final pass, so it is as visible as a stop when Notices is off; a set interval going on after a miss stays a notice (`tell`). `readTtl` tells "the cache now lasts 5 minutes: beats come every 4m" (or an hour, 50m) when a lifetime it already knew changes and moves the interval, with beating on. The first read (unknown to known) isn't said: that's a new session learning its lifetime, not a change.
 
 **Old saved state:** `restored()` keeps only the keys `fresh` has, so a saved `isCacheShort` is dropped on reload. `Saved` keeps `isCacheShort?: false` as a deprecated field only so `paneController.tsx` (the UX pass's file, `AUTO[rt.s.isCacheShort ? '5m' : rt.ttl]`) still compiles; it should read `AUTO[rt.ttl]`, and the field can go then.
 

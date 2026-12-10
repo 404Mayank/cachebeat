@@ -9,7 +9,7 @@ This is the `dev` branch: `main` plus what the plugin doesn't ship.
 | | `main` | `dev` |
 | --- | --- | --- |
 | What it is | The plugin, exactly as users get it | `main` plus the tools and notes behind it |
-| Holds | `.claude-plugin/`, `hooks/`, `types/`, `README.md`, `LICENSE`, CI, and the images the README and manifest show (`assets/demo.gif`, `assets/logo/*.svg`/`.png`) | Everything on `main`, plus `CLAUDE.md`, `notes/`, `assets/demo.py` and `assets/demo.tape` (the demo recording), and `assets/logo/src/` with `assets/logo/README.md` (the logo build) |
+| Holds | `.claude-plugin/`, `hooks/`, `types/`, `tests/`, `tsconfig.json`, `README.md`, `LICENSE`, CI, and the images the README and manifest show (`assets/demo.gif`, `assets/logo/*.svg`/`.png`) | Everything on `main`, plus `CLAUDE.md`, `notes/`, `assets/demo.py` and `assets/demo.tape` (the demo recording), and `assets/logo/src/` with `assets/logo/README.md` (the logo build) |
 | Who reads it | Users and their agents, the marketplace | Us |
 
 The plugin folder is the repo root, so anything on `main` ships to every user. If a file isn't needed to run, show or describe the plugin, it goes on `dev`.
@@ -20,7 +20,7 @@ Every README on `main` is for users and their agents: what cachebeat does, how t
 
 - **Everything is built on `dev`:** plugin changes (code, tests, README, manifest), notes, and the demo and logo scripts. Commit plugin files and notes separately, so each commit is one or the other.
 - **Plugin files reach `main` only through a release branch and a PR** (see "Releasing, step by step"). The release branch takes just the plugin's files from `dev`, never the merge.
-- **The plugin's files** are what `main` holds: `.claude-plugin/`, `hooks/`, `types/`, `README.md`, `LICENSE`, `.github/`, and the shipped images (`assets/demo.gif`, `assets/logo/*.svg`/`.png`). Everything else on `dev` stays there.
+- **The plugin's files** are what `main` holds: `.claude-plugin/`, `hooks/`, `types/`, `tests/` and `tsconfig.json` (CI runs and type-checks them), `README.md`, `LICENSE`, `.github/`, and the shipped images (`assets/demo.gif`, `assets/logo/*.svg`/`.png`). Everything else on `dev` stays there.
 - **After `main` moves,** bring `dev` up to date: `git switch dev && git merge main`. The release commit holds the same files `dev` already has, so the merge is clean. The scripts were added on `dev` after `main` dropped them, so the merge leaves them alone.
 - **A release cut from an older commit doesn't merge back cleanly.** When `dev` already holds later work, the release branch takes its files from the commit that ends the released step (0.9.3 took step 1's), and later steps have rewritten those lines on `dev`. Merging `main` back then conflicts. `dev` already has everything the release has, so keep `dev`'s side of each plugin file and keep the released `version`. Check `git log dev..origin/main` first, so nothing else on `main` is dropped.
 - **Keep a file on one branch or the same on both, never in two versions.** A file that differs between the branches (as `assets/logo/README.md` once did) conflicts on every merge that touches it.
@@ -45,9 +45,11 @@ Every README on `main` is for users and their agents: what cachebeat does, how t
 
    ```sh
    git switch -c v<version> main
-   git checkout dev -- .claude-plugin hooks types README.md LICENSE .github
+   git checkout dev -- .claude-plugin hooks types tests tsconfig.json README.md LICENSE .github
    git diff --name-only --cached main   # plugin files only: no notes/, CLAUDE.md, demo or logo sources
    ```
+
+   `git checkout` adds and changes files but never deletes one `dev` dropped: remove those by hand (`git rm`). 0.12.0 must: `main` still has `hooks/cachebeat.test.tsx`, which the refactor split into `tests/`, and the old file no longer runs against the new modules. Compare with `git diff --name-only --diff-filter=D main dev -- hooks types tests .claude-plugin`.
 
    Add any shipped image that changed (`assets/demo.gif`, `assets/logo/*.svg`/`.png`) the same way.
 3. Check it on the branch:

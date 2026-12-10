@@ -56,6 +56,8 @@ What the UX pass of 0.12.0 changed, why, what the 2.1.340 API allows and doesn't
 
 ## Owed by the engine files (not this pass's to edit)
 
+**Done in the final pass (2026-12-09):** every item below. The beat line reads `♥ kept warm · 90k read, 0 written` in the log, the toast and `/cachebeat now`'s reply; out of reach reads `this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet` (`; beats start after your next message` when on); lifetime-moved intervals go through `announce`. The `cachebeat:` kept: toasts (the bar version draws no name, per `ui.toast`'s declaration), the guard's drop text (after Claude Code's `Prompt dropped by a hook:`, no name), the guard's question, and the `set` tool's deny (to Claude). `fault` now logs once: a transcript line goes to the debug log by itself (`ui.log`'s declaration).
+
 - `scheduler.ts` `pause()`, `beat.ts`: `beats wait for your next turn: …` → `next message` (seen live after `/model`). `toolHandlers.ts` `nextBeat`: `after the next turn`.
 - Lines that say `cachebeat:` themselves now read `cachebeat: cachebeat: …` (`records.ts` store line, `alerts.ts` `fireAndForget` to the transcript and `fault`, `scheduler.ts` check failure).
 - The beat's own words: log `♥ cache renewed (23,575 read, 0 written)`, toast `cache kept warm · 24k read`, turn line `kept warm ×N`. One vocabulary: `♥ kept warm · 24k read, 0 written` (tokens via `tokens()`) for both.
@@ -75,6 +77,9 @@ Captures in the session's scratchpad (`ux/cap-*.txt`). At 100/120 columns (inlin
 - Not checked live: a click on a tab (refocus), desktop.
 
 ## Gotchas found
+
+- `validate` (and so `plugin test`) refuses `const say = cond ? announce : tell; say($, …)`: `$` may only be passed to a function declared at the top of a file or imported, never to one chosen at run time. Use an `if`.
+- The `state` tool's description was at exactly 4096 characters: any wording added there has to be paid for in the same text (`tests/tools.test.tsx`).
 
 - A module can't `on()` an event twice without a matcher, across files (`session.start`, `turn.*`, `classic.PostModelSwitch` are lifecycle.ts's). A matcher (`{ isInteractive: true }`) makes a second one legal.
 - Hooks registered first are outermost (`register.tsx`'s order: lifecycle, guard, command, tool, render, pane).

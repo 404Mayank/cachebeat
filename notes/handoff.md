@@ -1,24 +1,49 @@
-# Handoff: 0.12.0 built on a worktree branch, not shipped (2026-12-09)
+# Handoff: 0.12.0 ready on `ccr-c54d07c3-7w0vy4`, not shipped (2026-12-10)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
 **Start here.** Raise the "Open, for the user" lists with the user before anything else.
-- [plan-0.12.0.md](plan-0.12.0.md) holds the 0.12.0 UX pass (first contact, the guard's question, the menu's keys and layout, the command grammar, Reduce motion) and what's owed by the engine files; [engine-0.12.0.md](engine-0.12.0.md) the engine pass.
+- [plan-0.12.0.md](plan-0.12.0.md) holds the 0.12.0 UX pass (first contact, the guard's question, the menu's keys and layout, the command grammar, Reduce motion); [engine-0.12.0.md](engine-0.12.0.md) the engine pass.
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
-## 0.12.0 (2026-12-09)
+## 0.12.0 (2026-12-10)
 
-- **Where:** the UX pass's worktree branch, cut from `ccr-c54d07c3-7w0vy4` (the refactor), with the engine pass merged in. Not on `dev` yet, not released; no version bump and no floor change were made. Tests (502), `tsc` (7.0.2) and `validate` pass; `--strict` flags only `CLAUDE.md`, as on `dev`.
-- **Checked live** on 2.1.340 in tmux at 60, 100/120 and 160 columns: see plan-0.12.0.md, "Live check".
+- **Where:** `ccr-c54d07c3-7w0vy4` (refactor, engine pass, UX pass, final pass), pushed. Not on `dev` yet. Release step 1 is done: `version` 0.12.0, the README's badge and Requirements line at 2.1.340. Tests (506), `tsc` (7.0.2) and `validate` pass; `--strict` flags only `CLAUDE.md`.
+- **Next:** fast-forward `dev` to the branch, then release steps 2 onward. Step 2 now takes `tests` and `tsconfig.json` too, and must `git rm hooks/cachebeat.test.tsx` (README.md, "Releasing, step by step").
+- **Final pass (2026-12-09/10):** the engine copy the UX pass owed (plan-0.12.0.md, "Owed by the engine files"), and an independent review of the 0.12.0 diff. Review fix: the away line was keyed by the beat count alone, so after `/clear` a new conversation reaching the count the last one said stayed silent; now keyed by conversation and count (test in firstrun.test.tsx).
+- **Review, left as they are (raise if wanted):**
+  - The `set` tool's refusal says "Nothing was changed" even when `settings` landed and `folders` failed (the known window: each key is atomic alone, engine-0.12.0.md).
+  - The away line says what beats kept warm even when the cache went cold since (beats stopped after idle, a sleep); the guard's question then says it's cold. Both true, together odd.
+  - On a narrow terminal with Animate off, an armed heart draws `♡` (the waiting glyph) rather than the variant's still `♥`.
+  - `/cachebeat` typed mid-turn still toasts `cachebeat: …`: the floating toast draws under the name, the bar's doesn't.
+  - First-run detection prunes first: a user whose only records are over 30 days old sees the first-run line.
 - **Open, for the user:**
-  - The engine-owned copy listed in plan-0.12.0.md ("Owed by the engine files"): `next turn` in pause lines, the doubled `cachebeat: cachebeat:`, one vocabulary for a beat's log and toast, `/cachebeat now`'s out-of-reach line.
   - A live countdown above the guard's question is possible (`ui.render` on `AskUserQuestion`); the question says the clock time instead. Worth building?
   - Text typed under the question replaces nothing: it goes into the prompt under the message. Alternative: replace the message with it.
   - The cooling hint shows once a session; once per conversation, or never again after `/cachebeat on` has been used once, are alternatives.
-  - Not checked live: a click on a tab refocusing the pane, the desktop app's pane with the new Status buttons and footers.
-- **Before release:** bump `version`, raise the floor badge to the installed Claude Code (`PreModelSwitch`, `ui.key`, `$.prompt.fill`, `promptCache.recacheTokens` need 2.1.340's API), and write release notes: new settings `reduceMotion` (off) and `coolHint` (on); renamed rows (Stop when idle for, If cache goes cold, Settings for); `global <minutes>` no longer turns the session on; `/cachebeat help`, `status`, `until`.
+  - Not checked live: a click on a tab refocusing the pane, the desktop app's pane with the new Status buttons and footers, and the final pass's copy.
+
+### Release notes, for `gh release edit` (draft)
+
+> **cachebeat 0.12.0** needs Claude Code 2.1.340 or later. Beats now follow how long your cache actually lasts, never come more often because of a miss, and say plainly why they wait. New: `/cachebeat until 5pm`, `/cachebeat help`, a first-run line, a hint before the cache goes cold while beating is off, Reduce motion, and a keyboard-driven menu.
+>
+> **Changed defaults and new settings**
+> - New: **Reduce motion** (Heart tab, off) holds the heart and the turn line still, the heart a glyph for its state.
+> - New: **Cooling hint** (Alerts, on): with beating off, on a chat the cold guard would ask about, the turn line says once a session when the cache goes cold in a few minutes.
+> - **On stop** now also tells when auto's interval changes because the cache's lifetime did (before: **Notices**).
+>
+> **Renamed** (the settings' keys and saved values are unchanged): Stop after idle → **Stop when idle for**; Cache gone cold → **If cache goes cold** (`wait for your next message` / `stop beating`); the scope row → **Settings for** (All folders / This folder).
+>
+> **Behaviour you may notice**
+> - Two beats in a row that miss an hour's cache no longer switch to beating every 4 minutes: the first goes on, the second waits for your next message. Beats follow a real change in how long the cache lasts (usage credits, a setting, Claude Code's report) and say so.
+> - `/cachebeat global <minutes>` (and `local`) only sets the interval: a session that is off stays off.
+> - New commands: `/cachebeat help`, `status`, `until <time>`; answers start with what they understood. The `set` tool takes `keepAliveUntil` and `global`/`local`.
+> - The cold guard: when Claude Code already asked at a `/model` switch, it doesn't ask again; a fourth answer, Send and keep warm, while beating is off; it says the clock time it acts at, and the cause of the last miss.
+> - A beat's line reads `♥ kept warm · 90k read, 0 written`; coming back after beats, your first message hears what they kept warm.
+> - The menu: ←→ between tabs, ↑↓ in and out, digits as hotkeys, actions on Status (on/off, keep warm, beat now).
+> - Settings saved from two sessions at once no longer lose one; a save the store refuses is said.
 
 # Earlier: 0.10.0 shipped (2026-11-26)
 
