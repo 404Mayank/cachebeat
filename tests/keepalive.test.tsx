@@ -68,7 +68,7 @@ test('beats keep the cache warm until the time is up, then this session turns of
   await clock.advance(2 * H - 1)
   expect(forks).toEqual([50 * M, 100 * M]) // the cache at 100m lasts to 160m: the beat that would follow is not needed
   expect((await stateNow($)).session).toMatchObject({ enabled: true, nextBeat: 'none needed' })
-  expect(await cmd($, '')).toBe('on, every 50m idle · under 1m left · 2 beats · no beat needed · cache warm, 40m left')
+  expect(await cmd($, '')).toBe('on, every 50m idle · 1m left · 2 beats · no beat needed · cache warm, 40m left')
   await clock.advance(1)
   expect(logs.filter(l => l.startsWith('stopped'))).toEqual([`stopped: kept warm until ${clockText(2 * H, 2 * H)}, as asked`])
   expect(await cmd($, '')).toBe('off · cache warm, 40m left')
@@ -188,6 +188,21 @@ test('beats waiting after /model did not keep the new model warm to the time, wh
   await $.classic.PostModelSwitch(SWITCH)
   await clock.advance(30 * M)
   expect(logs.at(-1)).toBe(`stopped: keep-alive time up (${clockText(30 * M, 30 * M)})`)
+})
+
+test('a time just set reads as asked everywhere, a moment later too, then counts down rounded up', async ($: Engine, on: On) => {
+  const { clock } = await setup($, on, { settings: { heartAnimate: false, lineAnimate: false } })
+  const band = async () => (await draw($, BAND('desktop'))).filter(t => t !== 'engine').join('').replace('\u00a0', ' ')
+  await $.turn.complete(turn)
+  expect(await cmd($, '10m')).toContain(' (10m), ')
+  await clock.advance(5_000)
+  expect(await band()).toBe('♡ 10m left') // not 9m, as the echo said 10m
+  expect(await cmd($, '')).toContain(' · 10m left · ')
+  expect((await stateNow($)).session.keepAliveMinutesLeft).toBe(10) // the tool says what the line says
+  await clock.advance(55_000)
+  expect(await band()).toBe('♡ 9m left') // 9m, 0s: counts down to the end
+  await clock.advance(8 * M + 30_000)
+  expect(await band()).toBe('♡ 1m left') // the last minute and a half's, rounded up: it ends within it
 })
 
 test('past the time with a turn still running, the line and the status say it is up, not 1m left', async ($: Engine, on: On) => {
