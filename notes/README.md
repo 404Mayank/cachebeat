@@ -120,6 +120,7 @@ Every README on `main` is for users and their agents: what cachebeat does, how t
 | [check.sh](check.sh) | `notes/check.sh <branch>`: a fresh clone of the branch, the suite on the installed `claude`, and `validate --strict` on the release files only |
 | [plan-0.10.0.md](plan-0.10.0.md) | 0.10.0, built: cache state and the sleep fix, dollars (built, then removed), `/cachebeat <time>` as a keep-alive, resume, the cold guard, the Status and Stats pages; what the API says for certain, the live checks still owed, and the steps in order |
 | [engine-0.12.0.md](engine-0.12.0.md) | The 0.12.0 engine pass: the cache's lifetime from the evidence, misses, retries, the store (pruning, compare-and-set settings), Stats costs, resume, Claude Code's cache figures, and what the API doesn't say about a backgrounded session |
+| [engine-0.12.1.md](engine-0.12.1.md) | 0.12.1: a conversation moved by `←` or `/background` keeps its state, a copy (`/fork`, `--fork-session`) starts fresh, and the process a move leaves behind stops beating: the probe's evidence, the design, the API facts, the tests and the live check |
 | [plan-0.12.0.md](plan-0.12.0.md) | The 0.12.0 UX pass: first contact (first-run line, cooling hint, away line), the cold guard's question, the menu's keys and layout, the command grammar (`help`, `until`), Reduce motion; what the 2.1.340 API allows, the live check, and the copy owed by the engine files |
 
 Add to them whenever something takes a while to work out.

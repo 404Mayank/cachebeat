@@ -1,4 +1,4 @@
-# Handoff: 0.12.0 shipped (2026-12-10); 0.12.1 next
+# Handoff: 0.12.0 shipped (2026-12-10); 0.12.1 built
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -18,14 +18,14 @@
   - The shorter beat prompt cut replies about 19% (105 to 85 output tokens, 20 beats each), not to a few tokens: no beat replied `.` alone. Correct any note that says otherwise.
   - `10m` echoes `(10m)` and the turn line then reads `9m left`; the 5m cooling hint first reads `1m` (README says 2); the away line prints above the message (README: "followed by"); the Status Beating row is cut at 120 columns.
 
-## 0.12.1, next: a session moved by `←` or `/background`
+## 0.12.1: a session moved by `←` or `/background` (built, not shipped)
 
-Probe on 2.1.340/2.1.341 (2026-12-10; evidence in the session's scratch `bgprobe/`): `←` and `/background` continue the conversation under a new id with `source: "fork"`, like `/fork` and `--fork-session`; the old process stays alive as the agent-view host with the mod loaded and gets no event, so two processes could beat one prefix. Plan:
-1. Keep the session record with `$.state.set(ref, v, { lasts: 'transcript' })`: restored before `session.start` on `←`, `/background`, `/fork`, `--fork-session` and resume (not `/clear`).
-2. Move or copy: the predecessor's transcript has `{"type":"continued-in","continuedInSessionId":"<new id>"}` only for `←`/`/background` (read with `$.fs`). Naming this session: moved, take the state over. Absent: a copy, start fresh as the README says.
-3. Before each beat, the parked process checks its own transcript for `continued-in` and stands down.
-4. Never read the daemon's `roster.json`: it holds auth tokens.
-Content matching was ruled out: unrelated short chats share a tail, and no `session.end` precedes the move. Upstream: anthropics/claude-code#99920 asks for `previous_session_id`; the user may add a confirmation comment.
+- **Where:** a worktree branch off `ccr-c54d07c3-7w0vy4` (the plugin commits `cachebeat 0.12.1: …`, the notes `dev notes: …`). `version` is still 0.12.0: bump it at release step 1.
+- **What:** [engine-0.12.1.md](engine-0.12.1.md). The conversation carries its session id and state in its transcript (`$.state`, `lasts: 'transcript'`); a new session with no record reads the transcript end of the session it came from: `continued-in` naming it is a move (state taken over, beats after its first message), none a copy (fresh, rechecked for 2 s). The process `←` leaves behind reads its own transcript end before a beat and stops for good. Only transcripts are read, never `roster.json`.
+- **Checked:** tests (537), `tsc` 7.0.2, `validate` (`--strict` flags only `CLAUDE.md`); live on 2.1.341: `←`, `/background`, `/fork`, `--fork-session`, `--resume` (engine-0.12.1.md, "Live check").
+- **Open, for the user:**
+  - **The gap after a move:** Claude Code forks nothing in a process before its first turn, so from `←`/`/background` until a message in the new session nothing beats (README says to send one before the cache goes cold). The parked process could beat until the new session has a turn; the brief said it never beats a moved conversation, so it isn't built. Worth building?
+  - Upstream: anthropics/claude-code#99920 asks for `previous_session_id`; the user may add a confirmation comment.
 
 ## 0.12.0 work (2026-12-10)
 

@@ -15,6 +15,7 @@ cachebeat is a Claude Code mod: one hooks module, `hooks/register.tsx`, named in
 | `warmth.ts` | What this session knows of its cache: `warmFrom`, `markWarm`, `cacheFacts`, `cacheNow`, the chat's size, `coldText` |
 | `records.ts` | Each conversation's record in the store (`keepRecord`, `restoreConversation`, the resume hint, `pruneRecords`), `save`, and the Stats counts (`countDay`, `countKept`, `statsFacts`) |
 | `config.ts` | The settings: `load` from the store, `publish` to the drawings, `changeSettings`, `setSettings`, `syncSettings`, the custom values |
+| `moved.ts` | A conversation that went on in another session: what it carries (`carriedFrom`), the `continued-in` marks in a transcript's end (`marksIn`, `transcriptEnd`), whether a new session was moved here (`movedFrom`), and the process left behind standing down (`standsDown`, `unpark`); see [engine-0.12.1.md](engine-0.12.1.md) |
 | `scheduler.ts` | When the next beat comes: `schedule`, `armStep`, `wallCheck`, `checkSafely`, the keep-alive time's end (`endKeep`), `pause`, `stop`, `resumeIfWarmed`; `IDLE`, `RETRY`, `STEP`, `MAX_TTL` |
 | `beat.ts` | One beat: `beat` (the claim), its checks, the fork, and `classifyBeat` / `missOutcome`, the pure reading of its answer; `/rewind` detection (`tailOf`, `isRewound`) |
 | `guard.ts` | The cold guard: `prompt.submit` and the `AskUserQuestion` hook, `askCold`, `coldOutcome`, `noteColdSend` |
@@ -49,8 +50,10 @@ Two rules of Claude Code's own check on a hooks module (`claude plugin validate`
 All the module's mutable state is one object, `rt` in `runtime.ts`, made by `newRuntime()`. Every module imports it and reads or writes its fields: `rt.s`, `rt.cfg`, `rt.busy`, `rt.timer`, and so on, each with a comment on what it holds.
 
 - **`rt.s`** (type `Saved`) is what survives a reload: it is written to the `saved` atom by `save()` and read back at `session.start`. Part of it (on or off, the keep-alive time, the beat count, the cold guard, the Stats days, the cache's last read) is also the conversation's record in the store, by its id, for 30 days.
+- **What the conversation carries** (`cachebeat.carried`, written by `carry()` in `records.ts` with `lasts: 'transcript'`) is its session's id and part of `rt.s`, kept in its transcript: the session `←` or `/background` continues it in finds the session it came from by it (`moved.ts`).
 - **The settings** are `rt.cfg` (as they apply here), `rt.global` (for all folders) and `rt.own` (this folder's own), read by `config.ts`'s `load` from the store, since another session may change them.
 - **The rest** is this load's own: the turn in progress, the timer and its call number (`rt.scheduling`), the beat's claim, the pane, the animation tickers.
+- **`rt.parked`** is the session a move went on in, once this process has read so in its own transcript: it beats no more (`scheduleAs` arms nothing).
 - **Resets** are declarative: `reset(ON_START)` at each `session.start` (a reload or a worker respawn may keep the module's state), and `reset(ON_NEW_CONVERSATION)` after `/clear` or `/resume`.
 
 What the drawings read is not in `rt` but in atoms (`cachebeat.pulse`, `cachebeat.line`, `cachebeat.settings`, …, listed in `types/index.d.ts`), so a change to one redraws what reads it.
