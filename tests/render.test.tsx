@@ -156,7 +156,7 @@ test('on the desktop the band above the prompt carries the status line, and a be
   await draw($, { ...HINT, surface: 'desktop' } as never)
   expect(tails.at(-1)).toBe(undefined) // the desktop draws no tail: nothing is added there
   await clock.advance(IDLE)
-  expect(logs.some(l => l.startsWith('♥ cache renewed'))).toBe(false)
+  expect(logs.some(l => l.startsWith('♥ kept warm ·'))).toBe(false)
   expect(await band()).toBe('♥ cache kept warm ×1 · next in 50m')
   await $.classic.PostModelSwitch(SWITCH)
   expect(await band()).toBe('♥ cache kept warm ×1 · waits for your next message')
@@ -250,7 +250,7 @@ test('switched to another model and back while idle, beats go on from the cache 
 test('a beat by hand works while beating is off, after a turn', async ($: Engine, on: On) => {
   const { forks } = await setup($, on)
   await $.turn.complete(turn)
-  expect(await cmd($, 'now')).toBe('♥ cache renewed (90,000 read, 0 written)')
+  expect(await cmd($, 'now')).toBe('♥ kept warm · 90k read, 0 written')
   expect(forks.length).toBe(1)
   expect(await cmd($, '')).toBe('off · cache warm, 1h left') // and it stays off
 })

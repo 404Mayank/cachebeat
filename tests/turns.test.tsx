@@ -24,7 +24,7 @@ test('after /rewind, beats wait for the next turn instead of warming the convers
   rewind(2) // /rewind to before the last question: no event says so
   await clock.advance(3 * M)
   expect(forks).toHaveLength(1) // the beat would re-send the conversation from before the rewind
-  expect(logs).toContain('beats wait for your next turn: the conversation was rewound')
+  expect(logs).toContain('beats wait for your next message: the conversation was rewound')
   talk('another question')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
@@ -50,7 +50,7 @@ for (const [what, before, after] of [
     for (const [role, text] of after) add(role, text)
     await clock.advance(3 * M)
     expect(forks).toEqual([3 * M])
-    expect(logs).toContain('beats wait for your next turn: the conversation was rewound')
+    expect(logs).toContain('beats wait for your next message: the conversation was rewound')
   })
 }
 
@@ -75,7 +75,7 @@ test('an ending saved before a reload still tells a /rewind after it', async ($:
   talk('asked again')
   await clock.advance(3 * M)
   expect(forks).toEqual([])
-  expect(logs).toContain('beats wait for your next turn: the conversation was rewound')
+  expect(logs).toContain('beats wait for your next message: the conversation was rewound')
 })
 
 for (const tail of ['t2:abc:1x', 't2:5:', 't2:-1:1x', 't2:2.5:1x', '', 'garbage', '2:1x2y3z']) {
@@ -185,10 +185,22 @@ test('a beat that can\'t reach what the last request cached waits for the next t
   await $.turn.complete({ ...turn, turnId: 't2' })
   await clock.advance(3 * M)
   expect(forks).toEqual([3 * M])
-  expect(logs).toContain('beats wait for your next turn: Claude Code cached this conversation anew, out of a beat\'s reach')
+  expect(logs).toContain("beats wait for your next message: this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet")
   await clock.advance(9 * M)
   expect(forks).toHaveLength(1) // no beat writing the same again
   expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message · cache warm, 48m left')
+})
+
+test('/cachebeat now out of reach says it plainly, and when beats start', async ($: Engine, on: On) => {
+  const reach = { isAnswered: true, text: '.', usage: usage(32_000, 12_000) }
+  await setup($, on, { settings: { interval: 3 }, fork: [reach, reach] })
+  await $.turn.start({ text: 'hi', turnId: 't2' })
+  await step($, 't2', 0)
+  await $.turn.complete({ ...turn, turnId: 't2' })
+  // off: a beat by hand, and nothing waits on the next message
+  expect(await cmd($, 'now')).toBe("this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet")
+  await cmd($, 'on')
+  expect(await cmd($, 'now')).toBe("this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet; beats start after your next message")
 })
 
 test('soon after a request, a beat writing more than it read missed the cache\'s place, not the cache: it waits, never stops', async ($: Engine, on: On) => {
@@ -245,7 +257,7 @@ test('a beat writing a long answer before its cache mark is renewing, not out of
   await step($, 't2', 0)
   await clock.advance(3 * M) // mid-turn: the same
   expect(forks).toEqual([3 * M, 6 * M])
-  expect(logs.some(l => l.includes('out of a beat'))).toBe(false)
+  expect(logs.some(l => l.includes("can't reach it yet"))).toBe(false)
 })
 
 test('a mid-turn beat that fails for a moment is tried again a minute later', async ($: Engine, on: On) => {
@@ -398,7 +410,7 @@ test('an idle beat after a later turn, writing a long answer, renews rather than
   await step($, 't2', 0) // 90k cached
   await $.turn.complete({ ...turn, turnId: 't2' })
   await clock.advance(6 * M)
-  expect(logs.filter(l => l.includes('out of a beat'))).toEqual([])
+  expect(logs.filter(l => l.includes("can't reach it yet"))).toEqual([])
   expect(forks).toEqual([3 * M, 6 * M])
 })
 

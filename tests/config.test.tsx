@@ -199,7 +199,7 @@ test("a setting the store won't take is said in one line, left as the store has 
   const r = await call($, 'set', { settings: { interval: 30 } })
   // the reason is the store's own words (the test kit words a refusing hook its way)
   expect(r.deny).toMatch(/^cachebeat couldn't save Beat after idle: .+\. Nothing was changed\.$/)
-  expect(logs.filter(l => l.startsWith("cachebeat: couldn't save Beat after idle: "))).toHaveLength(2) // the transcript, and the debug log
+  expect(logs.filter(l => l.startsWith("couldn't save Beat after idle: "))).toHaveLength(1) // in the transcript (and so the debug log), led by Claude Code's own `cachebeat:`
   fillStore(null)
   expect((await stateNow($)).settings.interval).toBe('auto')
   expect(store.has('settings')).toBe(false)
@@ -214,7 +214,7 @@ test('the pane\'s change the store refuses says so, rather than vanishing into t
   const before = logs.length
   await ui.press({ key: 'row:heartTiming' }) // a flip, saved for all folders
   await ui.unmount()
-  expect(logs.slice(before).some(l => l.startsWith("cachebeat: couldn't save Timing: "))).toBe(true)
+  expect(logs.slice(before).some(l => l.startsWith("couldn't save Timing: "))).toBe(true)
 })
 
 test('a change another session saves meanwhile is kept: each write carries only the keys it touched', async ($: Engine, on: On) => {

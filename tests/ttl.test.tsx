@@ -41,7 +41,7 @@ test('two beats in a row the cache did not serve, its lifetime unchanged, wait f
   await $.turn.complete(turn)
   await clock.advance(2 * IDLE)
   expect(forks).toEqual([IDLE, 2 * IDLE])
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache was not served (0 read, 90,000 written), twice in a row')
+  expect(logs.at(-1)).toBe('beats wait for your next message: the cache was not served (0 read, 90,000 written), twice in a row')
   const { session, cache } = await stateNow($)
   expect([session.enabled, session.paused, session.intervalMinutes, cache.ttl]).toEqual([true, "beats aren't reaching the cache", 50, '1h'])
   await clock.advance(2 * IDLE)
@@ -52,6 +52,28 @@ test('two beats in a row the cache did not serve, its lifetime unchanged, wait f
   await $.turn.complete({ ...turn, turnId: 't2' })
   await clock.advance(IDLE)
   expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on')
+})
+
+test('an interval the lifetime moved is told as On stop says, as a stop is, not as Notices says', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { notices: 'none', onStop: 'toast' } }
+  const { logs, toasts } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  world.promptCache = { ttl: '5m' }
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [], promptCache: { isWarm: true, ttl: '5m' }, changed: ['promptCache'] } as never)
+  expect(toasts).toContain('cachebeat the cache now lasts 5 minutes: beats come every 4m')
+  expect(logs.some(l => l.includes('the cache now lasts'))).toBe(false)
+})
+
+test('a miss the lifetime explains moves auto\'s interval, told as On stop says even with Notices off', async ($: Engine, on: On) => {
+  const miss = { ...ok, usage: usage(0, 90_000) }
+  const world: World = { promptCache: { ttl: '1h' }, fork: [miss, ok], settings: { notices: 'none' } }
+  const { clock, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  world.promptCache = { ttl: '5m' }
+  await clock.advance(IDLE)
+  expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): the cache now lasts 5 minutes, so beats come every 4m')
 })
 
 test('a miss the lifetime explains follows it: Claude Code now reports five minutes, so beats come every 4m, and it is said', async ($: Engine, on: On) => {
@@ -80,7 +102,7 @@ test("a miss Claude Code examined says its cause, once Claude Code's figures mov
   await clock.advance(IDLE)
   expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written; evicted by the server): it was written afresh, and beats go on')
   await clock.advance(IDLE)
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache was not served (0 read, 90,000 written; the prompt changed: the tools, the effort level), twice in a row')
+  expect(logs.at(-1)).toBe('beats wait for your next message: the cache was not served (0 read, 90,000 written; the prompt changed: the tools, the effort level), twice in a row')
 })
 
 test("a miss whose cause Claude Code's figures don't show as this beat's says none", async ($: Engine, on: On) => {

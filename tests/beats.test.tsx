@@ -115,7 +115,7 @@ test('now beats at once and reschedules from it', async ($: Engine, on: On) => {
   expect(await cmd($, '')).toContain('on, every 5m idle')
   await $.turn.complete(turn)
   await clock.advance(2 * M)
-  expect(await cmd($, 'now')).toBe('♥ cache renewed (90,000 read, 0 written)')
+  expect(await cmd($, 'now')).toBe('♥ kept warm · 90k read, 0 written')
   await clock.advance(5 * M)
   expect(forks).toEqual([2 * M, 7 * M])
 })
@@ -209,7 +209,7 @@ test('with no closing row seen, a beat logs a line instead', async ($: Engine, o
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  expect(logs).toEqual(['♥ cache renewed (90,000 read, 0 written)'])
+  expect(logs).toEqual(['♥ kept warm · 90k read, 0 written'])
 })
 
 test('a beat can log and toast both, closing row or not', async ($: Engine, on: On) => {
@@ -218,8 +218,8 @@ test('a beat can log and toast both, closing row or not', async ($: Engine, on: 
   await $.turn.complete(turn)
   await draw($, row('r1'))
   await clock.advance(3 * M)
-  expect(logs).toEqual(['♥ cache renewed (90,000 read, 0 written)'])
-  expect(toasts).toEqual(['♥ cache kept warm · 90k read'])
+  expect(logs).toEqual(['♥ kept warm · 90k read, 0 written'])
+  expect(toasts).toEqual(['♥ kept warm · 90k read, 0 written'])
 })
 
 test('a used-up usage limit stops beating without forking, and a stop can log and toast both', async ($: Engine, on: On) => {
@@ -250,7 +250,7 @@ test('Notices on both: the new model\'s cache is told as a line and a toast, bef
   switchTo('claude-sonnet-5-5')
   await $.classic.PostModelSwitch(SWITCH)
   await clock.advance(IDLE)
-  const said = ["the next beat writes the new model's cache", "♥ warmed the new model's cache (90,000 written)"]
+  const said = ["the next beat writes the new model's cache", "♥ warmed the new model's cache · 90k written"]
   expect(logs).toEqual(said)
   expect(toasts).toEqual([`cachebeat ${said[0]}`, said[1]]) // the heart's line reads as a beat's toast
 })
@@ -279,7 +279,7 @@ test('Notices, not On stop, tells of a missed beat and of beats waiting after a 
   expect(logs).toEqual([])
   expect(toasts).toEqual([
     'cachebeat the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on',
-    'cachebeat beats wait for your next turn: the cache was not served (0 read, 90,000 written), twice in a row',
+    'cachebeat beats wait for your next message: the cache was not served (0 read, 90,000 written), twice in a row',
   ])
 })
 
@@ -299,7 +299,7 @@ test('at a fixed interval under the cache\'s lifetime, a miss goes on as under a
   expect(logs.at(-1)).toBe('the cache was not served (0 read, 90,000 written): it was written afresh, and beats go on')
   await clock.advance(30 * M)
   expect(forks).toEqual([30 * M, 60 * M])
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the cache was not served (0 read, 90,000 written), twice in a row')
+  expect(logs.at(-1)).toBe('beats wait for your next message: the cache was not served (0 read, 90,000 written), twice in a row')
   await clock.advance(2 * IDLE)
   expect(forks).toHaveLength(2)
   expect((await stateNow($)).session.enabled).toBe(true)
@@ -429,7 +429,7 @@ test('retries a failing beat three times, a minute apart, then waits for the nex
   await $.turn.complete(turn)
   await clock.advance(2 * IDLE)
   expect(forks).toEqual([IDLE, IDLE + RETRY, IDLE + 2 * RETRY, IDLE + 3 * RETRY])
-  expect(logs.at(-1)).toBe('beats wait for your next turn: overloaded 4 times in a row')
+  expect(logs.at(-1)).toBe('beats wait for your next message: overloaded 4 times in a row')
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'beats kept failing' })
   // the next turn starts beats again, the retries counted afresh
   await $.turn.complete(turn)
@@ -458,7 +458,7 @@ for (const [what, status, error] of [
     await $.turn.complete(turn)
     await clock.advance(IDLE + RETRY)
     expect(forks).toEqual([IDLE, IDLE + RETRY])
-    expect(logs.at(-1)).toContain('cache renewed')
+    expect(logs.at(-1)).toContain('♥ kept warm ·')
   })
 }
 
@@ -489,7 +489,7 @@ test('a refused request waits for the next turn, which sends another, and beats 
   await $.turn.complete(turn)
   await clock.advance(IDLE + 5 * RETRY)
   expect(forks).toEqual([IDLE])
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the API refused the beat (400 invalid_request)')
+  expect(logs.at(-1)).toBe('beats wait for your next message: the API refused the beat (400 invalid_request)')
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the API refused the beat' })
   await $.turn.complete(turn)
   await clock.advance(IDLE)
@@ -514,6 +514,6 @@ test('an empty reply is a beat: the request read the cache', async ($: Engine, o
   await $.turn.complete(turn)
   await clock.advance(IDLE)
   expect(forks).toEqual([IDLE])
-  expect(logs.at(-1)).toBe('♥ cache renewed (90,000 read, 10 written)')
+  expect(logs.at(-1)).toBe('♥ kept warm · 90k read, 10 written')
   expect((await stateNow($)).session.beats).toBe(1)
 })

@@ -11,8 +11,8 @@ test('after /model, beats wait for the next turn', async ($: Engine, on: On) => 
   await $.turn.complete(turn)
   switchTo('claude-sonnet-5-5')
   await $.classic.PostModelSwitch(SWITCH)
-  expect(logs.at(-1)).toBe('beats wait for your next turn: the new model has no cache yet')
-  expect((await stateNow($)).session).toMatchObject({ nextBeat: 'after the next turn', paused: 'the model changed' })
+  expect(logs.at(-1)).toBe('beats wait for your next message: the new model has no cache yet')
+  expect((await stateNow($)).session).toMatchObject({ nextBeat: 'after the next message', paused: 'the model changed' })
   await clock.advance(IDLE * 2)
   expect(forks.length).toBe(0)
   await $.turn.complete(onSonnet)
@@ -31,7 +31,7 @@ test('after /model set to warm, the next beat writes the new model\'s cache and 
   await $.classic.PostModelSwitch(SWITCH)
   expect(logs.at(-1)).toBe("the next beat writes the new model's cache")
   await clock.advance(IDLE)
-  expect(logs.at(-1)).toBe("♥ warmed the new model's cache (90,000 written)")
+  expect(logs.at(-1)).toBe("♥ warmed the new model's cache · 90k written")
   expect(await cmd($, '')).toBe('on, every 50m idle · 0 beats · next beat in 50m · cache warm, 1h left')
   await clock.advance(IDLE)
   expect(forks).toEqual([IDLE, 2 * IDLE])
@@ -45,7 +45,7 @@ test('a model changed with no event in between is caught when the beat comes: it
   switchTo('claude-sonnet-5-5')
   await clock.advance(IDLE * 2)
   expect(forks.length).toBe(0)
-  expect((await stateNow($)).session).toMatchObject({ paused: 'the model changed', nextBeat: 'after the next turn' })
+  expect((await stateNow($)).session).toMatchObject({ paused: 'the model changed', nextBeat: 'after the next message' })
 })
 
 test('a turn that sent no request warms nothing', async ($: Engine, on: On) => {
@@ -73,7 +73,7 @@ test('after a compaction between turns, beats wait for the next turn', async ($:
   await cmd($, 'on')
   await $.turn.complete(turn)
   await $.session.compact({ messages: [said('user', 'hi'), said('assistant', 'ok')] } as never) // the transcript, which a session supplies
-  expect(logs.at(-1)).toBe('beats wait for your next turn: compaction replaced the conversation')
+  expect(logs.at(-1)).toBe('beats wait for your next message: compaction replaced the conversation')
   expect((await stateNow($)).session.paused).toBe('compaction replaced the conversation')
   await clock.advance(IDLE * 2)
   expect(forks.length).toBe(0)

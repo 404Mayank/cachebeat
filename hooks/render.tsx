@@ -101,7 +101,7 @@ export function renderHooks(on: On) {
   // a session's start, after lifecycle.ts's own hook has loaded the settings and this session's state: the first-run line
   on('session.start', { isInteractive: true }, async ($, e, next) => {
     const r = await next(e)
-    await introduce($).catch(err => $.ui.log(`cachebeat: first-run line: ${String(err)}`, { to: 'debug' }))
+    await introduce($).catch(err => $.ui.log(`first-run line: ${String(err)}`, { to: 'debug' }))
     return r
   })
 

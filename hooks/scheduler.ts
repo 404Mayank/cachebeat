@@ -49,7 +49,7 @@ async function checkSafely($: EngineInterface, call: number) {
   try {
     await wallCheck($, call)
   } catch (err) {
-    if (!rt.isFaultSaid) $.ui.log(`cachebeat: a beat check failed (${err instanceof Error ? err.message : String(err)}); trying again in a minute`)
+    if (!rt.isFaultSaid) $.ui.log(`a beat check failed (${err instanceof Error ? err.message : String(err)}); trying again in a minute`)
     rt.isFaultSaid = true
     if (call !== rt.scheduling || !rt.s.enabled) return
     rt.timer?.cancel()
@@ -169,9 +169,9 @@ export async function scheduleRetry($: EngineInterface): Promise<'armed' | 'laps
   return 'armed'
 }
 
-/** Beats wait for the next turn, which will cache what a beat would have to write: says why, once. */
+/** Beats wait for the next message, whose turn will cache what a beat would have to write: says why, once. */
 export async function pause($: EngineInterface, why: string, said: string) {
-  if (rt.s.enabled && rt.s.paused !== why) tell($, `beats wait for your next turn: ${said}`)
+  if (rt.s.enabled && rt.s.paused !== why) tell($, `beats wait for your next message: ${said}`)
   rt.s.paused = why
   await schedule($)
 }

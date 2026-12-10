@@ -26,7 +26,7 @@ async function sessionOf($: EngineInterface, now: number) {
     : rt.stepping ? `${fmt(idle())} after the request on its way was sent`
     : rt.busy ? 'after this turn'
     : rt.isCovered ? 'none needed'
-    : firstOrNext() === 'first' ? 'after the first message' : 'after the next turn'
+    : firstOrNext() === 'first' ? 'after the first message' : 'after the next message'
   const from = intervalFrom()
   const mine = sumOf([rt.s.stats], new Set(Object.keys(rt.s.stats)))
   return {

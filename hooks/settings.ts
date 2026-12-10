@@ -345,7 +345,7 @@ export const TABS: readonly Tab[] = [
       {
         key: 'onCold', label: 'If cache goes cold', values: ['wait', 'stop'],
         fmt: v => (v === 'wait' ? 'wait for your next message' : 'stop beating'),
-        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message, or on auto beat on, every 4m once two in a row find it lasts 5m; or stop.',
+        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message (one beat that finds it gone goes on; a second in a row waits), or stop.',
       },
       {
         key: 'coldGuard', label: 'Cold guard', values: [true, false], fmt: onOff,
@@ -422,7 +422,7 @@ export const TABS: readonly Tab[] = [
     id: 'alerts', title: 'Alerts',
     rows: [
       { key: 'onBeat', label: 'On a beat', values: ALERTS, fmt: alert, help: 'How a beat landing is told: a line in the transcript (log), a toast, both, or nothing.' },
-      { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why.' },
+      { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why; and auto\'s interval changing with how long the cache lasts.' },
       { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send, the auto-continue warning.' },
       {
         key: 'autoContinueWarning', label: 'Auto-continue warning', values: [true, false], fmt: onOff,

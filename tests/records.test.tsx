@@ -248,7 +248,7 @@ test('a beat on its way across /resume is set aside: the resumed conversation ke
   await clock.advance(3 * M + 1000)
   expect(store.get('session:s2')).toMatchObject({ beats: 5 })
   expect((await stateNow($)).cache.state).toBe('cold')
-  expect(logs.some(l => l.includes('renewed'))).toBe(false)
+  expect(logs.some(l => l.includes('♥ kept warm ·'))).toBe(false)
   await $.turn.complete(turn) // and beats go on in it: the flag of a beat on its way was cleared
   await clock.advance(3 * M)
   expect(forks.length).toBe(2)
@@ -400,7 +400,7 @@ test('out of reach is judged on the cache as it was when the beat started', asyn
   await step($, 't1', 0)
   await $.turn.complete({ ...turn, turnId: 't1' })
   await clock.advance(3 * M)
-  expect(logs).toContain('beats wait for your next turn: Claude Code cached this conversation anew, out of a beat\'s reach')
+  expect(logs).toContain("beats wait for your next message: this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet")
 })
 
 test('/resume starts another conversation: its count and its first-turn hold from zero', async ($: Engine, on: On) => {
@@ -425,7 +425,7 @@ test('an idle beat after the first turn reading a few tokens short, writing a lo
   await step($, 't1', 0)
   await $.turn.complete({ ...turn, turnId: 't1' })
   await clock.advance(6 * M)
-  expect(logs.filter(l => l.includes('out of a beat'))).toEqual([])
+  expect(logs.filter(l => l.includes("can't reach it yet"))).toEqual([])
   expect(forks).toEqual([3 * M, 6 * M])
 })
 test('a mid-turn fork raising its own turn events neither starts nor ends a turn', async ($: Engine, on: On) => {

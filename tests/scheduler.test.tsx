@@ -39,7 +39,7 @@ test('state judges a cache found short by its five minutes', async ($: Engine, o
 test('after a sleep past the hour, the cache has gone cold: no beat, the line and the log say so, it stays on', async ($: Engine, on: On) => {
   const { forks, logs } = await sleepThrough($, on, {}, 10, 120)
   expect(forks).toEqual([])
-  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (2h 11m since it was last read)'])
+  expect(logs).toEqual(['beats wait for your next message: the cache went cold (2h 11m since it was last read)'])
   expect(await draw($, row('r1'))).toEqual(['engine', '♡ cache went cold · beats start again on your next message'])
   const state = await stateNow($)
   expect(state.session).toMatchObject({ enabled: true, paused: 'the cache went cold' })
@@ -56,7 +56,7 @@ test('with Cache gone cold set to stop, a sleep past the hour switches it off', 
 test('a five-minute cache that a sleep let lapse is cold, not written afresh by a beat', async ($: Engine, on: On) => {
   const { forks, logs } = await sleepThrough($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' } }, 1, 10)
   expect(forks).toEqual([])
-  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (12m since it was last read)'])
+  expect(logs).toEqual(['beats wait for your next message: the cache went cold (12m since it was last read)'])
 })
 
 test('an interval past a known lifetime stops at its first beat, without sending one to the cache gone cold', async ($: Engine, on: On) => {
@@ -90,7 +90,7 @@ test('/cachebeat now on a cache that went cold waits for the next turn and stays
   await cmd($, 'on')
   await $.turn.complete(turn)
   waits.sleep(2 * 60 * M)
-  expect(await cmd($, 'now')).toBe('beats wait for your next turn: the cache went cold (2h since it was last read)')
+  expect(await cmd($, 'now')).toBe('beats wait for your next message: the cache went cold (2h since it was last read)')
   expect(waits.forks).toEqual([])
   expect((await stateNow($)).session.enabled).toBe(true)
 })
@@ -187,7 +187,7 @@ test('a cache that lapses while the API keeps failing says the failure, not a co
   await $.turn.complete(turn)
   await clock.advance(10 * M)
   expect(forks).toEqual([4 * M, 4 * M + 45_000]) // no try is left before 5m
-  expect(logs).toEqual(['beats wait for your next turn: overloaded, and the cache lapses before another try'])
+  expect(logs).toEqual(['beats wait for your next message: overloaded, and the cache lapses before another try'])
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'beats kept failing' })
 })
 
@@ -199,7 +199,7 @@ test('a sleep while a failed beat waits for its retry says the failure as the ca
   t.sleep(30 * M)
   await t.clock.advance(STEP)
   expect(t.forks).toEqual([IDLE])
-  expect(t.logs.at(-1)).toBe('beats wait for your next turn: beats kept failing (overloaded) until the cache went cold (1h 21m since it was last read)')
+  expect(t.logs.at(-1)).toBe('beats wait for your next message: beats kept failing (overloaded) until the cache went cold (1h 21m since it was last read)')
 })
 
 test('a failed beat\'s retry is drawn and saved as any beat is: the line counts down to it', async ($: Engine, on: On) => {
@@ -230,7 +230,7 @@ test('a schedule that throws before it arms a timer tries again a minute later, 
 test('a five-minute cache a short sleep let lapse, short of the late mark, is cold too', async ($: Engine, on: On) => {
   const { forks, logs } = await sleepThrough($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' } }, 3, 1.5) // 5m30s since the turn; late only from 6m
   expect(forks).toEqual([])
-  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (6m since it was last read)'])
+  expect(logs).toEqual(['beats wait for your next message: the cache went cold (6m since it was last read)'])
 })
 
 test('a custom interval on a five-minute cache: a sleep leaves it cold, with the age said', async ($: Engine, on: On) => {
@@ -241,7 +241,7 @@ test('a custom interval on a five-minute cache: a sleep leaves it cold, with the
   t.sleep(10 * M)
   await t.clock.advance(STEP)
   expect(t.forks).toEqual([])
-  expect(t.logs).toEqual(['beats wait for your next turn: the cache went cold (20m since it was last read)'])
+  expect(t.logs).toEqual(['beats wait for your next message: the cache went cold (20m since it was last read)'])
 })
 
 test('/cachebeat now with beating off on a cache that went cold says so, and pauses nothing', async ($: Engine, on: On) => {

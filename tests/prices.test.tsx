@@ -50,7 +50,7 @@ test('nothing a user or Claude reads carries a dollar figure', async ($: Engine,
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  expect(logs.at(-1)).toBe('♥ cache renewed (90,000 read, 0 written)')
+  expect(logs.at(-1)).toBe('♥ kept warm · 90k read, 0 written')
   const state = await stateNow($)
   expect(Object.keys(state.session)).not.toContain('lastBeatUsd')
   expect(Object.keys(state.cache)).not.toContain('recacheUsd')

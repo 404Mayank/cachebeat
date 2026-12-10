@@ -70,7 +70,7 @@ export async function keepRecord($: EngineInterface) {
   try {
     await writing
   } catch {
-    if (!rt.isStoreFull) $.ui.log("cachebeat: its store can't be written (it may be full), so records and Stats aren't kept")
+    if (!rt.isStoreFull) $.ui.log("its store can't be written (it may be full), so records and Stats aren't kept")
     rt.isStoreFull = true
   }
 }
@@ -107,7 +107,7 @@ export async function pruneRecords($: EngineInterface, isForced = false) {
     }
     await $.store.set('prunedAt', now)
   } catch (err) {
-    $.ui.log(`cachebeat: pruning old records: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
+    $.ui.log(`pruning old records: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
   }
 }
 

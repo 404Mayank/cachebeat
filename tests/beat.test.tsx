@@ -64,7 +64,7 @@ test('an answer longer than the cache\'s lifetime leaves it cold: said once, and
   await $.turn.complete({ ...turn, turnId: 't2' }) // its end doesn't make the cache warm again
   await clock.advance(20 * M)
   expect(forks).toEqual([])
-  expect(logs).toEqual(['beats wait for your next turn: the cache went cold (6m since it was last read)'])
+  expect(logs).toEqual(['beats wait for your next message: the cache went cold (6m since it was last read)'])
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: 'the cache went cold' })
   expect(await draw($, row('r1'))).toEqual(['engine', '♡ cache went cold · beats start again on your next message'])
 })
@@ -102,7 +102,7 @@ test('a beat warming a new model counts from when it was sent, however long it t
   t.switchTo('claude-sonnet-5-5')
   await $.classic.PostModelSwitch(SWITCH)
   await t.clock.advance(5 * M)
-  expect(t.logs).toContain("♥ warmed the new model's cache (90,000 written)")
+  expect(t.logs).toContain("♥ warmed the new model's cache · 90k written")
   expect(t.forks).toEqual([3 * M, 5 * M]) // sent at 3m, answered at 4m; the next at 6m on the wall, not 7m
 })
 
@@ -153,7 +153,7 @@ test('a turn ending while the beat its long last answer brought is on its way se
   release()
   await t.clock.settle()
   expect(t.forks).toEqual([4.5 * M])
-  expect(t.logs.filter(l => l.startsWith('♥ cache renewed'))).toHaveLength(1)
+  expect(t.logs.filter(l => l.startsWith('♥ kept warm ·'))).toHaveLength(1)
   expect((await stateNow($)).session.beats).toBe(1)
 })
 
@@ -197,7 +197,7 @@ test('a timer beat and /cachebeat now that both enter while the first is parked 
   await clock.advance(M) // the timer's beat comes due and enters beat() beside it
   expect(forks).toEqual([])
   release()
-  expect(await manual).toBe('♥ cache renewed (90,000 read, 0 written)')
+  expect(await manual).toBe('♥ kept warm · 90k read, 0 written')
   await clock.settle()
   expect(forks.length).toBe(1) // both passing the guard would have forked twice
   await clock.advance(3 * M)
@@ -233,7 +233,7 @@ test('a beat that fails before its fork leaves the next one free to go', async (
   world.modelError = 'no model'
   await expect(cmd($, 'now')).rejects.toThrow() // the command's hook is skipped for it
   world.modelError = undefined
-  expect(await cmd($, 'now')).toBe('♥ cache renewed (90,000 read, 0 written)') // a claim left behind would answer "a beat is on its way"
+  expect(await cmd($, 'now')).toBe('♥ kept warm · 90k read, 0 written') // a claim left behind would answer "a beat is on its way"
   expect(forks.length).toBe(1)
 })
 
@@ -247,7 +247,7 @@ test('a beat check that throws is said once and tried again a minute later, not 
   expect(forks).toEqual([])
   const said = logs.filter(l => l.includes('failed'))
   expect(said).toHaveLength(1) // once, though it failed at every try
-  expect(said[0]).toMatch(/^cachebeat: a beat check failed \(.+\); trying again in a minute$/)
+  expect(said[0]).toMatch(/^a beat check failed \(.+\); trying again in a minute$/)
   world.modelError = undefined
   await clock.advance(RETRY)
   expect(forks).toEqual([3 * M + 3 * RETRY])

@@ -145,7 +145,7 @@ export const FAILING = 'beats kept failing'
 // nothing of a resumed conversation is cached in this process, and Claude Code may warn it's uncached before the next
 // message re-reads it: a beat would pay for that re-read before the user chose to
 export const RESUMED = 'this conversation was resumed'
-export const OUT_OF_REACH = 'Claude Code cached this conversation anew, out of a beat\'s reach'
+export const OUT_OF_REACH = "this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet"
 // two beats in a row the cache didn't serve, its lifetime as it was: something else evicts it or changes its prefix, and
 // beating more often would only pay for more writes
 export const UNREACHED = "beats aren't reaching the cache"

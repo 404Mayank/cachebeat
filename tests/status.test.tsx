@@ -94,14 +94,14 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
     cache: { state: 'unknown', ttl: '5m', lastReadMinutesAgo: null, leftMs: null, coldForMinutes: null, coldBecause: null, contextTokens: null, recacheInputTokens: null },
     session: {
       enabled: true, intervalMinutes: 4, intervalFrom: 'folder', keepAliveLeftMs: null, beats: 1, lastBeatReadTokens: 184_212, lastBeatWrittenTokens: 412,
-      nextBeat: 'after the next turn', skipping: null, paused: null, coldGuard: false, coldGuardFrom: 'session', usageLimits: [],
+      nextBeat: 'after the next message', skipping: null, paused: null, coldGuard: false, coldGuardFrom: 'session', usageLimits: [],
     },
     lastMessageMinutesAgo: null, coldGuardTokens: 20_000, stopAtUsage: 90,
   }
   const rows = (f: StatusFacts) => Object.fromEntries(statusRows(f).map(r => [r.label, r.value]))
   expect(rows(facts)).toEqual({
     Cache: 'nothing cached yet (5m lifetime)', Size: 'not counted yet',
-    Beating: "on · every 4m idle (this folder's) · next beat after the next turn",
+    Beating: "on · every 4m idle (this folder's) · next beat after the next message",
     'This session': '1 beat · the last read 184k, wrote 412', 'Cold guard': 'off · this session', 'Last message': 'none yet',
   })
   const later = (session: Partial<StatusFacts['session']>) => rows({ ...facts, session: { ...facts.session, ...session } }).Beating

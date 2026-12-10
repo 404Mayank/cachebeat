@@ -4,7 +4,7 @@ import type { EngineInterface, SessionPromptCache } from 'claude-code'
 import type { BeatSettings, Ttl } from '../types'
 import { AUTO } from './settings'
 import { MIN, rt } from './runtime'
-import { tell } from './alerts'
+import { announce } from './alerts'
 
 /** The interval between beats: the setting's, `auto` read off the cache's lifetime. */
 export const idle = () => (rt.cfg.interval === 'auto' ? AUTO[rt.ttl] : rt.cfg.interval) * MIN
@@ -66,7 +66,7 @@ async function chosenTtl($: EngineInterface): Promise<Ttl | undefined> {
 
 /**
  * Reads the cache's lifetime again. Unknown, beats keep the last one read (an hour, before any), and the cache reads `unknown`.
- * A known lifetime that changes moves auto's interval, which is said (as Notices says) unless `isQuiet`: a caller that
+ * A known lifetime that changes moves auto's interval, which is said as a stop is (On stop) unless `isQuiet`: a caller that
  * says it in its own words. Resolves the lifetime before and after.
  */
 export async function readTtl($: EngineInterface, isQuiet = false): Promise<{ before: Ttl; after: Ttl }> {
@@ -80,7 +80,7 @@ export async function readTtl($: EngineInterface, isQuiet = false): Promise<{ be
   rt.isTtlKnown = found.ttl !== 'unknown'
   rt.promptCache = found.promptCache
   if (found.ttl !== 'unknown') rt.ttl = found.ttl
-  if (!isQuiet && wasKnown && rt.ttl !== before && idle() !== was && rt.s.enabled) tell($, `${lastsText(rt.ttl)}: beats come every ${AUTO[rt.ttl]}m`)
+  if (!isQuiet && wasKnown && rt.ttl !== before && idle() !== was && rt.s.enabled) announce($, `${lastsText(rt.ttl)}: beats come every ${AUTO[rt.ttl]}m`)
   return { before, after: rt.ttl }
 }
 

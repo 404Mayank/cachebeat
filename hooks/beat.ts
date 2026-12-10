@@ -7,7 +7,7 @@ import { sameModel } from './prices'
 import { COLD, FAILING, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
 import { usageName } from './status'
 import { beatAdd } from './stats'
-import { logs, tell, toasts } from './alerts'
+import { announce, logs, tell, toasts } from './alerts'
 import { countDay, save } from './records'
 import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { firstOrNext } from './text'
@@ -135,7 +135,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     }
     if (rt.cfg.onCold === 'stop') return end(said)
     await pause($, isFailing ? FAILING : COLD, said)
-    return `beats wait for your next turn: ${said}`
+    return `beats wait for your next message: ${said}`
   }
   const { rateLimits } = await $.session.usage()
   const full = rateLimits.find(l => l.percentUsed >= rt.cfg.stopAtUsage)
@@ -151,14 +151,14 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // grows by itself, as each tool's result lands
   if (!rt.busy && rt.s.tail !== null && await isRewound($, rt.s.tail)) {
     await pause($, REWOUND, REWOUND)
-    return `beats wait for your next turn: ${REWOUND}`
+    return `beats wait for your next message: ${REWOUND}`
   }
   // a beat goes to the current model, whose cache is not the one warmed if the model changed since
   const model = await $.session.model()
   const isNewModel = rt.s.warmModel !== null && !sameModel(model, rt.s.warmModel)
   if (isNewModel && rt.cfg.onModelSwitch === 'wait') {
     await pause($, MODEL_CHANGED, 'the new model has no cache yet')
-    return `beats wait for your next turn: ${MODEL_CHANGED}`
+    return `beats wait for your next message: ${MODEL_CHANGED}`
   }
 
   // as the beat starts: a turn may end, and its last request cache more, while the beat is on its way
@@ -198,7 +198,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'failing':
       if (action.kind === 'failing') rt.retries++
       await pause($, action.kind === 'refused' ? REFUSED : FAILING, action.said)
-      return `beats wait for your next turn: ${action.said}`
+      return `beats wait for your next message: ${action.said}`
     case 'retry': {
       if (rt.s.enabled) rt.retries++
       rt.lastFailure = action.label
@@ -212,7 +212,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
           const said = `${action.label}, and the cache lapses before another try`
           if (rt.cfg.onCold === 'stop') return end(said)
           await pause($, FAILING, said)
-          return `beats wait for your next turn: ${said}`
+          return `beats wait for your next message: ${said}`
         }
       }
       const then = !rt.s.enabled ? 'not retried while off' : isWarmedSince ? 'a request since keeps it warm' : 'retrying in a minute'
@@ -221,13 +221,14 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'out-of-reach':
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // paid for, though no beat of the count
       await pause($, OUT_OF_REACH, OUT_OF_REACH)
-      return `beats wait for your next turn: ${OUT_OF_REACH}`
+      // asked for by hand while off (/cachebeat now), nothing waits: no beat comes after the next message either
+      return rt.s.enabled ? `${OUT_OF_REACH}; beats start after your next message` : OUT_OF_REACH
     case 'new-model': {
       // the first beat on a new model writes its cache, as the next turn would have: kept warm from here
       rt.s.warmModel = model
       warmFrom(sentAt)
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // it paid for the write, though it is no beat of the count
-      const warmed = `♥ warmed the new model's cache (${action.wrote.toLocaleString()} written)`
+      const warmed = `♥ warmed the new model's cache · ${tokens(action.wrote)} written`
       tell($, warmed)
       await schedule($)
       return warmed
@@ -251,7 +252,10 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
         // the lifetime changed, which explains the miss: beats follow it, and the misses count from here
         rt.s.missed = 0
         const then = rt.cfg.interval === 'auto' ? `beats come every ${AUTO[after]}m` : `beats go on every ${fmt(idle())}`
-        tell($, `${why}: ${lastsText(after)}, so ${then}`)
+        // a new interval is told as a stop is (On stop); a set interval going on, as the rest (Notices)
+        const said = `${why}: ${lastsText(after)}, so ${then}`
+        if (rt.cfg.interval === 'auto' && AUTO[after] !== AUTO[ttlBefore]) announce($, said)
+        else tell($, said)
         await schedule($)
         return `${why}; ${then}`
       }
@@ -262,7 +266,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
         return `${why}; beats go on`
       }
       await pause($, UNREACHED, `${why}, twice in a row`)
-      return `beats wait for your next turn: ${why}, twice in a row`
+      return `beats wait for your next message: ${why}, twice in a row`
     }
     case 'renewed': {
       const { got, wrote } = action
@@ -276,11 +280,12 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       rt.beatsSince++
       await countDay($, beatAdd(model, lifetime(), got, wrote, true, rest))
       if (rt.cfg.heartAnimate) rt.blast = 0
-      const renewed = `♥ cache renewed (${got.toLocaleString()} read, ${wrote.toLocaleString()} written)`
-      if (logs(rt.cfg.onBeat) || (rt.s.row === null && !rt.isStatusOnBand)) $.ui.log(renewed) // else no line at all says it
-      if (toasts(rt.cfg.onBeat)) $.ui.toast(`♥ cache kept warm · ${tokens(rt.s.lastRead)} read`)
+      // one line for the log, the toast and the reply, in the turn line's words
+      const kept = `♥ kept warm · ${tokens(rt.s.lastRead)} read, ${tokens(wrote)} written`
+      if (logs(rt.cfg.onBeat) || (rt.s.row === null && !rt.isStatusOnBand)) $.ui.log(kept) // else no line at all says it
+      if (toasts(rt.cfg.onBeat)) $.ui.toast(kept)
       await schedule($)
-      return renewed
+      return kept
     }
   }
 }
