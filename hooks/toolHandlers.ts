@@ -175,9 +175,11 @@ export function toolHooks(on: On) {
           own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
         })
       } catch (err) {
-        // said to the person already; Claude is told the call changed nothing of this session either
-        if (err instanceof SettingsError) return { deny: `cachebeat ${err.message}. Nothing was changed.` }
-        throw err
+        // said to the person already; Claude is told what was saved, and that nothing of this session changed
+        if (!(err instanceof SettingsError)) throw err
+        if (!err.saved) return { deny: `cachebeat ${err.message}. Nothing was changed.` }
+        await syncSettings($) // the part that was saved takes effect: drawn, and the next beat timed by it
+        return { deny: `cachebeat ${err.message}. Saved ${err.saved}. Nothing else was changed.` }
       }
     }
     const now = await $.clock.now()

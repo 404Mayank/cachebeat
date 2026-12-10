@@ -54,21 +54,26 @@ async function patchKey($: EngineInterface, key: string, apply: (stored: unknown
   }
 }
 
-/** A change the store didn't take: `what` names the settings, `reason` why. Its message is the line said to the person. */
+/**
+ * A change the store didn't take: `what` names the settings it couldn't save, `reason` why, and `saved` what of the
+ * same change it had saved before that ('' when none). Its message is the line said to the person.
+ */
 export class SettingsError extends Error {
   readonly what: string
   readonly reason: string
-  constructor(what: string, reason: string) {
+  readonly saved: string
+  constructor(what: string, reason: string, saved = '') {
     super(`couldn't save ${what}: ${reason}`)
     this.name = 'SettingsError'
     this.what = what
     this.reason = reason
+    this.saved = saved
   }
 }
 
 /** The settings a change names, as the menu labels them: a few by name, more as "the settings". */
 function whatOf(change: Change) {
-  const keys = [...Object.keys({ ...change.global, ...change.own }), ...(Array.isArray(change.drop) ? change.drop : [])]
+  const keys = [...new Set([...Object.keys({ ...change.global, ...change.own }), ...(Array.isArray(change.drop) ? change.drop : [])])]
   if (change.drop === 'all' && !Object.keys(change.own ?? {}).length) return "this folder's settings"
   if (!keys.length || keys.length > 3) return 'the settings'
   return keys.map(k => rowOf(k as keyof BeatSettings)?.row.label ?? k).join(', ')
@@ -112,12 +117,16 @@ type Change = { global?: Partial<BeatSettings>; own?: Partial<BeatSettings>; dro
  */
 export async function changeSettings($: EngineInterface, change: Change) {
   const set = { ...change.global, ...change.own }
+  let failing = change // what the write in hand carries: the whole change until a part of it is saved
+  let saved = ''
   try {
     await keepCustoms($, set)
     await load($)
     if (change.global) {
       const global = change.global
       rt.global = normalize(await patchKey($, 'settings', stored => changed({ ...normalize(stored), ...global })))
+      saved = `for all folders: ${whatOf({ global })}`
+      failing = { own: change.own, drop: change.drop }
     }
     if (change.own || change.drop) {
       const root = rt.root
@@ -132,7 +141,10 @@ export async function changeSettings($: EngineInterface, change: Change) {
     }
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
-    const failed = new SettingsError(whatOf(change), reason)
+    // after the settings for all folders were saved, what failed is the folder's own part
+    const own = whatOf(failing)
+    const what = failing === change || own.startsWith("this folder's") ? own : `this folder's ${own}`
+    const failed = new SettingsError(what, reason, saved)
     try {
       await load($) // what the store has: the part of the change written, or none
     } catch { /* the store unreadable too: the settings stay as they were read */ }

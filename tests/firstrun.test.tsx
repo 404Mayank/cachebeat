@@ -133,3 +133,18 @@ test('on a terminal too narrow for the animation, the hint line plays one heart 
   expect(variant('ecg').loop).toContain(tails.at(-1))
   void BEAT
 })
+
+test('on a narrow terminal with Animate off, the one-cell heart is a glyph for its state, as under Reduce motion', async ($: Engine, on: On) => {
+  const { switchTo, tails } = await setup($, on, { settings: { interval: 3, heartAnimate: false } })
+  const narrow = { ...HINT, viewport: { columns: narrowAt(variant('classic')) - 1, rows: 40 } } as never
+  await cmd($, 'on')
+  await draw($, narrow)
+  expect(tails.at(-1)).toBe('♡') // waiting for the first message
+  await $.turn.complete(turn)
+  await draw($, narrow)
+  expect(tails.at(-1)).toBe('♥') // armed
+  switchTo(SWITCH.to_model)
+  await $.classic.PostModelSwitch(SWITCH)
+  await draw($, narrow)
+  expect(tails.at(-1)).toBe('◌') // paused for the new model
+})

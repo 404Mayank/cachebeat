@@ -91,8 +91,9 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   // the store refuses a conversation's record, or every write, as one over its size limit does; or one key's next write
   let full: 'records' | 'all' | null = null
   const refusing = new Set<string>()
+  const refused = new Set<string>() // keys whose writes are all refused, until let through again
   on('store.set', (_$, e) => {
-    if (refusing.delete(e.key) || full === 'all' || (full === 'records' && e.key.startsWith('session:'))) throw new Error('the store is full')
+    if (refusing.delete(e.key) || refused.has(e.key) || full === 'all' || (full === 'records' && e.key.startsWith('session:'))) throw new Error('the store is full')
     if (e.ifVersion !== undefined && e.ifVersion !== (versions.get(e.key) ?? 0)) return { value: { isSet: false, version: versions.get(e.key) ?? 0 } } as never
     store.set(e.key, JSON.parse(JSON.stringify(e.value)))
     bump(e.key)
@@ -208,7 +209,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), fixUsage: () => (isUsageBroken = false),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
-    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key),
+    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
     store, specs, reads, lengths, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),

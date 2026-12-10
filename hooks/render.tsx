@@ -36,7 +36,7 @@ export function stateGlyph(p: Pulse) {
  */
 function heartFrame(c: BeatSettings, p: Pulse, f: number, isNarrow = false) {
   if (c.reduceMotion) return stateGlyph(p)
-  if (isNarrow) return c.heartAnimate && (p === 'armed' || rt.blast >= 0) ? statusFrame('beat', f, c.heartTiming) : '♡'
+  if (isNarrow) return c.heartAnimate && (p === 'armed' || rt.blast >= 0) ? statusFrame('beat', f, c.heartTiming) : stateGlyph(p) // still: the state's glyph
   const x = variant(c.variant)
   if (!c.heartAnimate) return x.loop[0]!
   if (rt.blast >= 0) return x.blast[rt.blast]!

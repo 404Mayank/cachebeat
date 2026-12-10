@@ -205,6 +205,20 @@ test("a setting the store won't take is said in one line, left as the store has 
   expect(store.has('settings')).toBe(false)
 })
 
+test('a call whose settings were saved before its folder\'s failed says what was saved and what failed, and the saved part takes effect', async ($: Engine, on: On) => {
+  const { logs, refuseKey, store } = await setup($, on)
+  refuseKey('folders')
+  const r = await call($, 'set', { settings: { interval: 30 }, folder: { interval: 7 }, session: { enabled: true } })
+  expect(r.deny).toMatch(/^cachebeat couldn't save this folder's Beat after idle: .+\. Saved for all folders: Beat after idle\. Nothing else was changed\.$/)
+  expect(logs.filter(l => l.startsWith("couldn't save this folder's Beat after idle: "))).toHaveLength(1)
+  refuseKey('folders', false)
+  expect(stored(store).interval).toBe(30)
+  expect(store.has('folders')).toBe(false)
+  const state = await stateNow($)
+  expect(state.settings.interval).toBe(30)
+  expect(state.session.enabled).toBe(false) // the session's part of the call was not applied
+})
+
 test('the pane\'s change the store refuses says so, rather than vanishing into the debug log', async ($: Engine, on: On) => {
   const { logs, fillStore } = await setup($, on)
   await cmd($, 'settings')
