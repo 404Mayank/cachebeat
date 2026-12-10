@@ -2,7 +2,7 @@ import type { Elements, RenderElement } from 'claude-code'
 import type { BeatSettings, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
 import type { Preview, Row, Span, Value } from './settings'
-import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, spans, tokens } from './settings'
+import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
 import { STATUS_NOTE, statusRows } from './status'
 import type { StatusFacts } from './status'
 import { statsLines } from './stats'
@@ -19,6 +19,7 @@ export type Actions = {
   pick: (key: keyof BeatSettings, value: Value) => void
   back: () => void
   toggleSession: () => void
+  keep: (minutes: number) => void // keeps this session warm that long from now, as /cachebeat 2h does
   beatNow: () => void
   reset: () => void
   refuse: (text: string) => void // a typed value the setting doesn't take: says why in the footer
@@ -48,14 +49,71 @@ export type View = {
   path: string // this folder, cut to fit
   editsFolder: boolean // the menu shows and saves this folder's own settings; else all folders'
   allFolders: BeatSettings // the settings for all folders, which a folder's own setting goes back to
+  isFocused: boolean // the pane holds the keyboard; else typing went to the prompt, and the keys don't reach it
+  isCovered?: boolean // a dialog or a survey has the keys: the pane asks for them back once it's gone
+  bodyRows: number // the rows the pane's window may show
+  offset: number // the first row it shows
 }
 
 const LABEL = 22
+/** The Status page's label column: its longest label and two cells. */
+const STATUS_LABEL = 14
 
 /** What the pane's buttons do, for the help line while one is focused. */
 const BUTTON_HELP: Record<string, string> = {
-  beatNow: 'Beats now, and counts the next from there.',
+  beatNow: 'Beats now, and counts the next from there. With beating off, beats once.',
   reset: 'Puts every setting back to its default; press twice.',
+  'act:toggle': 'Turns beating on or off for this session, with no time limit.',
+  'keep:30': 'Keeps this session warm for 30 minutes from now, then turns it off.',
+  'keep:60': 'Keeps this session warm for an hour from now, then turns it off.',
+  'keep:120': 'Keeps this session warm for 2 hours from now, then turns it off.',
+  'keep:240': 'Keeps this session warm for 4 hours from now, then turns it off.',
+}
+
+/** The Status page's actions, in the order the arrows walk them: on or off, a keep-alive time, a beat. */
+export const STATUS_ACTIONS = ['act:toggle', 'keep:30', 'keep:60', 'keep:120', 'keep:240', 'beatNow']
+const KEEPS: [number, string][] = [[30, '30m'], [60, '1h'], [120, '2h'], [240, '4h']]
+
+/**
+ * A row as one line of `columns` cells: the label, then the value cut with an ellipsis where it would wrap, `more` (the
+ * ` ›` of a row that opens a list) kept at its end. A cell is left for the focus mark.
+ */
+export function fit(label: string, value: string, more: string, columns: number) {
+  const room = columns - 1 - LABEL - more.length
+  const shownValue = value.length <= room ? value : room <= 1 ? '…' : `${value.slice(0, room - 1)}…`
+  return `${label.padEnd(LABEL)}${shownValue}${more}`
+}
+
+/** Rows a text takes at `columns` cells, wrapped. */
+const rowsOf = (text: string, columns: number) => text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / Math.max(1, columns))), 0)
+
+/** Rows the tab bar takes: each tab is drawn `N: Title`, a cell between them, wrapping at the pane's edge. */
+const barRows = (columns: number) => {
+  let rows = 1
+  let at = 0
+  PAGES.forEach((t, i) => {
+    const w = `${i + 1}: ${t.title}`.length
+    if (at > 0 && at + 1 + w > columns) {
+      rows++
+      at = 0
+    }
+    at += (at > 0 ? 1 : 0) + w
+  })
+  return rows
+}
+
+/**
+ * The footer: the keys that work here. Where the pane has lost the keyboard (the person typed in the prompt), it says how
+ * to give it back, as its keys would otherwise read as working; while a dialog holds it, that the pane will ask for it.
+ */
+function footer(v: View, where: 'bar' | 'tab' | 'page' | 'picker') {
+  const keys = `1-${PAGES.length}`
+  if (!v.isTerminal) return where === 'picker' ? 'enter or a click picks · esc back' : `tab moves · enter or a click changes · ${keys} tabs · esc closes`
+  if (!v.isFocused) return v.isCovered ? 'the menu takes the keys back after the dialog' : 'click a tab or /cachebeat settings to use the menu'
+  if (where === 'picker') return '↑↓ move · enter picks · ← or esc back'
+  if (where === 'bar') return `←→ tabs · ↓ in · ${keys} · esc closes`
+  if (where === 'page') return '←→ tabs · ↑↓ · enter presses · esc back'
+  return '↑↓ ←→ move · enter changes · esc back'
 }
 
 /** `path` cut from the left to `width` cells, whole folders kept where they fit: …/code/api. */
@@ -91,19 +149,17 @@ export function statusText(s: BeatSettings, beats: number, read: number | null, 
   return text
 }
 
-/** A value as its row shows it. */
-export const shown = (row: Row, v: Value, s: BeatSettings) => (row.fmt ? row.fmt(v, s) : String(v))
-
 function preview(els: Els, s: BeatSettings, kind: Preview, tick: number) {
   const { Box, Text } = els
+  const still = (look: ReturnType<typeof lookOf>) => (s.reduceMotion ? { ...look, animate: false } : look) // Reduce motion: nothing plays
+  const heartLook = still(lookOf(s, 'heart'))
   const x = variant(s.variant)
-  const heartLook = lookOf(s, 'heart')
-  const lineLook = lookOf(s, 'line')
-  const frame = heartLook.animate ? previewFrame(x, tick, heartLook.timing) : x.loop[0]!
+  const lineLook = still(lookOf(s, 'line'))
+  const frame = s.reduceMotion ? '♥' : heartLook.animate ? previewFrame(x, tick, heartLook.timing) : x.loop[0]! // under Reduce motion, the armed glyph
   // the hint line takes text alone, drawn dim
   const heart = s.heartPlacement === 'tail' ? [{ text: frame, dim: true }] : spans(frame, heartLook, tick, isLit(frame))
   const sample = statusText(s, 3, 184_000, 'in 42m')
-  const lead = lineLook.animate && s.statusHeart !== 'off' ? statusFrame(s.statusHeart, tick, lineLook.timing) : ''
+  const lead = lineLook.animate && !s.reduceMotion && s.statusHeart !== 'off' ? statusFrame(s.statusHeart, tick, lineLook.timing) : ''
   const lineLit = isLit(lead || statusFrame('beat', tick, lineLook.timing))
   const line = paint(Text, spans(lead ? sample.replace(/^[♥♡]/, lead) : sample, lineLook, tick, lineLit))
   const turn = <Text dimColor>✻ Brewed for 2s</Text>
@@ -151,7 +207,12 @@ const intervalTail = (s: BeatSettings, v: View) => (s.interval === 'auto' ? ` ·
 export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): { tree: RenderElement; ring: string[] } {
   const { Box, Text, Button, Input } = els
   const ring: string[] = []
-  const rule = <Text dimColor>{'─'.repeat(Math.max(10, v.columns))}</Text>
+  const line = <Text dimColor>{'─'.repeat(Math.max(10, v.columns))}</Text>
+  // the rule under the tab bar says so when the page runs past the window, which shows no scroll bar of its own
+  const ruleOf = (rows: number) => (rows > v.bodyRows && v.offset + v.bodyRows < rows
+    ? <Text dimColor>{`── ↓ more ${'─'.repeat(Math.max(0, v.columns - 10))}`}</Text>
+    : line)
+  const rule = line
   const at = v.page.picker ? rowOf(v.page.picker) : undefined
 
   if (at) {
@@ -213,7 +274,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
         {tab.preview && !isVariant && rule}
         {tab.preview && !isVariant && preview(els, trial, tab.preview, v.tick)}
         {v.notice && <Text dimColor>{v.notice}</Text>}
-        <Text dimColor>{v.isTerminal ? '↑↓ move · enter picks · esc back' : 'enter or a click picks · esc back'}</Text>
+        <Text dimColor>{footer(v, 'picker')}</Text>
       </Box>
     )
     return { tree, ring }
@@ -223,7 +284,6 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   const isReadOnly = READ_ONLY.some(p => p.id === v.page.tab)
   const tab = isReadOnly ? undefined : TABS.find(t => t.id === v.page.tab) ?? TABS[0]!
   const shownTab = tab?.id ?? v.page.tab
-  const keys = `1-${PAGES.length}`
   const bar = (
     <Box columnGap={1} flexWrap="wrap">
       {PAGES.map((t, i) => (
@@ -239,35 +299,49 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
       ))}
     </Box>
   )
+  const foot = (text: string) => <Text dimColor>{text}</Text>
   if (!tab && v.page.tab === 'stats') {
-    const lines = v.stats ? statsLines(v.stats) : null
+    const lines = v.stats ? statsLines(v.stats, v.columns) : null
+    const rows = barRows(v.columns) + 1 + (lines ? lines.rows.length + 2 + rowsOf(lines.note, v.columns) : 0) + 1
     const tree = (
       <Box flexDirection="column">
         {bar}
-        {rule}
-        {lines && <Text>{lines.header}</Text>}
-        {lines?.rows.map(r => <Text>{r}</Text>)}
-        {lines && <Text>{lines.strip}</Text>}
+        {ruleOf(rows)}
+        {lines && <Text wrap="truncate-end">{lines.header}</Text>}
+        {lines?.rows.map(r => <Text wrap="truncate-end">{r}</Text>)}
+        {lines && <Text wrap="truncate-end">{lines.strip}</Text>}
         {lines && <Text dimColor>{lines.note}</Text>}
-        <Text dimColor>{v.isTerminal ? `↑↓ tabs · enter or ${keys} opens · esc closes` : `tab moves · ${keys} tabs · esc closes`}</Text>
+        {foot(footer(v, 'bar'))}
       </Box>
     )
     return { tree, ring }
   }
   if (!tab) {
+    // Status: the session as it stands, a row each, cut rather than wrapped; then what can be done about it
+    ring.push(...STATUS_ACTIONS)
+    const facts = v.status ? statusRows(v.status) : []
+    const help = BUTTON_HELP[v.focus] ?? ''
+    const rows = barRows(v.columns) + 1 + facts.length + 1 + rowsOf(STATUS_NOTE, v.columns) + (v.isTerminal ? 1 : 2) + (help ? rowsOf(help, v.columns) : 0) + (v.notice ? 1 : 0) + 1
     const tree = (
       <Box flexDirection="column">
         {bar}
-        {rule}
-        {(v.status ? statusRows(v.status) : []).map(r => (
-          // the value wraps under its own column, not under the label
+        {ruleOf(rows)}
+        {facts.map(r => (
           <Box>
-            <Box width={LABEL} flexShrink={0}><Text>{r.label}</Text></Box>
-            <Box flexShrink={1}><Text>{r.value}</Text></Box>
+            <Box width={STATUS_LABEL} flexShrink={0}><Text>{r.label}</Text></Box>
+            <Box flexShrink={1}><Text wrap="truncate-end">{r.value}</Text></Box>
           </Box>
         ))}
         <Text dimColor>{STATUS_NOTE}</Text>
-        <Text dimColor>{v.isTerminal ? `↑↓ tabs · enter or ${keys} opens · esc closes` : `tab moves · ${keys} tabs · esc closes`}</Text>
+        <Box columnGap={1} flexWrap="wrap">
+          <Button key="act:toggle" onPress={() => (act.at('act:toggle'), act.toggleSession())}>{v.isOn ? 'Turn off' : 'Turn on'}</Button>
+          <Text dimColor>keep warm</Text>
+          {KEEPS.map(([m, label]) => <Button key={`keep:${m}`} onPress={() => (act.at(`keep:${m}`), act.keep(m))}>{label}</Button>)}
+          <Button key="beatNow" onPress={() => (act.at('beatNow'), act.beatNow())}>Beat now</Button>
+        </Box>
+        {help && <Text dimColor>{help}</Text>}
+        {v.notice && <Text dimColor>{v.notice}</Text>}
+        {foot(footer(v, STATUS_ACTIONS.includes(v.focus) ? 'page' : 'bar'))}
       </Box>
     )
     return { tree, ring }
@@ -283,7 +357,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     const hex = hexOf(r)
     if (hex) ring.push(hex)
   }
-  if (tab.id === 'beating') ring.push('beatNow', 'reset') // the buttons sit with beating
+  if (tab.id === 'beating') ring.push('reset') // apart from Beat now, which is on Status
   const focusedRow = rows.find(r => v.focus === `row:${r.key}` || v.focus === hexOf(r))
   const isOwn = (r: Row) => v.own[r.key] !== undefined
   const owned = Object.keys(v.own).length
@@ -305,21 +379,25 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   // a row's value, and where it comes from when not the settings on show: this folder's
   const valueOf = (r: Row) => {
     // this session's own Cold guard is what applies here: the row shows it, and the setting's value once it's dropped
-    if (r.key === 'coldGuard' && v.guard !== null) return `${shown(r, v.guard, s)} · this session (settings: ${shown(r, s.coldGuard, s)})`
+    if (r.key === 'coldGuard' && v.guard !== null) return `${shown(r, v.guard, s)} · this session only`
     const mark = !isOwn(r) ? '' : v.editsFolder ? ' · this folder' : ` · here: ${shown(r, v.own[r.key]!, s)}`
     return shown(r, s[r.key], s) + (r.key === 'interval' ? intervalTail(s, v) : '') + mark
   }
 
-  const line = (label: string, value: string, more = '') => `${label.padEnd(LABEL)}${value}${more}`
+  const row = (label: string, value: string, more = '') => fit(label, value, more, v.columns)
+  // the help of a focused row this session's own Cold guard holds says what the settings say
+  const guardNote = focusedRow?.key === 'coldGuard' && v.guard !== null ? ` The settings say ${shown(focusedRow, s.coldGuard, s)}.` : ''
+  const height = barRows(v.columns) + 1 + (tab.id === 'beating' ? 1 : 0) + 1 + rows.length + rows.filter(r => hexOf(r)).length + (cutShort(s, v) ? 1 : 0)
+    + (tab.preview ? 3 : 0) + 1 + (tab.id === 'beating' || back ? 1 : 0) + (help ? rowsOf(help + guardNote, v.columns) : 0) + (v.notice ? 1 : 0) + 1
   const tree = (
     <Box flexDirection="column">
       {bar}
-      {rule}
+      {ruleOf(height)}
       {tab.id === 'beating' && (
-        <Button plain key="session" onPress={() => (act.at('session'), act.toggleSession())}>{line('This session', v.isOn ? `on${v.keepUntil === null ? '' : ` · until ${v.keepUntil}`}` : 'off')}</Button>
+        <Button plain key="session" onPress={() => (act.at('session'), act.toggleSession())}>{row('This session', v.isOn ? `on${v.keepUntil === null ? '' : ` · until ${v.keepUntil}`}` : 'off')}</Button>
       )}
       <Button plain dimColor={!v.editsFolder} key="folder" onPress={() => (act.at('folder'), act.toggleFolder())}>
-        {line('Settings for', v.editsFolder ? `this folder · ${v.path}` : 'all folders')}
+        {row('Settings for', v.editsFolder ? `This folder (local) · ${v.path}` : 'All folders (global)')}
       </Button>
       {rows.map(r => (
         <Box flexDirection="column">
@@ -328,7 +406,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
             key={`row:${r.key}`}
             onPress={() => (isFlip(r) ? (act.at(`row:${r.key}`), act.set({ [r.key]: r.values[r.values.indexOf(s[r.key]) === 0 ? 1 : 0] })) : act.open(r.key))}
           >
-            {line(r.label, valueOf(r), isFlip(r) ? '' : ' ›')}
+            {row(r.label, valueOf(r), isFlip(r) ? '' : ' ›')}
           </Button>
           {r.key === 'coldGuardUnanswered' && cutShort(s, v) && <Text dimColor>{cutShort(s, v)}</Text>}
           {hexOf(r) && (
@@ -348,7 +426,6 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
       {rule}
       {(tab.id === 'beating' || back) && (
         <Box gap={1}>
-          {tab.id === 'beating' && <Button key="beatNow" onPress={() => (act.at('beatNow'), act.beatNow())}>Beat now</Button>}
           {tab.id === 'beating' && (
             <Button key="reset" onPress={() => (act.at('reset'), act.reset())}>
               {v.editsFolder ? (v.isResetArmed ? 'Press again to reset this folder' : 'Reset folder') : v.isResetArmed ? 'Press again to reset all' : 'Reset all'}
@@ -361,13 +438,9 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
           )}
         </Box>
       )}
-      {help && <Text dimColor>{help}</Text>}
+      {help && <Text dimColor>{help + guardNote}</Text>}
       {v.notice && <Text dimColor>{v.notice}</Text>}
-      <Text dimColor>
-        {!v.isTerminal ? `tab moves · enter or a click changes · ${keys} tabs · esc closes`
-          : v.focus.startsWith('tab:') ? `↑↓ tabs · enter or ${keys} opens · esc closes`
-          : `↑↓ move · enter changes · ${keys} tabs · esc back to the tabs`}
-      </Text>
+      {foot(footer(v, v.focus.startsWith('tab:') ? 'bar' : 'tab'))}
     </Box>
   )
   return { tree, ring }

@@ -1,0 +1,219 @@
+// Each conversation's record in the store, by its id: on or off, the keep-alive time, the beat count, the cache's last
+// read and the Stats days, so a resume picks up as it was left and the Stats page adds up every session.
+import { atom, update } from 'claude-code'
+import type { EngineInterface } from 'claude-code'
+import type { Days, Saved, Ttl } from '../types'
+import { TTL_MS, viewOf } from './cache'
+import { floored, isObject } from './settings'
+import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
+import type { ResumeHint } from './runtime'
+import { addTo, daysOf, factsFrom, keptAdd } from './stats'
+import type { Split, StatsFacts } from './stats'
+import { fireAndForget, tell } from './alerts'
+import { clockText, PAUSED_WITH } from './text'
+import { chosen, lifetime, readTtl } from './ttl'
+import { cacheFacts, warmFrom } from './warmth'
+
+// the drawn state this module reads or writes: an atom is declared where it is used (see runtime.ts)
+const saved = atom({ plugin: 'cachebeat', key: 'saved' } as const, null as Saved | null)
+
+export async function save($: EngineInterface) {
+  const copy = { ...rt.s }
+  fireAndForget($, update($, saved, () => copy), 'save')
+  await keepRecord($)
+}
+
+/**
+ * A conversation's own on/off, keep-alive time and beat count, in the store by its id, for a resume to pick up, and
+ * when its cache was last read: a beat moves that, and Claude Code's resume hint, counting from the last response, doesn't.
+ */
+type Kept = {
+  v: 1; at: number; enabled: boolean; keepUntil: number | null; beats: number; warm?: number | null; guard?: boolean | null; stats?: unknown
+  ttl?: Ttl | null; turnAt?: number | null // the lifetime its last response showed, and when its last request was sent: a new process reads both
+}
+
+const DAY = 24 * 60 * MIN
+const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
+const KEEP_DAYS = 30 // a record not written for this long is dropped
+const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt])
+
+/** The record stored under a key, if it is one this version reads. */
+const keptOf = (x: unknown): Kept | null =>
+  isObject(x) && x.v === 1 && typeof x.at === 'number' && typeof x.enabled === 'boolean' && typeof x.beats === 'number'
+    && (x.keepUntil === null || typeof x.keepUntil === 'number') && (x.warm == null || typeof x.warm === 'number')
+    && (x.guard == null || typeof x.guard === 'boolean') && (x.ttl == null || chosen(x.ttl) !== undefined)
+    && (x.turnAt == null || typeof x.turnAt === 'number') ? x as Kept : null
+
+/** From here, this session's record is `id`'s; it is written at the next change, not now. */
+export function keepAs(id: string | null) {
+  rt.conv = id
+  rt.others = null // the other sessions' days exclude this conversation's own record
+  rt.lastKept = keyOf()
+}
+
+/** Writes this conversation's record when its on/off, keep-alive time or beat count changed since it was last written. */
+export async function keepRecord($: EngineInterface) {
+  if (rt.conv === null) return
+  const kept = keyOf()
+  if (kept === rt.lastKept) return
+  rt.lastKept = kept
+  const key = `session:${rt.conv}`
+  // a beat changes the count, so the record has the read it made; a turn's read is the resume hint's
+  const record = {
+    enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, warm: rt.s.lastWarm, guard: rt.s.guard, stats: rt.s.stats,
+    ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
+  }
+  // in order: two saves close together would otherwise race, and the earlier could land last
+  const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
+  rt.keeping = writing.catch(() => undefined)
+  // a store that can't take the record (it is over its size limit) costs the record and Stats, and no more: beating goes on
+  try {
+    await writing
+  } catch {
+    if (!rt.isStoreFull) $.ui.log("its store can't be written (it may be full), so records and Stats aren't kept")
+    rt.isStoreFull = true
+  }
+}
+
+/**
+ * Writes `key`, and once more after dropping the records past 30 days if the store refused it: a store over its size
+ * limit, or a lock not got in time. A second refusal rejects.
+ */
+export async function storeSet($: EngineInterface, key: string, value: unknown) {
+  try {
+    await $.store.set(key, value)
+  } catch {
+    await pruneRecords($, true)
+    await $.store.set(key, value)
+  }
+}
+
+/**
+ * Drops the records of conversations not written for 30 days, at most once a day (each read goes through the store's
+ * whole file), or now when `isForced` (a write was refused). Deletes first and stamps `prunedAt` last: a full store
+ * refuses the stamp, never the deletes that make room. It never throws: it runs at the end of a session's start.
+ */
+export async function pruneRecords($: EngineInterface, isForced = false) {
+  try {
+    const now = await $.clock.now()
+    if (!isForced) {
+      const last = await $.store.get('prunedAt')
+      if (typeof last === 'number' && now - last < DAY) return
+    }
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith('session:')) continue
+      const value = await $.store.get(key)
+      if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
+    }
+    await $.store.set('prunedAt', now)
+  } catch (err) {
+    $.ui.log(`pruning old records: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
+  }
+}
+
+/**
+ * A resumed conversation's own state, from the record of the session that last held it: on or off, the keep-alive
+ * time (off once it has passed) and the beat count. With no record, it starts as New sessions start says. Beats wait
+ * for the next message either way: nothing of it is cached in this process yet.
+ */
+export async function restoreConversation($: EngineInterface, id: string | null) {
+  const stored = id === null ? null : keptOf(await $.store.get(`session:${id}`))
+  const now = await $.clock.now()
+  const kept = stored && now - stored.at <= KEEP_DAYS * DAY ? stored : null // one not yet pruned is as good as gone
+  const isOver = kept?.keepUntil != null && kept.keepUntil <= now
+  const wasOn = rt.s.enabled // the conversation left behind, on /resume
+  rt.s = {
+    ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
+    ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
+  }
+  if (kept?.warm != null) warmFrom(kept.warm)
+  // its last request, as the process before saw it: the resume hint counts from its answer, later than the cache does
+  if (kept?.turnAt != null) {
+    warmFrom(kept.turnAt)
+    rt.s.turnAt = kept.turnAt
+  }
+  rt.offNote = kept?.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(kept.keepUntil!, now)}`
+    : !kept && wasOn && !rt.s.enabled ? 'beats are off in this conversation' : null
+  keepAs(id)
+  if (id === null) return
+  rt.isRestored = true
+  if (rt.resumeHint) await takeHint($, rt.resumeHint)
+}
+
+/**
+ * Claude Code's hint on a resumed or forked conversation, once this session's state is in place. One naming another
+ * conversation than the one kept is a hand-over, as /clear is: from here, changes go to that conversation's record.
+ */
+export async function takeHint($: EngineInterface, hint: ResumeHint) {
+  seedFromResume(hint)
+  if (hint.id === undefined || hint.id === rt.conv) return
+  keepAs(hint.id)
+  rt.lastKept = ''
+  await keepRecord($)
+}
+
+/**
+ * The cache as Claude Code found it on resuming: last read when its last response came. Its first request's answer
+ * then counts from when it was sent, as any request's does.
+ */
+export function seedFromResume(hint: ResumeHint) {
+  rt.resumeHint = null
+  if (hint.secondsSince === undefined) return
+  const answered = hint.at - hint.secondsSince * 1000
+  // the record's own request time is when that response's request was sent, earlier than its answer's end: the cache
+  // lives from it, so the later hint would keep it warm too long. The record's beats (`warm`) were applied already
+  if (rt.s.turnAt !== null && answered > rt.s.turnAt) return
+  warmFrom(answered)
+}
+
+/** The resume line: when beats start, and whether the cache is likely still warm, as far as the resume hint said. */
+export async function sayResumed($: EngineInterface) {
+  const note = rt.offNote
+  rt.offNote = null
+  if (!rt.s.enabled) {
+    if (note) tell($, note)
+    return
+  }
+  await readTtl($)
+  const view = viewOf(cacheFacts(null), await $.clock.now())
+  const cache = view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
+    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
+    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
+  tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${cache}`)
+}
+
+/**
+ * What the Stats tab draws: the other sessions' recorded days, read when the pane or the command opens and then every ten
+ * minutes (each read of the store goes through its whole file), and this conversation's own, live.
+ */
+export async function statsFacts($: EngineInterface): Promise<StatsFacts> {
+  const now = await $.clock.now()
+  if (!rt.others || now - rt.others.at >= OTHERS_EVERY) {
+    const days: Days[] = []
+    for (const key of await $.store.keys()) {
+      if (!key.startsWith('session:') || key === `session:${rt.conv}`) continue
+      const kept = keptOf(await $.store.get(key))
+      if (kept) days.push(daysOf(kept.stats))
+    }
+    rt.others = { at: now, days }
+  }
+  return factsFrom(rt.others.days, rt.s.stats, now)
+}
+
+/**
+ * A turn's first request, answered: if it came back to a cache that beats alone kept warm, it is counted, and the
+ * re-cache it avoided. That is so when beats ran since the last request, it read what that one cached, and it came later
+ * than the cache would have lasted from the turn before: counted from that turn's end, which can only miss a kept turn.
+ */
+export async function countKept($: EngineInterface, model: string, got: number, wasCached: number, sentAt: number, split?: Split | null) {
+  const since = rt.beatsSince
+  rt.beatsSince = 0
+  if (since === 0 || rt.s.lastReal === null || wasCached === 0 || got + MISSED < wasCached) return
+  if (sentAt - rt.s.lastReal <= TTL_MS[lifetime()]) return
+  await countDay($, keptAdd(model, lifetime(), got, split))
+}
+
+/** Adds to today's counts in this conversation's record, which the next save writes. */
+export async function countDay($: EngineInterface, add: Parameters<typeof addTo>[2]) {
+  rt.s.stats = addTo(rt.s.stats, await $.clock.now(), add)
+}

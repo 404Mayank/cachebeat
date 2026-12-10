@@ -1,7 +1,7 @@
 // The Stats page's counts and rows: pure, no `$`. Figures are in input-token equivalents: tokens weighed by the model's cache ratios.
 import type { Day, Days, Ttl } from '../types'
 import { ratiosOf } from './prices'
-import { tokens } from './settings'
+import { plural, tokens } from './settings'
 
 export const DAYS = 30 // a day older than this is dropped
 
@@ -37,22 +37,40 @@ export function addTo(days: Days, now: number, add: Partial<Omit<Day, 'common'>>
   return out
 }
 
-/** The model's weights for a cache of this lifetime: a read, a write, and whether they are the model's own. */
-export function weighOf(model: string, ttl: Ttl) {
+/** The model's weights for a cache of this lifetime: a read, a write, output, and whether they are the model's own. */
+function weighOf(model: string, ttl: Ttl) {
   const r = ratiosOf(model)
-  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, isListed: r.isListed }
+  return { read: r.read, write: ttl === '1h' ? r.write1h : r.write5m, output: r.output, isListed: r.isListed }
 }
 
-/** What a beat adds: the tokens it read and wrote, and their weight. */
-export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean) {
+/** A beat's uncached input and its output: its own line, and the reply. They are paid for as its reads and writes are. */
+export type Rest = { input: number; output: number }
+
+/**
+ * What a beat adds: the tokens it read and wrote, and their weight, with its uncached input (at an input token each)
+ * and its output (at the model's output ratio) in the cost.
+ */
+export function beatAdd(model: string, ttl: Ttl, read: number, wrote: number, isBeat: boolean, rest: Rest = { input: 0, output: 0 }) {
   const w = weighOf(model, ttl)
-  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(read * w.read + wrote * w.write), common: !w.isListed }
+  const cost = read * w.read + wrote * w.write + rest.input + rest.output * w.output
+  return { beats: isBeat ? 1 : 0, read, wrote, beatCost: Math.round(cost), common: !w.isListed }
 }
 
-/** What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. */
-export function keptAdd(model: string, ttl: Ttl, read: number) {
+/** A main request's cache writes by lifetime (`TurnUsage`'s split); a fork's usage has none. */
+export type Split = { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }
+
+/**
+ * What a turn that came back to a cache only beats kept warm adds: it read what it would otherwise have written. The
+ * write it avoided is weighed as the turn's own writes were split between the lifetimes, when it names the split; else
+ * at the cache's lifetime.
+ */
+export function keptAdd(model: string, ttl: Ttl, read: number, split?: Split | null) {
   const w = weighOf(model, ttl)
-  return { kept: 1, avoided: Math.round(read * (w.write - w.read)), common: !w.isListed }
+  const r = ratiosOf(model)
+  const five = split?.ephemeral_5m_input_tokens ?? 0
+  const hour = split?.ephemeral_1h_input_tokens ?? 0
+  const write = five + hour > 0 ? (five * r.write5m + hour * r.write1h) / (five + hour) : w.write
+  return { kept: 1, avoided: Math.round(read * (write - w.read)), common: !w.isListed }
 }
 
 /** A stored `stats` value as days: the numbers it holds, and nothing it can't use. */
@@ -88,7 +106,7 @@ export function sumOf(lists: readonly Days[], keys: ReadonlySet<string>): Day {
 }
 
 /** The last `n` days' keys, today first. */
-export const lastDays = (now: number, n: number) => new Set(Array.from({ length: n }, (_, i) => dayAgo(now, i)))
+const lastDays = (now: number, n: number) => new Set(Array.from({ length: n }, (_, i) => dayAgo(now, i)))
 
 /** What the page draws: four spans, and the beats of each of the last 30 days, oldest first. */
 export type StatsFacts = {
@@ -122,8 +140,6 @@ export const stripOf = (beats: readonly number[]) => {
   return beats.map(n => (n <= 0 ? '·' : BLOCKS[Math.min(BLOCKS.length - 1, Math.ceil((n / top) * BLOCKS.length) - 1)]!)).join('')
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-
 /** The 30 days in a line, for /cachebeat stats where no page draws. */
 export const statsText = (f: StatsFacts) =>
   `30 days: ${plural(f.month.beats, 'beat')} cost ${tokens(Math.round(f.month.beatCost))}, ${plural(f.month.kept, 'turn')} kept warm avoided ${tokens(Math.round(f.month.avoided))}, net ${signed(net(f.month))} input tokens · this session ${signed(net(f.session))}`
@@ -131,17 +147,28 @@ export const statsText = (f: StatsFacts) =>
 const LABEL = 23
 /** The columns' widths: the last one wider, so "This session" stands two cells clear of "30 days". */
 const COLS = [13, 13, 13, 14]
-const cells = (texts: readonly string[]) => texts.map((t, i) => t.padStart(COLS[i]!)).join('')
+const TITLES = ['Today', '7 days', '30 days', 'This session']
+/** Which columns stay as the pane narrows: the month and this session first, then the week, then today. */
+const KEPT = [2, 3, 1, 0]
+const STRIP_TAIL = ' 30 days ago → today'
 /** A count and its figure, or 0 for neither: a figure with no count (a paid write no beat of the count) still shows. */
 const both = (n: number, amount: number) => (n === 0 && Math.round(amount) === 0 ? '0' : `${n} · ${tokens(Math.round(amount))}`)
 
-/** The page's lines, each its own row: the spans as columns, in the order of use. The note says so when a figure used the common rates. */
-export function statsLines(f: StatsFacts): { header: string; rows: string[]; strip: string; note: string } {
-  const spans = [f.today, f.week, f.month, f.session]
-  const row = (label: string, of: (d: Day) => string) => `${label.padEnd(LABEL)}${cells(spans.map(of))}`
+/**
+ * The page's lines, each its own row and none wider than `columns`: the spans as columns, in the order of use, as many as
+ * fit (the month and this session first), so a narrow or docked pane drops columns rather than wrapping them. The note
+ * says so when a figure used the common rates.
+ */
+export function statsLines(f: StatsFacts, columns = LABEL + 53): { header: string; rows: string[]; strip: string; note: string } {
+  const all = [f.today, f.week, f.month, f.session]
+  const fits = Math.max(1, Math.min(4, Math.floor((columns - 1 - LABEL) / 13)))
+  const shown = KEPT.slice(0, fits).sort((a, b) => a - b)
+  const cells = (texts: readonly string[]) => shown.map(i => texts[i]!.padStart(COLS[i]!)).join('')
+  const row = (label: string, of: (d: Day) => string) => `${label.padEnd(LABEL)}${cells(all.map(of))}`
   const common = f.month.common || f.session.common
+  const strip = `${'Beats by day'.padEnd(LABEL)}${stripOf(f.strip)}`
   return {
-    header: `${''.padEnd(LABEL)}${cells(['Today', '7 days', '30 days', 'This session'])}`,
+    header: `${''.padEnd(LABEL)}${cells(TITLES)}`,
     rows: [
       row('Beats · cost', d => both(d.beats, d.beatCost)),
       row('Kept warm · avoided', d => both(d.kept, d.avoided)),
@@ -149,7 +176,7 @@ export function statsLines(f: StatsFacts): { header: string; rows: string[]; str
       row('Cold sends · re-cached', d => both(d.cold, d.coldTokens)),
       row('Guard asked', d => `${d.held}`),
     ],
-    strip: `${'Beats by day'.padEnd(LABEL)}${stripOf(f.strip)} 30 days ago → today`,
+    strip: strip.length + STRIP_TAIL.length < columns ? `${strip}${STRIP_TAIL}` : strip,
     note: common ? "A model missing from the price table was weighed at a nearby model's rates or the common ones." : "Input-token equivalents: each request weighed by its model's cache rates.",
   }
 }

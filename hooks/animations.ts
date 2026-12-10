@@ -1,9 +1,9 @@
 // The heart's animations: each a loop it plays while armed and a blast it plays once a beat lands.
 // Frames are written as '|'-joined strings, as the bash previews they came from had them.
+import type { Timing } from '../types'
 
 /** `isEndless`: a loop with no resting frame, its motion running round (a scrolling line, an orbit). */
 export type Variant = { id: string; name: string; loop: string[]; blast: string[]; isEndless: boolean }
-export type Timing = 'linear' | 'lubdub'
 
 // padded with U+2800 (blank, but not whitespace a surface could collapse) so a frame keeps its width
 const pad = (frames: string) => frames.split('|').map(f => f.replaceAll(' ', '\u2800'))
@@ -75,6 +75,19 @@ export const variant = (id: string) => VARIANTS.find(x => x.id === id) ?? VARIAN
 
 /** Cells a frame takes: its characters, less the text-presentation selector riding a heart. */
 export const cells = (frame: string) => [...frame.replaceAll('\ufe0e', '')].length
+
+/**
+ * The room Claude Code's own hint line can take before the heart, at its longest (a permission mode, its cycle key,
+ * the agents hint): about 80 cells. Past it the heart's tail is cut at the row's end.
+ */
+const HINT_ROOM = 80
+
+/**
+ * The terminal width under which the hint line's heart plays one heart in one cell instead of `x`, so it is never cut
+ * off: the hint's room, the animation's widest frame, and the beat count beside it. 89 columns for Classic, 99 for the
+ * line animations (ECG, Sine, …).
+ */
+export const narrowAt = (x: Variant) => HINT_ROOM + Math.max(...[...x.loop, ...x.blast].map(cells)) + 4
 
 /**
  * The loop's frame index at `tick`. Linear plays the loop evenly. Lub-dub plays it twice back to

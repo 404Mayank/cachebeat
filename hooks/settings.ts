@@ -40,6 +40,8 @@ export const DEFAULTS: BeatSettings = {
   notices: 'log',
   autoContinueWarning: true,
   onModelSwitch: 'wait',
+  reduceMotion: false,
+  coolHint: true,
 }
 
 /** The interval `auto` beats at for each cache lifetime, in minutes: under it, with room for a slow request. */
@@ -84,18 +86,18 @@ export function normalize(stored: unknown): BeatSettings {
   return s as BeatSettings
 }
 
-export const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
+const FRAME_MS = { slow: 120, normal: 80, fast: 50 } as const
 /** A frame's time: a named speed's, or the milliseconds typed in. */
 export const frameMs = (look: Look) => (typeof look.speed === 'number' ? look.speed : FRAME_MS[look.speed])
 
 // theme keys with a shimmer pair in Claude Code's themes, so they follow the active theme
-export const THEME_COLORS = ['claude', 'permission', 'warning', 'fastMode', 'inactive'] as const
+const THEME_COLORS = ['claude', 'permission', 'warning', 'fastMode', 'inactive'] as const
 // drawn as hex, a raw color every surface takes; the highlight is a lighter shade
 const PRESETS: Record<string, string> = {
   red: '#e5534b', magenta: '#c678dd', yellow: '#e5c07b', green: '#98c379', cyan: '#56b6c2', white: '#d7d7d7',
 }
-export const PRESET_COLORS = Object.keys(PRESETS)
-export const COLORS = ['dim', ...THEME_COLORS, ...PRESET_COLORS, 'custom']
+const PRESET_COLORS = Object.keys(PRESETS)
+const COLORS = ['dim', ...THEME_COLORS, ...PRESET_COLORS, 'custom']
 
 const lighten = (hex: string) => {
   const n = parseInt(hex.slice(1), 16)
@@ -112,7 +114,7 @@ export type Span = { text: string; color?: string; dim: boolean }
 type Tone = { color?: string; dim: boolean }
 
 /** The color's resting tone and its highlight: the theme's shimmer, a bright preset, a lighter hex. */
-export function tones(s: Look): { base: Tone; hi: Tone } {
+function tones(s: Look): { base: Tone; hi: Tone } {
   const c = s.color
   if (c === 'dim') return { base: { dim: true }, hi: { dim: false } }
   if ((THEME_COLORS as readonly string[]).includes(c)) return { base: { color: c, dim: false }, hi: { color: `${c}Shimmer`, dim: false } }
@@ -174,8 +176,10 @@ export function spans(text: string, s: Look, tick: number, lit: boolean): Span[]
   return out
 }
 
-/** Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. */
-/** `text` writes a value as the reader reads it back exactly: what the menu's custom field is filled with. */
+/**
+ * Reads a typed number into a setting's unit, undefined outside its range; it carries that unit and range. `text`
+ * writes a value as the reader reads it back exactly: what the menu's custom field is filled with.
+ */
 export type Reader = ((text: string) => number | undefined) & { unit: string; min: number; max: number; text: (n: number) => string }
 
 /**
@@ -216,6 +220,12 @@ export const secondsText = (ms: number) => (ms < 120_000 ? `${Math.round(ms / 10
 
 /** A time still to come, in words, rounded up to the minute and never under one: 1m, 38m, 1h 52m, 2d 3h. */
 export const fmt = (ms: number) => durationText(Math.max(1, Math.ceil(ms / 60_000)))
+/**
+ * A time gone by, or one left before something lapses, in whole minutes rounded down, so it never says more than it is:
+ * `cold for 1m` at 1m 59s, `warm, 4m left` at 4m 59s. Under a minute, `under 1m`. `fmt`, rounded up, is for the time to
+ * the next beat and for lengths set in whole minutes.
+ */
+export const floored = (ms: number) => (ms < 60_000 ? 'under 1m' : durationText(Math.floor(ms / 60_000)))
 
 const DURATION_PART = '(\\d+(?:\\.\\d+)?)\\s*'
 const DURATION = new RegExp(`^(?:${DURATION_PART}(?:h|hr|hrs|hour|hours))?\\s*(?:${DURATION_PART}(?:m|min|mins|minute|minutes))?$`)
@@ -233,11 +243,18 @@ export const parseDuration = Object.assign((text: string): number | undefined =>
 export const parseHours = reader('hours', { '': 1, h: 1, m: 1 / 60, min: 1 / 60 }, 0.5, 48, false, n => `${n}h`)
 export const parsePercent = reader('percent', { '': 1, '%': 1 }, 10, 100, true, n => `${n}%`)
 export const parseFrameMs = reader('ms a frame', { '': 1, ms: 1 }, 20, 500, true, n => `${n}ms`)
-export const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
+const parseWait = reader('minutes', { '': 1, m: 1, min: 1 }, 1, 15, true, n => `${n}m`) // a cold guard's question left unanswered
 
-/** 184000 → 184k, 1250000 → 1.3M. */
-export const tokens = (n: number) =>
-  n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
+/** `3 beats`, `1 turn`. */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/** 184000 → 184k, 1250000 → 1.3M. Rounded first, then the unit chosen: 999,600 is 1M, not 1000k. */
+export const tokens = (n: number) => {
+  if (Math.round(n) < 1000) return `${n}`
+  const k = Math.round(n / 1000)
+  if (k < 1000) return `${k}k`
+  return `${Math.round(n / 100_000) / 10}M`
+}
 
 export type Value = string | number | boolean
 /**
@@ -259,6 +276,9 @@ export type Row = {
 export type Preview = 'heart' | 'status' | 'both'
 export type Tab = { id: string; title: string; rows: readonly Row[]; preview?: Preview }
 
+/** A value as its row shows it. */
+export const shown = (row: Row, v: Value, s: BeatSettings) => (row.fmt ? row.fmt(v, s) : String(v))
+
 const onOff = (v: Value) => (v ? 'on' : 'off')
 const ALERTS = ['none', 'log', 'toast', 'both']
 const alert = (v: Value) => (v === 'both' ? 'log + toast' : `${v}`)
@@ -272,7 +292,7 @@ const TERMINAL_ONLY = 'The desktop app draws no heart under the prompt: there th
 function lookRows(part: Part, what: string, shown: (s: BeatSettings) => boolean): Row[] {
   const k = LOOK_KEYS[part]
   const title = part === 'heart' ? 'Prompt heart' : 'Turn line'
-  const moving = (s: BeatSettings) => shown(s) && (s[k.animate] as boolean)
+  const moving = (s: BeatSettings) => shown(s) && (s[k.animate] as boolean) && !s.reduceMotion
   // the heart on the hint line is drawn dim, whatever its color
   const colored = part === 'heart' ? shown : (s: BeatSettings) => s.statusLine !== 'off'
   return [
@@ -282,7 +302,7 @@ function lookRows(part: Part, what: string, shown: (s: BeatSettings) => boolean)
     },
     {
       key: k.animate, label: 'Animate', name: `${title} animate`, values: [true, false], fmt: onOff,
-      show: part === 'heart' ? () => true : (s: BeatSettings) => s.statusLine !== 'off',
+      show: part === 'heart' ? (s: BeatSettings) => !s.reduceMotion : (s: BeatSettings) => s.statusLine !== 'off' && !s.reduceMotion,
       help: `Animates ${what}. Off, it holds still.`,
     },
     {
@@ -290,13 +310,13 @@ function lookRows(part: Part, what: string, shown: (s: BeatSettings) => boolean)
       help: 'steady; flash on each beat; flow, a shimmer sweeping across; mixed switches between them.',
     },
     {
-      key: k.speed, label: 'Speed', name: `${title} speed`, values: ['slow', 'normal', 'fast'], show: part === 'heart' ? (s: BeatSettings) => s[k.animate] as boolean : moving,
+      key: k.speed, label: 'Speed', name: `${title} speed`, values: ['slow', 'normal', 'fast'], show: part === 'heart' ? (s: BeatSettings) => (s[k.animate] as boolean) && !s.reduceMotion : moving,
       fmt: v => (typeof v === 'number' ? parseFrameMs.text(v) : `${v} · ${parseFrameMs.text(FRAME_MS[v as keyof typeof FRAME_MS])}`),
       help: `How fast ${what} plays: a speed, or a frame time.`,
       custom: { placeholder: 'e.g. 65ms', parse: parseFrameMs },
     },
     {
-      key: k.timing, label: 'Timing', name: `${title} timing`, values: ['lubdub', 'linear'], show: part === 'heart' ? (s: BeatSettings) => s[k.animate] as boolean : moving,
+      key: k.timing, label: 'Timing', name: `${title} timing`, values: ['lubdub', 'linear'], show: part === 'heart' ? (s: BeatSettings) => (s[k.animate] as boolean) && !s.reduceMotion : moving,
       fmt: v => (v === 'lubdub' ? 'lub-dub' : 'linear'),
       help: `lub-dub beats twice, then rests, and suits the hearts; linear plays evenly, and suits the line animations (${VARIANTS.filter(x => x.isEndless).map(x => x.name).join(', ')}).`,
     },
@@ -310,12 +330,12 @@ export const TABS: readonly Tab[] = [
       { key: 'defaultOn', label: 'New sessions start', values: [false, true], fmt: onOff, help: 'Whether new sessions start beating. Open sessions keep what they have.' },
       {
         key: 'interval', label: 'Beat after idle', values: ['auto', 4, 15, 30, 45, 55], fmt: v => (v === 'auto' ? 'auto' : parseMinutes.text(Number(v))),
-        help: `How long you're idle before a beat. auto fits your cache: every ${AUTO['1h']}m on a one-hour cache, every ${AUTO['5m']}m on a five-minute one.`,
+        help: `The minutes you're idle before each beat (Stop when idle for is the hours before beating stops). auto fits your cache: every ${AUTO['1h']}m on a one-hour cache, every ${AUTO['5m']}m on a five-minute one.`,
         custom: { placeholder: 'e.g. 35m', parse: parseMinutes },
       },
       {
         key: 'onModelSwitch', label: 'After /model', values: ['wait', 'warm'],
-        fmt: v => (v === 'wait' ? 'wait for your next turn' : 'warm the new model'),
+        fmt: v => (v === 'wait' ? 'wait for your next message' : 'warm the new model'),
         help: "After /model while you're idle: wait for your next message, or have the next beat write the new model's cache, at the cost your message would pay.",
       },
     ],
@@ -324,14 +344,14 @@ export const TABS: readonly Tab[] = [
     id: 'limits', title: 'Limits',
     rows: [
       {
-        key: 'stopAfterHours', label: 'Stop after idle', values: [1, 4, 8, 24], fmt: v => parseHours.text(Number(v)),
-        help: 'Beating stops after this long without a message from you. A session with its own keep-alive time (/cachebeat 2h) keeps to that instead.',
+        key: 'stopAfterHours', label: 'Stop when idle for', values: [1, 4, 8, 24], fmt: v => parseHours.text(Number(v)),
+        help: 'Beating stops once you have sent no message for this many hours (Beat after idle is the minutes before each beat). A session with its own keep-alive time (/cachebeat 2h) keeps to that instead.',
         custom: { placeholder: 'e.g. 10h or 90m', parse: parseHours },
       },
       {
-        key: 'onCold', label: 'Cache gone cold', values: ['wait', 'stop'],
-        fmt: v => (v === 'wait' ? 'start on your next message' : 'stop'),
-        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message, or on auto beat on, every 4m once two in a row find it lasts 5m; or stop.',
+        key: 'onCold', label: 'If cache goes cold', values: ['wait', 'stop'],
+        fmt: v => (v === 'wait' ? 'wait for your next message' : 'stop beating'),
+        help: 'If the cache goes cold before a beat (your computer slept, or a beat found it gone): start again on your next message (one beat that finds it gone goes on; a second in a row waits), or stop.',
       },
       {
         key: 'coldGuard', label: 'Cold guard', values: [true, false], fmt: onOff,
@@ -345,7 +365,7 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuardUnanswered', label: '  if unanswered', values: ['drop', 2, 5, 10], show: s => s.coldGuard,
-        fmt: v => (v === 'drop' ? "don't send (closes after 5m)" : parseWait.text(Number(v))),
+        fmt: v => (v === 'drop' ? "don't send" : parseWait.text(Number(v))),
         help: "A question left unanswered: don't send the message (it closes after 5m, so other incoming messages wait at most 5m), or send it after this long.",
         custom: { placeholder: 'e.g. 3m', parse: parseWait },
       },
@@ -371,14 +391,18 @@ export const TABS: readonly Tab[] = [
     id: 'heart', title: 'Heart', preview: 'heart',
     rows: [
       {
+        key: 'reduceMotion', label: 'Reduce motion', values: [false, true], fmt: onOff,
+        help: 'Holds the heart and the turn line still, the heart a glyph for its state: ♥ beating, ♡ waiting for a message, ◌ paused, × stopped.',
+      },
+      {
         key: 'heartPlacement', label: 'Placement', name: 'Prompt heart placement', values: ['tail', 'line'], fmt: v => (v === 'tail' ? 'hint line · dim' : 'own line'),
         help: `At the end of the hint line under the prompt, drawn dim, or on a line of its own, in color. ${TERMINAL_ONLY}`,
       },
       {
-        key: 'variant', label: 'Animation', name: 'Prompt heart animation', values: VARIANTS.map(v => v.id), fmt: v => VARIANTS.find(x => x.id === v)?.name ?? `${v}`,
+        key: 'variant', label: 'Animation', name: 'Prompt heart animation', values: VARIANTS.map(v => v.id), fmt: v => VARIANTS.find(x => x.id === v)?.name ?? `${v}`, show: s => !s.reduceMotion,
         help: `What the heart under the prompt plays. ${TERMINAL_ONLY}`,
       },
-      { key: 'showCount', label: 'Beat count', values: [true, false], fmt: onOff, help: `Shows ×3, the beats so far, beside the heart. ${TERMINAL_ONLY}` },
+      { key: 'showCount', label: 'Beat count', values: [true, false], fmt: onOff, help: `Shows ×3, the beats so far, beside the heart, from the first beat. ${TERMINAL_ONLY}` },
       ...lookRows('heart', 'the heart', s => s.heartPlacement === 'line'),
     ],
   },
@@ -393,7 +417,7 @@ export const TABS: readonly Tab[] = [
       { key: 'showCountdown', label: 'Countdown', values: [true, false], show: s => s.statusLine !== 'off', fmt: onOff, help: 'Shows the time to the next beat, and the time left on a keep-alive time.' },
       { key: 'showTokens', label: 'Tokens kept', values: [true, false], show: s => s.statusLine !== 'off', fmt: onOff, help: 'Shows how much the last beat kept warm, as · 347k cached.' },
       {
-        key: 'statusHeart', label: 'Its heart', name: 'Turn line heart', values: STATUS_HEARTS, show: s => s.statusLine !== 'off' && s.lineAnimate,
+        key: 'statusHeart', label: 'Its heart', name: 'Turn line heart', values: STATUS_HEARTS, show: s => s.statusLine !== 'off' && s.lineAnimate && !s.reduceMotion,
         fmt: v => (v === 'beat' ? 'one heart, beating' : v === 'off' ? 'still' : VARIANTS.find(x => x.id === v)?.name ?? `${v}`),
         help: 'What the heart starting the line plays. One heart beating keeps the words still; a wider animation moves them as it plays.',
       },
@@ -404,11 +428,15 @@ export const TABS: readonly Tab[] = [
     id: 'alerts', title: 'Alerts',
     rows: [
       { key: 'onBeat', label: 'On a beat', values: ALERTS, fmt: alert, help: 'How a beat landing is told: a line in the transcript (log), a toast, both, or nothing.' },
-      { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why.' },
+      { key: 'onStop', label: 'On stop', values: ALERTS, fmt: alert, help: 'How beating stopping on its own is told, and why; and auto\'s interval changing with how long the cache lasts.' },
       { key: 'notices', label: 'Notices', values: ALERTS, fmt: alert, help: 'How the rest is told: beats waiting, skipping or going on, a new model\'s cache, a cold send, the auto-continue warning.' },
       {
         key: 'autoContinueWarning', label: 'Auto-continue warning', values: [true, false], fmt: onOff,
         help: "At a session's start, says when Claude Code's question auto-continue would close the cold guard's question before its send-after wait, told as Notices says.",
+      },
+      {
+        key: 'coolHint', label: 'Cooling hint', values: [true, false], fmt: onOff,
+        help: 'With beating off, on a chat the cold guard would ask about, says once a session in the turn line when the cache goes cold in a few minutes.',
       },
     ],
   },
@@ -434,14 +462,14 @@ export const rowOf = (key: keyof BeatSettings) => {
 /** A row Enter flips in place: two choices and no typed value. Any other opens its list. */
 export const isFlip = (row: Row) => row.values.length === 2 && !row.custom
 
-/**
- * `value` as `key` takes it, the way the pane does: one of the row's choices, or a custom value its
- * reader accepts (35000, or '35k'); a hex for the custom color. Undefined when it takes no such value.
- */
 /** The hex each color row takes when it is custom. */
 export const HEX_OF: Partial<Record<keyof BeatSettings, keyof BeatSettings>> = { heartColor: 'heartHex', lineColor: 'lineHex' }
 export const HEX_KEYS: readonly string[] = Object.values(HEX_OF)
 
+/**
+ * `value` as `key` takes it, the way the pane does: one of the row's choices, or a custom value its
+ * reader accepts (35000, or '35k'); a hex for the custom color. Undefined when it takes no such value.
+ */
 export function accept(key: string, value: unknown): Value | undefined {
   if (HEX_KEYS.includes(key)) return typeof value === 'string' && isHex(value) ? value.toLowerCase() : undefined
   const row = rowOf(key as keyof BeatSettings)?.row

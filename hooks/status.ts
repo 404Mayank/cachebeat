@@ -1,5 +1,6 @@
-// The Status page's rows: pure, from the figures `state` reports. No `$`, no imports but the formatters.
-import { durationText, fmt, minutesText, tokens } from './settings'
+// The Status page's rows: pure, from the figures `state` reports. No `$`, no imports but the formatters and a pause's reason.
+import { durationText, floored, minutesText, plural, tokens } from './settings'
+import { FIRST_TURN } from './runtime'
 
 /** The figures the page draws: what `state`'s `cache`, `session` and `context` sections and its settings report. */
 export type StatusFacts = {
@@ -7,11 +8,12 @@ export type StatusFacts = {
     state: 'warm' | 'cold' | 'unknown'
     ttl: '5m' | '1h' | 'unknown'
     lastReadMinutesAgo: number | null
-    leftMs: number | null // while warm, rounded up as the turn line does
+    leftMs: number | null // while warm
     coldForMinutes: number | null
     coldBecause: 'time' | 'model' | null
     contextTokens: number | null
     recacheInputTokens: number | null
+    missCause?: string | null // Claude Code's likely cause of the latest miss, in a few words; null before one
   }
   session: {
     enabled: boolean
@@ -36,18 +38,16 @@ export type StatusFacts = {
 /** A usage window as `stop()` names it in its message: five_hour is five-hour. */
 export const usageName = (kind: string) => kind.replace('_', '-')
 
-/** Whole minutes as words (an age, floored); under a minute says so. A time still to come is `fmt`'s, rounded up. */
+/** Whole minutes as words (an age, floored); under a minute says so. */
 const span = (m: number) => (m < 1 ? 'under 1m' : durationText(m))
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
-
 function cacheRow(c: StatusFacts['cache']) {
-  const life = c.ttl === 'unknown' ? 'TTL not known yet' : `${c.ttl} TTL`
+  const life = c.ttl === 'unknown' ? 'lifetime not known yet' : `${c.ttl} lifetime`
   if (c.state === 'unknown' && c.lastReadMinutesAgo !== null) return `may have lapsed (${life}, last read ${span(c.lastReadMinutesAgo)} ago)`
   if (c.state === 'unknown') return `nothing cached yet (${life})`
   const read = `last read ${span(c.lastReadMinutesAgo ?? 0)} ago`
   if (c.state === 'cold') return `${c.coldBecause === 'model' ? 'cold since the model changed' : `cold for ${span(c.coldForMinutes ?? 0)}`} (${life}, ${read})`
-  return `warm (${life}, ${read}) · ${fmt(c.leftMs ?? 0)} left`
+  return `warm, ${floored(c.leftMs ?? 0)} left (${life}, ${read})` // what matters first: a narrow pane cuts the end
 }
 
 function sizeRow(c: StatusFacts['cache']) {
@@ -60,10 +60,11 @@ function beatingRow(s: StatusFacts['session']) {
   const source = s.intervalFrom === 'auto' ? ' (auto)' : s.intervalFrom === 'all folders' ? '' : ` (this ${s.intervalFrom}'s)`
   const parts = ['on', `every ${minutesText(s.intervalMinutes)} idle${source}`]
   if (s.skipping) parts.push(`beats skip · ${s.skipping}`)
+  else if (s.paused === FIRST_TURN) parts.push('beats start after your next message')
   else if (s.paused) parts.push(`beats wait for your next message · ${s.paused}`)
   else if (s.nextBeat === 'none needed') parts.push('no beat needed')
   else if (s.nextBeat) parts.push(s.nextBeat.startsWith('in ') ? `next ${s.nextBeat}` : `next beat ${s.nextBeat}`)
-  if (s.keepAliveLeftMs !== null) parts.push(s.keepAliveLeftMs <= 0 ? "time's up" : `${fmt(s.keepAliveLeftMs)} left`)
+  if (s.keepAliveLeftMs !== null) parts.push(s.keepAliveLeftMs <= 0 ? "time's up" : `${floored(s.keepAliveLeftMs)} left`)
   return parts.join(' · ')
 }
 
@@ -84,6 +85,7 @@ export function statusRows(f: StatusFacts): { label: string; value: string }[] {
   const limits = f.session.usageLimits
   return [
     { label: 'Cache', value: cacheRow(f.cache) },
+    ...(f.cache.missCause ? [{ label: 'Last miss', value: f.cache.missCause }] : []),
     { label: 'Beating', value: beatingRow(f.session) },
     { label: 'Size', value: sizeRow(f.cache) },
     { label: 'Cold guard', value: guardRow(f) },
