@@ -22,7 +22,7 @@ const MOVED: World = {
 /** F, the session /fork copied A's conversation to: A's transcript has no mark naming it. */
 const COPIED: World = { ...MOVED, id: 'f', files: { [transcriptOf('a')]: jsonl(userRow('a'), costRow('a')) } }
 
-const MOVED_LINE = `beats moved here with the conversation: on until ${clockText(2 * H, 0)} (1h 59m left) · they resume after your next message · cache likely warm for 59m more` // said a second in
+const MOVED_LINE = `beats moved here with the conversation: on until ${clockText(2 * H, 0)} (2h left) · they resume after your next message · cache likely warm for 59m more` // said a second in: the time left rounds up, as a deadline
 const WAITS = 'this conversation moved here from another session'
 
 test('a continued-in row is read for the session it names and when, and nothing else is', () => {
@@ -95,7 +95,7 @@ test('a move whose mark is written just after the new session starts is still ta
   await clock.advance(700)
   appendTo('a', continuedIn('a', 'b', 700))
   await clock.advance(1300)
-  expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 119, paused: WAITS })
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 120, paused: WAITS })
   expect(logs).toEqual([MOVED_LINE])
 })
 
