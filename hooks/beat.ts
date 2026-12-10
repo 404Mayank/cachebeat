@@ -8,6 +8,7 @@ import { COLD, FAILING, FIRST_TURN, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, RE
 import { usageName } from './status'
 import { beatAdd } from './stats'
 import { announce, logs, tell, toasts } from './alerts'
+import { standsDown } from './moved'
 import { countDay, save } from './records'
 import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { firstOrNext } from './text'
@@ -83,6 +84,8 @@ async function beat($: EngineInterface): Promise<string> {
     rt.beatClaimed = false
   }
   try {
+    // ← or /background moved the conversation on, and this process, left behind, gets no event to say so: its transcript does
+    if (await standsDown($)) return 'this conversation moved to another session, which beats it; no beat sent here'
     return await beatChecked($, release)
   } catch (err) {
     // a beat that throws arms nothing, and a timer's beat dropped for its claim ended that chain: unless a newer

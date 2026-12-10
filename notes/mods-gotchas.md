@@ -651,6 +651,12 @@ How `/cachebeat 2h` came out, and what differs from the plan. Nothing here was r
 - **Holding a store read (`holdGet` in `setup()`):** a test parks the `nth` read of a key and is told when it's parked, then raises another event meanwhile. The kit does run that event while the first hook waits. Count the reads: at `session.start`, `pruneRecords` reads every `session:*` key before the restore reads its own, so the restore's read of `session:s1` is the second. Holding the first parked the prune, the hint came before the restore began, and a mutation that set the "restored" flag too early passed.
 - **`$.session.id()`, `store.keys` and `store.delete` need stubs** (`setup()` has them; the id is `world.id ?? 's1'`). Without the id stub, `session.start` is skipped like any hook reaching an unstubbed call.
 - **Tool arguments arrive flat on `e`,** beside the reserved `tool`, `tool_use_id`, `consent` and `agentId`. Read `e.session` and `e.settings`; never validate the whole `e`, or every call fails on the reserved keys.
+- **A second test-wide hook on an event a test file also hooks throws "registered twice"** (0.12.1): the harness's `state.get`/`state.set` hooks for `cachebeat.carried` broke ten tests that hook those events themselves. Give the harness's hook a matcher (`on('state.get', { plugin: 'cachebeat', key: 'carried' }, …)`): a matched hook and an unmatched one coexist.
+- **`$.session.info` and `$.fs` need stubs to read transcripts** (0.12.1): without them `moved.ts` reads no transcript (its calls throw and it treats that as no mark), which is what most tests want. `setup()` stubs both over `world.files` and records `fsReads` and `stats`; the test kit's `Buffer` isn't in the type-check's lib, so the stub treats the ASCII text as bytes.
+
+## A fork before the first turn (0.12.1, live on 2.1.341)
+
+- **`$.model.fork` answers `nothing-to-fork` in a process whose session has had no turn yet** ("the session holds no snapshot of this conversation's main thread that a fork may share", `ModelForkResult`). A session `←` or `/background` moved into a new process, or a `--resume`, can't beat until its first message there. 0.12.1's first build beat a moved session at once; `classifyBeat` reads `nothing-to-fork` as stop, so the session switched itself off. Moved sessions now pause like resumed ones.
 
 ## Reviews and validation
 
