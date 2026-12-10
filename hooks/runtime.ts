@@ -148,6 +148,9 @@ export const FAILING = 'beats kept failing'
 // nothing of a resumed conversation is cached in this process, and Claude Code may warn it's uncached before the next
 // message re-reads it: a beat would pay for that re-read before the user chose to
 export const RESUMED = 'this conversation was resumed'
+// ← or /background continued the conversation in this new process: Claude Code forks nothing for a session until a
+// turn has run in it (`nothing-to-fork`), so beats wait for its first message here, as after a resume
+export const MOVED = 'this conversation moved here from another session'
 export const OUT_OF_REACH = "this chat's cache was just rewritten by Claude Code, so a beat can't reach it yet"
 // a conversation's first turn, one request answered in text alone: Claude Code sends the conversation anew with the next
 // message, and a beat before it reads only the part every chat shares and writes the rest, for nothing

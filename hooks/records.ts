@@ -5,7 +5,7 @@ import type { EngineInterface } from 'claude-code'
 import type { Carried, Days, Saved, Ttl } from '../types'
 import { TTL_MS, viewOf } from './cache'
 import { floored, isObject } from './settings'
-import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
+import { fresh, MIN, MISSED, MOVED, RESUMED, rt } from './runtime'
 import type { ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
 import type { Split, StatsFacts } from './stats'
@@ -169,9 +169,10 @@ export async function recordOf($: EngineInterface, id: string): Promise<Kept | n
  * A conversation ← or /background moved to this session, from the session `prior` (moved.ts): it picks up as it was
  * left there, not as a resume does. On or off, the keep-alive time (off once it has passed), the cold guard, the beat
  * count and when the cache was last read come from `prior`'s record, the freshest, else from what the conversation
- * carries; the rest (its turns, its last message, a pause) from what it carries. Beats go on from the cache's last read:
- * the session before kept it warm, with the same requests. The Stats days stay in `prior`'s record, and this session
- * keeps its own record from here.
+ * carries; the rest (its turns, its last message, a pause) from what it carries. Beats wait for the next message, as
+ * after a resume: Claude Code forks nothing in a process before a turn has run in it. The cache's last read carries, so
+ * the cold guard and the line judge the cache the session before kept warm. The Stats days stay in `prior`'s record,
+ * and this session keeps its own record from here.
  */
 export async function takeOver($: EngineInterface, id: string, from: Carried, prior: string) {
   const record = await recordOf($, prior) ?? (prior === from.id ? null : await recordOf($, from.id))
@@ -182,7 +183,7 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
   const isOver = was.keepUntil !== null && was.keepUntil <= now
   rt.s = {
     ...fresh, heldSince: rt.s.heldSince, enabled: was.enabled && !isOver, keepUntil: isOver ? null : was.keepUntil, beats: was.beats,
-    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked, paused: from.paused,
+    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked, paused: from.paused ?? MOVED,
     warmModel: from.model,
   }
   if (was.warm !== null) warmFrom(was.warm)
@@ -209,7 +210,16 @@ export async function sayMoved($: EngineInterface) {
   }
   const now = await $.clock.now()
   const until = rt.s.keepUntil === null ? '' : ` until ${clockText(rt.s.keepUntil, now)} (${keepLeft(rt.s.keepUntil, now)})`
-  tell($, `beats moved here with the conversation: on${until}${rt.s.paused ? ', from your next message' : ''}`)
+  tell($, `beats moved here with the conversation: on${until} · they resume after your next message${await cacheSaid($)}`)
+}
+
+/** Whether the cache is likely still warm, as the resume and move lines say it: ` · cache likely warm for 3m more`, or ''. */
+async function cacheSaid($: EngineInterface) {
+  await readTtl($)
+  const view = viewOf(cacheFacts(null), await $.clock.now())
+  return view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
+    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
+    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
 }
 
 /**
@@ -246,12 +256,7 @@ export async function sayResumed($: EngineInterface) {
     if (note) tell($, note)
     return
   }
-  await readTtl($)
-  const view = viewOf(cacheFacts(null), await $.clock.now())
-  const cache = view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
-    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
-    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
-  tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${cache}`)
+  tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${await cacheSaid($)}`)
 }
 
 /**
