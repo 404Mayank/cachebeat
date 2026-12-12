@@ -12,7 +12,7 @@ import { load, publish, syncSettings } from './config'
 import { LEFT_BEHIND } from './guard'
 import { countKept, keepAs, keepRecord, pruneRecords, recordOf, restoreConversation, save, sayMoved, sayResumed, seedFromResume, takeHint, takeOver } from './records'
 import type { Carried } from '../types'
-import { carriedFrom, movedFrom, unpark } from './moved'
+import { carriedFrom, leftBehindGone, movedFrom, unpark } from './moved'
 import { pause, resumeIfWarmed, schedule } from './scheduler'
 import { firstOrNext } from './text'
 import { autoContinueMs, isCutShort, readTtl, splitTtl } from './ttl'
@@ -50,12 +50,17 @@ async function arrive($: EngineInterface, id: string | null) {
   const prior = from && await movedFrom($, from.id, id!)
   if (from && prior) {
     await takeOver($, id!, from, prior)
-    $.clock.after(SETTLE, () => fireAndForget($, sayMoved($), 'move line', 'transcript'))
+    $.clock.after(SETTLE, () => fireAndForget($, saidMoved($), 'move line', 'transcript'))
     return
   }
   await restoreConversation($, id, record)
   if (from) recheck($, id!, from, RECHECKS) // a copy, or a move whose mark isn't written yet
   else $.clock.after(SETTLE, () => fireAndForget($, sayResumed($), 'resume line', 'transcript'))
+}
+
+/** The moved line, said by whether the session the conversation left is still there to beat for it. */
+async function saidMoved($: EngineInterface) {
+  return sayMoved($, await leftBehindGone($))
 }
 
 /** Looks again for the mark that the conversation was moved to `id`; found, it is taken over. The line waits for the answer. */
@@ -71,7 +76,7 @@ async function rechecked($: EngineInterface, id: string, from: Carried, left: nu
   if (prior) {
     await takeOver($, id, from, prior)
     await schedule($)
-    return sayMoved($)
+    return saidMoved($)
   }
   if (left > 0) return recheck($, id, from, left)
   await sayResumed($)
