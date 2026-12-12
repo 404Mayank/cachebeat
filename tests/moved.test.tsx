@@ -423,6 +423,29 @@ test('the session moved to judges the cache by the beats of the session left beh
   expect(gets.filter(k => k === 'session:a').length).toBe(reads)
 })
 
+test('← again from a session ← brought the conversation to, closed and resumed between: the guard reads the first session\'s beats too', async ($: Engine, on: On) => {
+  // A → B (B's record names A), B closed and resumed, then ← to C: A beat on all along, for B, then for C
+  const files = { [transcriptOf('b')]: jsonl(userRow('b'), continuedIn('b', 'c'), costRow('b')) }
+  const recordB = { ...RECORD_A, beats: 2, warm: 0, leftFrom: ['a'] }
+  const { clock, questions, store, answers } = await setup($, on, { ...MOVED, id: 'c', carried: carriedBy('b', { keepUntil: 2 * H }), files, stored: { 'session:b': recordB }, contextTokens: 184_000 })
+  answers.push("Don't send") // were it asked
+  await clock.advance(70 * M)
+  store.set('session:a', { ...RECORD_A, at: 65 * M, beats: 23, warm: 65 * M })
+  expect((await submit($)).drop).toBe(undefined)
+  expect(questions).toEqual([])
+})
+
+test('a session ← brought the conversation to keeps in its record where it came from, for a resume or a later ← to read', async ($: Engine, on: On) => {
+  const { store, clock } = await setup($, on, MOVED)
+  await clock.advance(1000)
+  expect(store.get('session:b')).toMatchObject({ leftFrom: ['a'] })
+  // its first turn: its own beats from here, and nothing behind it to read
+  await $.turn.start({ text: 'back', turnId: 't' })
+  await step($, 't', 0)
+  await $.turn.complete(turn)
+  expect((store.get('session:b') as { leftFrom?: unknown }).leftFrom).toBe(undefined)
+})
+
 test('a reload in the session moved to still reads the beats of the session left behind', async ($: Engine, on: On) => {
   const { clock, questions, store, start } = await setup($, on, { ...MOVED, contextTokens: 184_000 })
   await start() // the hooks module reloaded: what it read at the move comes back from the saved state

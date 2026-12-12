@@ -51,12 +51,19 @@ async function carry($: EngineInterface) {
 export type Kept = {
   v: 1; at: number; enabled: boolean; keepUntil: number | null; beats: number; warm?: number | null; guard?: boolean | null; stats?: unknown
   ttl?: Ttl | null; turnAt?: number | null // the lifetime its last response showed, and when its last request was sent: a new process reads both
+  // until its first turn, the sessions a move brought the conversation here from, whose beats keep its cache warm: a
+  // resume of it, or a later move on, reads them too (A → B, B resumed, → C: A beats for C)
+  leftFrom?: string[]
 }
 
 const DAY = 24 * 60 * MIN
 const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
 const KEEP_DAYS = 30 // a record not written for this long is dropped
-const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt])
+const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom])
+/** The most sessions a conversation is followed back through: each move adds one. */
+const LEFT_FROM = 8
+/** A record's `leftFrom`, if it reads as session ids. */
+const leftOf = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, LEFT_FROM) : [])
 
 /** The record stored under a key, if it is one this version reads. */
 const keptOf = (x: unknown): Kept | null =>
@@ -83,6 +90,7 @@ export async function keepRecord($: EngineInterface) {
   const record = {
     enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, warm: rt.s.lastWarm, guard: rt.s.guard, stats: rt.s.stats,
     ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
+    ...(rt.s.leftFrom.length ? { leftFrom: rt.s.leftFrom } : {}),
   }
   // in order: two saves close together would otherwise race, and the earlier could land last
   const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
@@ -152,6 +160,7 @@ export async function restoreConversation($: EngineInterface, id: string | null,
     warmFrom(kept.turnAt)
     rt.s.turnAt = kept.turnAt
   }
+  rt.s.leftFrom = leftOf(kept?.leftFrom) // a resume before the conversation's first turn here: the beats behind it still count
   rt.offNote = kept?.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(kept.keepUntil!, now)}`
     : !kept && wasOn && !rt.s.enabled ? 'beats are off in this conversation' : null
   keepAs(id)
@@ -176,7 +185,9 @@ export async function recordOf($: EngineInterface, id: string): Promise<Kept | n
  * and this session keeps its own record from here.
  */
 export async function takeOver($: EngineInterface, id: string, from: Carried, prior: string) {
-  const record = await recordOf($, prior) ?? (prior === from.id ? null : await recordOf($, from.id))
+  const priorRecord = await recordOf($, prior)
+  const fromRecord = prior === from.id ? priorRecord : await recordOf($, from.id)
+  const record = priorRecord ?? fromRecord
   const was = record
     ? { enabled: record.enabled, keepUntil: record.keepUntil, beats: record.beats, guard: record.guard ?? null, warm: record.warm ?? null, turnAt: record.turnAt ?? null, ttl: record.ttl ?? null }
     : from
@@ -197,7 +208,8 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
   }
   rt.offNote = was.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(was.keepUntil!, now)}` : null
   // the process ← left behind beats on until this session's first turn, in its own record (moved.ts, `warmedBehind`)
-  rt.s.leftFrom = isTurn ? [] : [...new Set([prior, from.id])]
+  // and the sessions those came from, by their records: one beating on for the conversation may be further back
+  rt.s.leftFrom = isTurn ? [] : [...new Set([prior, from.id, ...leftOf(priorRecord?.leftFrom), ...leftOf(fromRecord?.leftFrom)])].filter(at => at !== id).slice(0, LEFT_FROM)
   keepAs(id)
   rt.lastKept = ''
   rt.lastCarried = ''
