@@ -7,7 +7,7 @@ import type { On } from 'claude-code'
 import { answeredSince, marksIn, TAIL_BYTES } from '../hooks/moved'
 import { clockText } from '../hooks/text'
 import {
-  answerRow, carriedBy, CHAT, cmd, continuedIn, costRow, jsonl, M, on2, PROJECT, setup, stateNow, step, submit, transcriptOf, turn, userRow,
+  answerRow, carriedBy, CHAT, cmd, CONFIG, continuedIn, costRow, jobOf, jsonl, liveAs, M, on2, PROJECT, setup, stateNow, step, submit, transcriptOf, turn, userRow,
 } from './harness'
 import type { World } from './harness'
 
@@ -219,6 +219,38 @@ test('the conversation resumed under this id in another process after the move (
   expect(logs.at(-1)).toBe('this conversation went on under this session\'s id in another process (a resume), which beats it now: no beats here')
 })
 
+test('the session the conversation went to closed before any turn there: the one left behind stops at its next beat', async ($: Engine, on: On) => {
+  const files = { ...LEFT.files, ...liveAs(7, 'b'), ...liveAs(8, 's1'), ...jobOf('b', 'working') }
+  const { clock, forks, logs, writeFile, removeFile, fsReads, lists } = await leftAndMoved($, on, { ...LEFT, files })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+  // removed from the agents view (ctrl+x): its job stopped, and its process gone
+  writeFile(`${CONFIG}/jobs/b/state.json`, jobOf('b', 'stopped')[`${CONFIG}/jobs/b/state.json`]!)
+  removeFile(`${CONFIG}/sessions/7.json`)
+  await clock.advance(9 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+  expect(logs.at(-1)).toBe('this conversation moved to session b, which was closed: no beats here')
+  // only transcripts, the running sessions' files and the job's are read: never anything else of Claude Code's folder
+  const allowed = new RegExp(`^(${PROJECT}/[\\w-]+\\.jsonl|${CONFIG}/sessions/\\d+\\.json|${CONFIG}/jobs/[\\w-]{1,8}/state\\.json)$`)
+  expect(fsReads.map(r => r.path).filter(p => !allowed.test(p))).toEqual([])
+  expect(lists.every(p => p === `${CONFIG}/sessions`)).toBe(true)
+})
+
+test('a stopped job whose session a process holds again (claude --resume of it) is not closed: beats go on for it', async ($: Engine, on: On) => {
+  const files = { ...LEFT.files, ...liveAs(9, 'b'), ...jobOf('b', 'stopped') }
+  const { clock, forks } = await leftAndMoved($, on, { ...LEFT, files })
+  await clock.advance(6 * M)
+  expect(forks).toEqual([3 * M, 6 * M, 9 * M])
+})
+
+test('no turn where the conversation went, for two hours since the move: the session left behind stops beating for it', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, files: { ...LEFT.files, ...liveAs(7, 'b'), ...jobOf('b', 'working') } })
+  await cmd($, '8h')
+  await clock.advance(4 * 60 * M)
+  expect(forks.at(-1)).toBe(123 * M) // the last beat inside two hours from the move at 4m
+  expect(logs.at(-1)).toBe('this conversation moved to session b two hours ago, as long as the session left behind beats for it: no beats here')
+})
+
 test('the session left behind reads only the ends of the transcripts', async ($: Engine, on: On) => {
   const pad = jsonl(...Array.from({ length: 2000 }, () => userRow('s1', 'x'.repeat(100))))
   const { clock, forks, fsReads, appendTo } = await setup($, on, { ...LEFT, files: { ...LEFT.files, [transcriptOf('s1')]: pad, [transcriptOf('b')]: pad } })
@@ -242,12 +274,12 @@ test('beats turned off in the session the conversation went to: the one left beh
 })
 
 test('the keep-alive time set in the session the conversation went to is the one the session left behind keeps', async ($: Engine, on: On) => {
-  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, stored: { 'session:b': { ...on2, keepUntil: 3 * H } } })
-  await cmd($, '2h') // this session's own: B's record has three
+  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, stored: { 'session:b': { ...on2, keepUntil: 100 * M } } })
+  await cmd($, '30m') // this session's own: B's record has 1h 40m, inside the two hours a hand-off lasts
   await clock.advance(4 * H)
-  expect(forks.at(-1)).toBeGreaterThanOrEqual(2 * H) // the cache, kept to its last hour, outlives B's time from there
+  expect(forks.at(-1)).toBeGreaterThan(33 * M) // past this session's own time; the cache, kept to its last hour, outlives B's time from there
   expect(logs.filter(l => l.startsWith('stopped'))).toHaveLength(1)
-  expect(logs.at(-1)).toBe(`stopped: kept warm until ${clockText(3 * H, 3 * H)}, as asked`)
+  expect(logs.at(-1)).toBe(`stopped: kept warm until ${clockText(100 * M, 100 * M)}, as asked`)
 })
 
 test('a keep-alive time cut short in the session the conversation went to ends the beats left behind then', async ($: Engine, on: On) => {

@@ -108,6 +108,15 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     const from = e.offset ?? 0 // the tests' transcripts are ASCII: a character is a byte
     return { value: text.slice(from, e.length === undefined ? undefined : from + e.length) } as never
   })
+  // a folder's files, as `$.fs.list` gives them: those of `files` directly in it; a folder with none is missing
+  const lists: string[] = [] // the folders listed
+  on('fs.list', (_$, e) => {
+    const dir = `${e.path ?? ''}/`
+    lists.push(e.path ?? '')
+    const names = [...files.keys()].filter(p => p.startsWith(dir) && !p.slice(dir.length).includes('/')).map(p => p.slice(dir.length))
+    if (names.length === 0) throw new Error(`${e.path}: ENOENT`)
+    return { value: names.map(name => ({ name, kind: 'file', size: files.get(dir + name)!.length, mtimeMs: 0, isLink: false })) } as never
+  })
   // what the conversation carries: the one it came with until the plugin writes its own; each write, as written
   const carriedWrites: unknown[] = []
   on('state.set', { plugin: 'cachebeat', key: 'carried' }, async (_$, e, next) => {
@@ -256,7 +265,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
     store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
-    files, fsReads, stats, carriedWrites, writeFile: (path: string, text: string) => files.set(path, text),
+    files, fsReads, stats, lists, carriedWrites, writeFile: (path: string, text: string) => files.set(path, text), removeFile: (path: string) => files.delete(path),
     appendTo: (id: string, row: unknown) => files.set(transcriptOf(id), `${files.get(transcriptOf(id)) ?? ''}${JSON.stringify(row)}\n`),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
@@ -270,6 +279,12 @@ export const said = (role: 'user' | 'assistant', text: string) => ({ role, text,
 /** The folder Claude Code keeps this project's transcripts in, and a session's transcript there. */
 export const PROJECT = '/home/me/.claude/projects/-home-me-code-api'
 export const transcriptOf = (id: string) => `${PROJECT}/${id}.jsonl`
+/** Claude Code's own folder, whose `projects` holds PROJECT: its running sessions in `sessions`, its jobs in `jobs`. */
+export const CONFIG = '/home/me/.claude'
+/** A running process's file in `sessions`, naming the session it holds. */
+export const liveAs = (pid: number, id: string) => ({ [`${CONFIG}/sessions/${pid}.json`]: JSON.stringify({ pid, sessionId: id, kind: 'bg' }) })
+/** The file of a session's job (a session ← or /background moved to): `stopped` once removed from the agents view. */
+export const jobOf = (id: string, state: string) => ({ [`${CONFIG}/jobs/${id.slice(0, 8)}/state.json`]: JSON.stringify({ state, sessionId: id }) })
 /** Rows a transcript holds: a message, the move's mark naming the session it went on in (written at `at` ms), a cost row. */
 export const userRow = (id: string, text = 'hi') => ({ type: 'user', sessionId: id, message: { role: 'user', content: text } })
 export const continuedIn = (id: string, to: string, at = 0) => ({ type: 'continued-in', timestamp: new Date(at).toISOString(), sessionId: id, continuedInSessionId: to })

@@ -25,6 +25,12 @@ export const TAIL_BYTES = 64 * 1024
  * session's id (what it carries joins its transcript with a turn), so the first's mark leads to the second's.
  */
 const CHAIN = 4
+/**
+ * The longest this process beats for the session a move took the conversation to, from the move: a session never taken
+ * up there (closed in a way no file shows, or left open and forgotten) would have it beat to its own stop rules, eight
+ * hours by default. The keep-alive time there (or here) ends it sooner.
+ */
+export const HANDOFF_MS = 2 * 60 * 60_000
 /** A session id as a transcript file's name: never a path, whatever the transcript says. */
 const ID = /^[\w-]{1,64}$/
 
@@ -60,6 +66,31 @@ export async function transcriptEnd($: EngineInterface, path: string) {
     return '' // gone, or not to be read: no mark
   }
 }
+
+/**
+ * Whether the session `id` was closed: its job removed from the agents view (`jobs/<its first 8>/state.json` says
+ * `stopped`) and no running process holds it (none of `sessions/<pid>.json` names it: `claude --resume` of it holds it
+ * again). `config` is Claude Code's folder, which holds `projects`. Read only when beating for it, and only these files:
+ * the same folder holds what no plugin may read (`daemon/roster.json`, the `sessions/*.key` files). Anything unread or
+ * laid out otherwise is no sign: false.
+ */
+async function isClosed($: EngineInterface, config: string, id: string) {
+  const sep = config.at(-1)
+  try {
+    for (const entry of await $.fs.list(`${config}sessions`)) {
+      if (entry.kind !== 'file' || !/^\d{1,10}\.json$/.test(entry.name)) continue
+      const live: unknown = JSON.parse(await $.fs.read(`${config}sessions${sep}${entry.name}`))
+      if (isObject(live) && live.sessionId === id) return false
+    }
+    const job: unknown = JSON.parse(await $.fs.read(`${config}jobs${sep}${id.slice(0, 8)}${sep}state.json`))
+    return isObject(job) && job.sessionId === id && job.state === 'stopped'
+  } catch {
+    return false
+  }
+}
+
+/** Claude Code's folder from a transcript's (`<config>/projects/<project>/`), with its separator; null if laid out otherwise. */
+const configOf = (dir: string) => /^(.+[\\/])projects[\\/][^\\/]+[\\/]$/.exec(dir)?.[1] ?? null
 
 /** This session's transcript file, and the folder its siblings share; null in a session that keeps none here. */
 async function transcriptOf($: EngineInterface) {
@@ -190,13 +221,20 @@ export async function standsDown($: EngineInterface) {
   // the move is the first mark found: no second move comes without a turn here first (`unpark`)
   const mark = rt.handedTo ?? await movedOn($, text)
   if (mark === null) return false
-  if (rt.handedTo === null) $.ui.log(`this conversation moved to session ${mark.to}: beats go on here until a turn runs there`, { to: 'debug' })
+  const at = await $.clock.now()
+  if (rt.handedTo === null) {
+    $.ui.log(`this conversation moved to session ${mark.to}: beats go on here until a turn runs there`, { to: 'debug' })
+    if (!Number.isFinite(mark.at)) mark.at = at // a mark with no time: the move counts from when it was found
+  }
   rt.handedTo = mark
   // an answer in this session's own transcript since the move: no turn runs in this process (its session went with the
   // conversation), so another one took the conversation up under this id (`claude --resume`) and beats it from its turn
   if (answeredSince(text, mark.at)) return park($, `this conversation went on under this session's id in another process (a resume), which beats it now`)
   const now = await whereNow($, own.dir, mark)
   if (now.why !== null) return park($, `this conversation moved to session ${now.id}, which ${now.why}`)
+  if (at >= mark.at + HANDOFF_MS) return park($, `this conversation moved to session ${now.id} two hours ago, as long as the session left behind beats for it`)
+  const config = configOf(own.dir)
+  if (config !== null && await isClosed($, config, now.id)) return park($, `this conversation moved to session ${now.id}, which was closed`)
   const kept = await recordOf($, now.id)
   if (kept && !kept.enabled) return park($, `this conversation moved to session ${now.id}, which has beats off`)
   if (kept) rt.s.keepUntil = kept.keepUntil // set there since the move, as a command would here
