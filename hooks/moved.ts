@@ -4,9 +4,12 @@
 // reads the transcript of the session it came from (named by what the conversation carries, records.ts): marked with its
 // own id, it was moved here and picks up as the conversation was left; unmarked, it is a copy and starts as new sessions
 // do. The session ← left behind stays alive with no event, and reads its own transcript before a beat: marked, it beats
-// on for the new session until a turn has run there (before one, Claude Code forks nothing there), then stops.
+// on for the new session until a turn has run there (before one, Claude Code forks nothing there), then stops; also
+// once the conversation is answered under its own id in another process (a resume), once the new session is closed,
+// and two hours after the move. So one process at most beats a conversation.
 // Only transcripts are read, and only their ends: this conversation's own, those of the sessions it came from, and
-// those of the sessions it went to.
+// those of the sessions it went to; and, beating for a session it went to, Claude Code's running sessions' files and
+// that session's job file, to tell whether it was closed.
 import type { EngineInterface } from 'claude-code'
 import type { Carried, Ttl } from '../types'
 import { isObject } from './settings'
@@ -210,8 +213,9 @@ export async function whereNow($: EngineInterface, dir: string, mark: Mark): Pro
  * Before a beat, or the keep-alive time's end: true when this process stands down for good. Left behind by ← with no
  * event, it reads its transcript for the move. The session the conversation went to forks nothing before a turn has run
  * there (`nothing-to-fork`), and its cache is this one's: so this process beats on for it until then, as that session's
- * record says (on, until its keep-alive time). Once a turn has run there, or beats are off there, it stops: no beat, no
- * timer, nothing said but a debug line. Its own record is left as it was.
+ * record says (on, until its keep-alive time), for two hours at most. Once a turn has run there, or here under this id
+ * in another process, or beats are off there, or that session was closed, it stops: no beat, no timer, nothing said but
+ * a debug line. Its own record is left as it was.
  */
 export async function standsDown($: EngineInterface) {
   if (rt.parked !== null) return true
