@@ -1,6 +1,6 @@
 {
   "name": "cachebeat",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Keeps the prompt cache warm while a session sits idle, with small background beats that never touch the transcript. Each beat counts toward your usage.",
   "author": { "name": "Mayank", "url": "https://github.com/404Mayank" },
   "homepage": "https://github.com/404Mayank/cachebeat",

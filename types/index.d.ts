@@ -24,6 +24,31 @@ export type Saved = {
   stats: Days // this conversation's counts, by day, for the Stats page
   seenTtl: Ttl | null // the cache lifetime the main conversation's last response showed; kept in its record, for a new process before its first response
   turnAt: number | null // when the main conversation's last request was sent; kept in its record, for a new process to count the cache from
+  heldSince: number | null // when this process took the conversation's id: a mark in its transcript that it moved on, older than this, is another process's
+  // moved here by ←, before its first turn here: the sessions it came from, whose process may beat on for it, so the
+  // cache's last read is the latest in their records too (moved.ts); empty once a turn has run here
+  leftFrom: string[]
+}
+
+/**
+ * What a conversation carries with it, kept in its transcript: the session that wrote it, and that session's state, so the
+ * session ← or /background continues it in can tell it was moved there, and pick up as it was left. Its parts are its record's.
+ */
+export type Carried = {
+  v: 1
+  id: string // the session that wrote it
+  enabled: boolean
+  keepUntil: number | null
+  beats: number
+  guard: boolean | null
+  warm: number | null // the cache's last read
+  turnAt: number | null // when the last request was sent
+  ttl: Ttl | null
+  turns: number
+  real: number | null // the last turn's end
+  asked: number | null // the last message's
+  paused: string | null
+  model: string | null // the model the cache was warmed on
 }
 
 /** One day's counts for a conversation. `beatCost` and `avoided` are weighed when counted, by the request's own model and lifetime. */
@@ -135,6 +160,7 @@ declare module 'claude-code' {
       nudge: string // the hint while beating is off and the cache is about to go cold, or ''
       nudged: boolean // that hint was shown in this session: once is enough
       away: string // what beats did while the person was away, said on their return, or ''
+      carried: Carried // kept with the conversation, in its transcript: see Carried
     }
   }
 }

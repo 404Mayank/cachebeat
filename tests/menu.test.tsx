@@ -89,6 +89,27 @@ test('a pane opened under a dialog asks for the keys once it is gone; one that l
   await ui.unmount()
 })
 
+test('a pane that lost the keys to typing gets them back after a dialog, as its footer says', async ($: Engine, on: On) => {
+  const { opened, clock } = await setup($, on)
+  await cmd($, 'settings')
+  const ui = await onPane($)
+  await ui.redraw(pane(false)) // the request typed into the prompt with the menu open
+  const before = opened.length
+  await clock.advance(1)
+  expect(opened.length).toBe(before) // typing alone never asks
+  await ui.redraw(pane(false, true)) // the permission prompt for it
+  expect(await ui.find({ type: 'Text', text: /dialog/ })).toMatchObject({ text: 'the menu takes the keys back after the dialog' })
+  await clock.advance(1)
+  expect(opened.length).toBe(before)
+  await ui.redraw(pane(false)) // answered
+  await clock.advance(1)
+  expect(opened.slice(before)).toEqual(['cachebeat-settings'])
+  await ui.redraw(pane(false))
+  await clock.advance(1)
+  expect(opened.length).toBe(before + 1) // once
+  await ui.unmount()
+})
+
 test('Status acts: turn on or off, keep warm for a set time, beat now', async ($: Engine, on: On) => {
   await setup($, on, { contextTokens: 50_000 })
   await $.turn.complete(turn)
@@ -149,5 +170,28 @@ test('a pane change the store refuses is said in the pane\'s footer too', async 
   await ui.press({ key: 'tab:heart' })
   await ui.press({ key: 'row:heartTiming' })
   expect(await ui.find({ type: 'Text', text: /^couldn't save Timing: / })).toBeDefined()
+  await ui.unmount()
+})
+
+test('every footer fits a 60-column terminal\'s pane (56 cells) on one line, a dialog\'s included', async ($: Engine, on: On) => {
+  await setup($, on)
+  await cmd($, 'settings')
+  const props = { ...SETTINGS_PANE.props, bodyColumns: 56 }
+  const ui = await $.ui.mount({ ...SETTINGS_PANE, props })
+  const feet: string[] = []
+  const footers = async () => (await ui.findAll({ type: 'Text' })).map(t => t.text ?? '').filter(x => /^(←→|↑↓|click|the menu|enter or)/.test(x))
+  for (const state of [{ isFocused: true }, { isFocused: false }, { isFocused: false, isPromptCovered: true as const }]) {
+    await ui.redraw({ ...props, ...state })
+    feet.push(...await footers())
+  }
+  for (const tab of ['tab:stats', 'tab:summary', 'tab:beating']) {
+    await ui.press({ key: tab })
+    feet.push(...await footers())
+  }
+  await ui.press({ key: 'row:interval' }) // a picker's
+  feet.push(...await footers())
+  expect(feet).toContain('the menu takes the keys back after the dialog')
+  expect(feet.length).toBeGreaterThanOrEqual(7)
+  expect(feet.filter(x => x.length > 56)).toEqual([])
   await ui.unmount()
 })

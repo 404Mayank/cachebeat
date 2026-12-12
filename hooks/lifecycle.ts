@@ -10,7 +10,9 @@ import { fireAndForget, tell } from './alerts'
 import { ASK, ASK_MID_TURN, isRewound, tailOf } from './beat'
 import { load, publish, syncSettings } from './config'
 import { LEFT_BEHIND } from './guard'
-import { countKept, keepAs, keepRecord, pruneRecords, restoreConversation, save, sayResumed, seedFromResume, takeHint } from './records'
+import { countKept, keepAs, keepRecord, pruneRecords, recordOf, restoreConversation, save, sayMoved, sayResumed, seedFromResume, takeHint, takeOver } from './records'
+import type { Carried } from '../types'
+import { carriedFrom, leftBehindGone, movedFrom, unpark } from './moved'
 import { pause, resumeIfWarmed, schedule } from './scheduler'
 import { firstOrNext } from './text'
 import { autoContinueMs, isCutShort, readTtl, splitTtl } from './ttl'
@@ -21,15 +23,63 @@ import { markWarm } from './warmth'
 const saved = atom({ plugin: 'cachebeat', key: 'saved' } as const, null as Saved | null)
 
 const SETTLE = 1000 // ms: a /model switch is applied once the hooks on it have settled
+// a move's mark is written to the session left behind about a second before the new one starts: one not there yet is
+// looked for again this often, this many times, before the conversation is taken for a copy
+const RECHECK = 500
+const RECHECKS = 4
 
 /** After /clear or /resume: another conversation, its count from zero, this session's switch and keep-alive time kept. */
 async function anotherConversation($: EngineInterface) {
   rt.convs++
   rt.asking?.close?.(LEFT_BEHIND) // a question about the conversation left behind: its message is dropped
   rt.asking = null
-  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, seenTtl: rt.s.seenTtl }
+  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, seenTtl: rt.s.seenTtl, heldSince: await $.clock.now() }
   reset(ON_NEW_CONVERSATION) // Claude's copy of the state went with the conversation, and nothing of it is cached yet
   await syncSettings($)
+}
+
+/**
+ * A new process with a conversation already in it: --resume or --continue (its own id, and its record), or a new id
+ * with none: ← or /background moved it here, or /fork or --fork-session copied it (moved.ts). Moved, it picks up as it
+ * was left; resumed, as its record says; copied, as New sessions start says. Claude Code's hint on it may come before
+ * this or after, and is applied once both are in. The line waits for it, and is said once the conversation is drawn.
+ */
+async function arrive($: EngineInterface, id: string | null) {
+  const record = id === null ? null : await recordOf($, id)
+  const from = record || id === null ? null : await carriedFrom($, id)
+  const prior = from && await movedFrom($, from.id, id!)
+  if (from && prior) {
+    await takeOver($, id!, from, prior)
+    $.clock.after(SETTLE, () => fireAndForget($, saidMoved($), 'move line', 'transcript'))
+    return
+  }
+  await restoreConversation($, id, record)
+  if (from) recheck($, id!, from, RECHECKS) // a copy, or a move whose mark isn't written yet
+  else $.clock.after(SETTLE, () => fireAndForget($, sayResumed($), 'resume line', 'transcript'))
+}
+
+/** The moved line, said by whether the session the conversation left is still there to beat for it. */
+async function saidMoved($: EngineInterface) {
+  return sayMoved($, await leftBehindGone($))
+}
+
+/** Looks again for the mark that the conversation was moved to `id`; found, it is taken over. The line waits for the answer. */
+function recheck($: EngineInterface, id: string, from: Carried, left: number) {
+  $.clock.after(RECHECK, () => fireAndForget($, rechecked($, id, from, left - 1), 'move check', 'transcript'))
+}
+
+async function rechecked($: EngineInterface, id: string, from: Carried, left: number) {
+  // another conversation since, or a turn ended here: it goes on as it started. A turn still running is no reason: after
+  // a ← made mid-turn, Claude Code runs one here at once
+  if (rt.conv !== id || rt.s.lastReal !== null) return
+  const prior = await movedFrom($, from.id, id)
+  if (prior) {
+    await takeOver($, id, from, prior)
+    await schedule($)
+    return saidMoved($)
+  }
+  if (left > 0) return recheck($, id, from, left)
+  await sayResumed($)
 }
 
 /** The session's and the conversation's lifecycle: start, /clear, /resume, /model, compaction, and the main turn's start, requests and end. */
@@ -43,19 +93,19 @@ export function lifecycleHooks(on: On) {
     rt.isCloud = (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
     await load($)
     await publish($)
+    // what this load's module saved before is a reload's; a hook ahead of session.start saves nothing (Runtime.isStarted)
     const prev = await read($, saved)
     const id = await $.session.id()
-    const messages = prev ? [] : await $.session.messages()
-    if (messages.length) {
-      // a new process with a conversation already in it: --resume, --continue. Claude Code's hint on it may come before
-      // this or after, and is applied once both are in. The line waits for it, and is said once the conversation is drawn
-      await restoreConversation($, id)
-      $.clock.after(SETTLE, () => fireAndForget($, sayResumed($), 'resume line', 'transcript'))
-    } else {
+    const messages = prev ? [] : await $.session.messages().catch(() => [])
+    if (messages.length) await arrive($, id)
+    else {
       // a reload keeps this session's choice; a new session starts as its folder's settings say
       rt.s = prev ? restored(prev) : { ...fresh, enabled: rt.cfg.defaultOn }
       keepAs(id)
     }
+    // a new process holds the conversation from now: a mark in its transcript that it moved on, older, is another's
+    if (!prev || rt.s.heldSince === null) rt.s.heldSince = await $.clock.now()
+    rt.isStarted = true
     await schedule($)
     // a new process, not a reload: said once, where Claude Code's auto-continue runs
     if (!prev && e.isInteractive && e.surface === 'terminal' && rt.cfg.autoContinueWarning && (rt.s.guard ?? rt.cfg.coldGuard)) {
@@ -66,14 +116,19 @@ export function lifecycleHooks(on: On) {
         tell($, `Claude Code's ${after} auto-continue closes the cold guard's question before its ${wait}m wait: unanswered, a cold message is sent once you've been away from the terminal ${after}, unless Remote Control is on. To stop this notice: /cachebeat settings › Alerts › Auto-continue warning`)
       }
     }
-    await $.command.register({
-      name: 'cachebeat',
-      description: 'Keep the prompt cache warm while idle',
-      argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
-      immediate: true,
-    })
-    await $.tool.register(STATE)
-    await $.tool.register(SET)
+    try {
+      await $.command.register({
+        name: 'cachebeat',
+        description: 'Keep the prompt cache warm while idle',
+        argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
+        immediate: true,
+      })
+      await $.tool.register(STATE)
+      await $.tool.register(SET)
+    } catch (err) {
+      // a reload in the process ← left behind: no session is bound there, so nothing can be listed; beats run all the same
+      $.ui.log(`no command or tools here: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
+    }
     await pruneRecords($)
     return next(e)
   })
@@ -182,6 +237,8 @@ export function lifecycleHooks(on: On) {
     // a fork's own turn, on an engine that raises one, carries the beat's line: a user's message sent while a beat
     // is on its way is a turn all the same
     if (!(rt.beating && (e.text === ASK || e.text === ASK_MID_TURN))) {
+      unpark(await $.clock.now()) // a message in the session a move left behind: the conversation goes on here too
+      rt.s.leftFrom = [] // a turn here: this session's own requests read the cache from now, and its own beats follow
       rt.busy = true
       rt.turnId = e.turnId
       rt.stepping = true // its first request goes out next

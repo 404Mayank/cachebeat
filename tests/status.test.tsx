@@ -2,9 +2,9 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { PANE } from '../hooks/pane'
+import { PANE, STATUS_LABEL } from '../hooks/pane'
 import { STEP } from '../hooks/scheduler'
-import { STATUS_NOTE, statusRows } from '../hooks/status'
+import { beatingRow, STATUS_NOTE, statusRows } from '../hooks/status'
 import type { StatusFacts } from '../hooks/status'
 import { PAGES, tabBeside } from '../hooks/settings'
 import { buttons, cmd, coldSetup, M, SETTINGS_PANE, setup, statusOf, turn } from './harness'
@@ -63,7 +63,7 @@ test('Status draws warm with the time left, and the beating row with its interva
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
   expect(rows.Cache).toBe('warm, 48m left (1h lifetime, last read 12m ago)')
-  expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 48m left')
+  expect(rows.Beating).toBe('on · next in 38m · 1h 48m left · every 50m (auto)')
   await ui.unmount()
 })
 
@@ -79,7 +79,7 @@ test('a cold cache reads its age rounded down, and a warm one its time left: nev
   expect(questions[0]).toStartWith('The cache has been cold for 1m,')
 })
 
-test('Status rounds a time left down, as the turn line does, and an age down: never more warmth than there is', async ($: Engine, on: On) => {
+test('Status rounds the cache left and an age down, as the turn line does (never more warmth than there is), the keep-alive time up', async ($: Engine, on: On) => {
   const { clock } = await setup($, on, { contextTokens: 184_000 })
   await cmd($, '2h')
   await $.turn.complete(turn)
@@ -88,8 +88,8 @@ test('Status rounds a time left down, as the turn line does, and an age down: ne
   const ui = await $.ui.mount(SETTINGS_PANE)
   const rows = await statusOf(ui)
   expect(rows.Cache).toBe('warm, 47m left (1h lifetime, last read 12m ago)')
-  expect(rows.Beating).toBe('on · every 50m idle (auto) · next in 38m · 1h 47m left') // the next beat counts down to it, rounded up
-  expect(line).toContain('1h 47m left') // the answer line says the same
+  expect(rows.Beating).toBe('on · next in 38m · 1h 48m left · every 50m (auto)') // the next beat and the end of the time count down, rounded up
+  expect(line).toContain('1h 48m left') // the answer line says the same
   await ui.unmount()
 })
 
@@ -113,21 +113,34 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   const rows = (f: StatusFacts) => Object.fromEntries(statusRows(f).map(r => [r.label, r.value]))
   expect(rows(facts)).toEqual({
     Cache: 'nothing cached yet (5m lifetime)', Size: 'not counted yet',
-    Beating: "on · every 4m idle (this folder's) · next beat after the next message",
+    Beating: "on · next beat after the next message · every 4m (this folder's)",
     'This session': '1 beat · the last read 184k, wrote 412', 'Cold guard': 'off · this session', 'Last message': 'none yet',
   })
   const later = (session: Partial<StatusFacts['session']>) => rows({ ...facts, session: { ...facts.session, ...session } }).Beating
-  expect(later({ paused: 'the cache went cold' })).toBe("on · every 4m idle (this folder's) · beats wait for your next message · the cache went cold")
-  expect(later({ skipping: 'chat under 20k tokens' })).toBe("on · every 4m idle (this folder's) · beats skip · chat under 20k tokens")
-  expect(later({ nextBeat: 'none needed', keepAliveLeftMs: 0 })).toBe("on · every 4m idle (this folder's) · no beat needed · time's up")
-  expect(later({ nextBeat: 'due now', intervalFrom: 'auto' })).toBe('on · every 4m idle (auto) · next beat due now')
+  expect(later({ paused: 'the cache went cold' })).toBe("on · beats wait for your next message · the cache went cold · every 4m (this folder's)")
+  expect(later({ skipping: 'chat under 20k tokens' })).toBe("on · beats skip · chat under 20k tokens · every 4m (this folder's)")
+  expect(later({ nextBeat: 'none needed', keepAliveLeftMs: 0 })).toBe("on · no beat needed · time's up · every 4m (this folder's)")
+  expect(later({ nextBeat: 'due now', intervalFrom: 'auto' })).toBe('on · next beat due now · every 4m (auto)')
   expect(rows({ ...facts, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }, { kind: 'seven_day', percentUsed: 18 }] } }).Usage)
     .toBe('five-hour 42% · seven-day 18% · beats stop at 90%')
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
   // a long cold reads in days, but the interval a user typed keeps its hours
   const long = rows({ ...facts, cache: { ...facts.cache, state: 'cold', coldForMinutes: 1270 * 60 + 38, lastReadMinutesAgo: 1271 * 60 + 38 }, lastMessageMinutesAgo: 49 * 60 })
   expect([long.Cache, long['Last message']]).toEqual(['cold for 52d 22h (5m lifetime, last read 52d 23h ago)', '2d 1h ago'])
-  expect(later({ intervalMinutes: 48 * 60 })).toContain('every 48h idle')
+  expect(later({ intervalMinutes: 48 * 60 })).toContain('every 48h')
+})
+
+test('at 120 columns, the pane leaves a row 34 cells: the Beating row says on and the next beat within them, and a longer one cuts the interval last', () => {
+  const cells = 48 - STATUS_LABEL // the pane's 48 columns at a 120-column terminal, less the label
+  expect(cells).toBe(34)
+  const facts = { enabled: true, intervalMinutes: 50, intervalFrom: 'auto', keepAliveLeftMs: null, beats: 0, lastBeatReadTokens: null, lastBeatWrittenTokens: null, nextBeat: 'in 38m', skipping: null, paused: null, coldGuard: true, coldGuardFrom: 'settings', usageLimits: [] } as const
+  const row = (session: Partial<StatusFacts['session']>) => beatingRow({ ...facts, ...session })
+  expect(row({ intervalMinutes: 4, nextBeat: 'in 4m' }).length).toBeLessThanOrEqual(cells)
+  expect(row({ intervalMinutes: 4, nextBeat: 'in 4m', keepAliveLeftMs: 10 * M }).slice(0, cells)).toStartWith('on · next in 4m · 10m left · every') // as in the live check
+  expect(row({}).slice(0, cells)).toStartWith('on · next in 38m · every 50m') // an hour's cache: only the source of the interval is cut
+  expect(row({ intervalMinutes: 4, intervalFrom: 'all folders', nextBeat: 'due now' })).toBe('on · next beat due now · every 4m')
+  // what is cut is the interval's end; the state and the next beat come first, then the time left
+  expect(row({ keepAliveLeftMs: 108 * M }).startsWith('on · next in 38m · 1h 48m left · every')).toBe(true)
 })
 
 test('Status fits 40 rows: eleven rows with every figure, the note one line under the pane\'s 76 cells, the likeliest to be cut last', async ($: Engine, on: On) => {

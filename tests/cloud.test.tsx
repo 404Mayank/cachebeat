@@ -103,7 +103,7 @@ test('in a cloud session, /cachebeat says what beats can\'t do there, and a rest
   expect(line).not.toContain('cold')
   expect((await stateNow($)).session.paused).toBe('paused with the session')
   const ui = await $.ui.mount(SETTINGS_PANE)
-  expect((await statusOf(ui)).Beating).toBe('on · every 50m idle (auto) · beats wait for your next message · paused with the session')
+  expect((await statusOf(ui)).Beating).toBe('on · beats wait for your next message · paused with the session · every 50m (auto)')
   await ui.unmount()
 })
 

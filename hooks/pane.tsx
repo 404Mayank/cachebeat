@@ -56,8 +56,8 @@ export type View = {
 }
 
 const LABEL = 22
-/** The Status page's label column: its longest label and two cells. */
-const STATUS_LABEL = 14
+/** The Status page's label column: its longest label (`Last message`, `This session`) and two cells. */
+export const STATUS_LABEL = 14
 
 /** What the pane's buttons do, for the help line while one is focused. */
 const BUTTON_HELP: Record<string, string> = {

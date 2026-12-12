@@ -33,7 +33,7 @@ async function sessionOf($: EngineInterface, now: number) {
     enabled: rt.s.enabled, intervalMinutes: idle() / MIN, intervalFrom: from === 'all folders' && rt.cfg.interval === 'auto' ? 'auto' : from,
     keepAliveUntil: rt.s.keepUntil === null ? null : new Date(rt.s.keepUntil).toISOString(),
     keepAliveUntilLocal: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now),
-    keepAliveMinutesLeft: rt.s.keepUntil === null ? null : wholeMinutes(Math.max(0, rt.s.keepUntil - now)),
+    keepAliveMinutesLeft: rt.s.keepUntil === null ? null : Math.ceil(Math.max(0, rt.s.keepUntil - now) / MIN), // rounded up, as the line says it
     beats: rt.s.beats, lastBeatReadTokens: rt.s.lastRead, lastBeatWrittenTokens: rt.s.lastWrote, nextBeat, skipping: rt.s.small,
     paused: rt.isCloud && rt.s.paused === RESUMED ? PAUSED_WITH : rt.s.paused,
     coldGuard: rt.s.guard ?? rt.cfg.coldGuard, coldGuardFrom: rt.s.guard === null ? 'settings' : 'session',
@@ -105,7 +105,7 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   const { rateLimits } = await $.session.usage()
   const { lastMessageMinutesAgo } = await contextOf($, now, false)
   const view = await cacheNow($)
-  // the time left is drawn as the turn line draws it, rounded down (`floored`): the page and the line must read alike
+  // the cache's time left is drawn as the turn line draws it, rounded down (`floored`), the keep-alive's rounded up (`fmt`): the page and the line must read alike
   return {
     cache: {
       ...await cacheOf($, view), leftMs: view.state === 'warm' ? view.expiresAt! - view.at : null,

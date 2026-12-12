@@ -1,5 +1,5 @@
 // Words more than one part says the same way: times of day, the time left and to the next beat, where the interval comes from.
-import { fmt, floored } from './settings'
+import { fmt } from './settings'
 import { rt } from './runtime'
 
 /** A time of day, with the weekday when it isn't `now`'s day: `4:30 PM`, `Thu 4:30 PM`. */
@@ -9,8 +9,12 @@ export const clockText = (at: number, now: number) => {
   return `${new Date(at).toLocaleDateString([], { weekday: 'short' })} ${time}`
 }
 
-/** The keep-alive time left in words; past it, that it is up (a turn still running ends it at its own end). */
-export const keepLeft = (keepUntil: number, now: number) => (keepUntil > now ? `${floored(keepUntil - now)} left` : rt.busy ? "time's up · ends after this turn" : "time's up")
+/**
+ * The keep-alive time left in words, rounded up like the time to the next beat: it counts down to the end, so a time just
+ * set reads as asked (`/cachebeat 10m`, then `10m left`), not a minute less a second later. Past it, that it is up (a turn
+ * still running ends it at its own end). The cache's own time left is rounded down instead, as it must never say more warmth.
+ */
+export const keepLeft = (keepUntil: number, now: number) => (keepUntil > now ? `${fmt(keepUntil - now)} left` : rt.busy ? "time's up · ends after this turn" : "time's up")
 
 /**
  * The time to the next beat in words, so a deadline that has passed reads the same everywhere. Rounded up: it counts down to

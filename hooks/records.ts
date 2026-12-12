@@ -2,40 +2,68 @@
 // read and the Stats days, so a resume picks up as it was left and the Stats page adds up every session.
 import { atom, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
-import type { Days, Saved, Ttl } from '../types'
+import type { Carried, Days, Saved, Ttl } from '../types'
 import { TTL_MS, viewOf } from './cache'
 import { floored, isObject } from './settings'
-import { fresh, MIN, MISSED, RESUMED, rt } from './runtime'
+import { fresh, MIN, MISSED, MOVED, RESUMED, rt } from './runtime'
 import type { ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
 import type { Split, StatsFacts } from './stats'
 import { fireAndForget, tell } from './alerts'
-import { clockText, PAUSED_WITH } from './text'
+import { clockText, keepLeft, PAUSED_WITH } from './text'
 import { chosen, lifetime, readTtl } from './ttl'
 import { cacheFacts, warmFrom } from './warmth'
 
 // the drawn state this module reads or writes: an atom is declared where it is used (see runtime.ts)
 const saved = atom({ plugin: 'cachebeat', key: 'saved' } as const, null as Saved | null)
+// what the conversation carries in its transcript: written here, read by moved.ts
+const carried = { plugin: 'cachebeat', key: 'carried' } as const
 
 export async function save($: EngineInterface) {
+  if (!rt.isStarted) return // see Runtime.isStarted
   const copy = { ...rt.s }
   fireAndForget($, update($, saved, () => copy), 'save')
+  fireAndForget($, carry($), 'carry')
   await keepRecord($)
+}
+
+/**
+ * What the conversation carries in its transcript, kept with it: this session's id, and its state. The session ← or
+ * /background continues it in starts with it, finds the session it came from by the id, and picks up as it was left
+ * (moved.ts). Written only when it changes; Claude Code adds it to the transcript once a turn, as a row with no text.
+ */
+async function carry($: EngineInterface) {
+  if (rt.conv === null) return
+  const value: Carried = {
+    v: 1, id: rt.conv, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, guard: rt.s.guard, warm: rt.s.lastWarm,
+    turnAt: rt.s.turnAt, ttl: rt.s.seenTtl, turns: rt.s.turns, real: rt.s.lastReal, asked: rt.s.asked, paused: rt.s.paused, model: rt.s.warmModel,
+  }
+  const key = JSON.stringify(value)
+  if (key === rt.lastCarried) return
+  rt.lastCarried = key
+  await $.state.set(carried, value, { lasts: 'transcript' })
 }
 
 /**
  * A conversation's own on/off, keep-alive time and beat count, in the store by its id, for a resume to pick up, and
  * when its cache was last read: a beat moves that, and Claude Code's resume hint, counting from the last response, doesn't.
  */
-type Kept = {
+export type Kept = {
   v: 1; at: number; enabled: boolean; keepUntil: number | null; beats: number; warm?: number | null; guard?: boolean | null; stats?: unknown
   ttl?: Ttl | null; turnAt?: number | null // the lifetime its last response showed, and when its last request was sent: a new process reads both
+  // until its first turn, the sessions a move brought the conversation here from, whose beats keep its cache warm: a
+  // resume of it, or a later move on, reads them too (A → B, B resumed, → C: A beats for C)
+  leftFrom?: string[]
 }
 
 const DAY = 24 * 60 * MIN
 const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
 const KEEP_DAYS = 30 // a record not written for this long is dropped
-const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt])
+const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom])
+/** The most sessions a conversation is followed back through: each move adds one. */
+const LEFT_FROM = 8
+/** A record's `leftFrom`, if it reads as session ids. */
+const leftOf = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, LEFT_FROM) : [])
 
 /** The record stored under a key, if it is one this version reads. */
 const keptOf = (x: unknown): Kept | null =>
@@ -62,6 +90,7 @@ export async function keepRecord($: EngineInterface) {
   const record = {
     enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, warm: rt.s.lastWarm, guard: rt.s.guard, stats: rt.s.stats,
     ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
+    ...(rt.s.leftFrom.length ? { leftFrom: rt.s.leftFrom } : {}),
   }
   // in order: two saves close together would otherwise race, and the earlier could land last
   const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
@@ -116,14 +145,13 @@ export async function pruneRecords($: EngineInterface, isForced = false) {
  * time (off once it has passed) and the beat count. With no record, it starts as New sessions start says. Beats wait
  * for the next message either way: nothing of it is cached in this process yet.
  */
-export async function restoreConversation($: EngineInterface, id: string | null) {
-  const stored = id === null ? null : keptOf(await $.store.get(`session:${id}`))
+export async function restoreConversation($: EngineInterface, id: string | null, record?: Kept | null) {
+  const kept = record !== undefined ? record : id === null ? null : await recordOf($, id)
   const now = await $.clock.now()
-  const kept = stored && now - stored.at <= KEEP_DAYS * DAY ? stored : null // one not yet pruned is as good as gone
   const isOver = kept?.keepUntil != null && kept.keepUntil <= now
   const wasOn = rt.s.enabled // the conversation left behind, on /resume
   rt.s = {
-    ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl,
+    ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl, heldSince: rt.s.heldSince,
     ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
   }
   if (kept?.warm != null) warmFrom(kept.warm)
@@ -132,12 +160,89 @@ export async function restoreConversation($: EngineInterface, id: string | null)
     warmFrom(kept.turnAt)
     rt.s.turnAt = kept.turnAt
   }
+  rt.s.leftFrom = leftOf(kept?.leftFrom) // a resume before the conversation's first turn here: the beats behind it still count
   rt.offNote = kept?.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(kept.keepUntil!, now)}`
     : !kept && wasOn && !rt.s.enabled ? 'beats are off in this conversation' : null
   keepAs(id)
   if (id === null) return
   rt.isRestored = true
   if (rt.resumeHint) await takeHint($, rt.resumeHint)
+}
+
+/** The record kept under `id`, if this version reads it and it is under 30 days old: one not yet pruned is as good as gone. */
+export async function recordOf($: EngineInterface, id: string): Promise<Kept | null> {
+  const stored = keptOf(await $.store.get(`session:${id}`))
+  return stored && await $.clock.now() - stored.at <= KEEP_DAYS * DAY ? stored : null
+}
+
+/**
+ * A conversation ← or /background moved to this session, from the session `prior` (moved.ts): it picks up as it was
+ * left there, not as a resume does. On or off, the keep-alive time (off once it has passed), the cold guard, the beat
+ * count and when the cache was last read come from `prior`'s record, the freshest, else from what the conversation
+ * carries; the rest (its turns, its last message, a pause) from what it carries. Beats wait for the next message, as
+ * after a resume: Claude Code forks nothing in a process before a turn has run in it. The cache's last read carries, so
+ * the cold guard and the line judge the cache the session before kept warm. The Stats days stay in `prior`'s record,
+ * and this session keeps its own record from here.
+ */
+export async function takeOver($: EngineInterface, id: string, from: Carried, prior: string) {
+  const priorRecord = await recordOf($, prior)
+  const fromRecord = prior === from.id ? priorRecord : await recordOf($, from.id)
+  const record = priorRecord ?? fromRecord
+  const was = record
+    ? { enabled: record.enabled, keepUntil: record.keepUntil, beats: record.beats, guard: record.guard ?? null, warm: record.warm ?? null, turnAt: record.turnAt ?? null, ttl: record.ttl ?? null }
+    : from
+  const now = await $.clock.now()
+  const isOver = was.keepUntil !== null && was.keepUntil <= now
+  // a turn already running here (a ← made mid-turn: Claude Code finishes the answer here at once) holds the snapshot a
+  // beat forks once it ends, and its requests read the cache: no pause, and no beats of the session left behind to read
+  const isTurn = rt.busy
+  rt.s = {
+    ...fresh, heldSince: rt.s.heldSince, enabled: was.enabled && !isOver, keepUntil: isOver ? null : was.keepUntil, beats: was.beats,
+    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked,
+    paused: isTurn ? null : from.paused ?? MOVED, warmModel: from.model,
+  }
+  if (was.warm !== null) warmFrom(was.warm)
+  if (was.turnAt !== null) {
+    warmFrom(was.turnAt)
+    rt.s.turnAt = was.turnAt
+  }
+  rt.offNote = was.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(was.keepUntil!, now)}` : null
+  // the process ← left behind beats on until this session's first turn, in its own record (moved.ts, `warmedBehind`)
+  // and the sessions those came from, by their records: one beating on for the conversation may be further back
+  rt.s.leftFrom = isTurn ? [] : [...new Set([prior, from.id, ...leftOf(priorRecord?.leftFrom), ...leftOf(fromRecord?.leftFrom)])].filter(at => at !== id).slice(0, LEFT_FROM)
+  keepAs(id)
+  rt.lastKept = ''
+  rt.lastCarried = ''
+  await keepRecord($)
+  rt.isRestored = true
+  if (rt.resumeHint) await takeHint($, rt.resumeHint)
+}
+
+/** The line a moved conversation starts with: beating goes on here, and for how long. Off, it says only why it came back off. */
+export async function sayMoved($: EngineInterface, isLeftGone = false) {
+  const note = rt.offNote
+  rt.offNote = null
+  if (!rt.s.enabled) {
+    if (note) tell($, note)
+    return
+  }
+  const now = await $.clock.now()
+  const until = rt.s.keepUntil === null ? '' : ` until ${clockText(rt.s.keepUntil, now)} (${keepLeft(rt.s.keepUntil, now)})`
+  // the session ← left stays open and beats on; after /background it has ended, and nothing keeps the cache warm
+  const when = rt.busy ? 'they go on after this turn'
+    : isLeftGone ? 'they resume after your next message, and nothing keeps the cache warm until then'
+    : 'they resume after your next message, and until then the session it left beats it if still open'
+  tell($, `beats moved here with the conversation: on${until} · ${when}${await cacheSaid($, !rt.busy && isLeftGone)}`)
+}
+
+/** Whether the cache is likely still warm, as the resume and move lines say it: ` · cache likely warm for 3m more`, or ''. */
+async function cacheSaid($: EngineInterface, isUnkept = false) {
+  await readTtl($)
+  const view = viewOf(cacheFacts(null), await $.clock.now())
+  // with nothing beating, the clock time a message must come by: the cache's end
+  return view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more${isUnkept ? ` · send a message by ${clockText(view.expiresAt!, view.at)} to keep the cache warm` : ''}`
+    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
+    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
 }
 
 /**
@@ -174,12 +279,7 @@ export async function sayResumed($: EngineInterface) {
     if (note) tell($, note)
     return
   }
-  await readTtl($)
-  const view = viewOf(cacheFacts(null), await $.clock.now())
-  const cache = view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
-    : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
-    : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
-  tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${cache}`)
+  tell($, `${rt.isCloud ? `beats ${PAUSED_WITH}, and ` : 'beats '}resume after your next message${await cacheSaid($)}`)
 }
 
 /**
