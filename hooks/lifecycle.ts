@@ -225,6 +225,7 @@ export function lifecycleHooks(on: On) {
     // is on its way is a turn all the same
     if (!(rt.beating && (e.text === ASK || e.text === ASK_MID_TURN))) {
       unpark(await $.clock.now()) // a message in the session a move left behind: the conversation goes on here too
+      rt.s.leftFrom = [] // a turn here: this session's own requests read the cache from now, and its own beats follow
       rt.busy = true
       rt.turnId = e.turnId
       rt.stepping = true // its first request goes out next

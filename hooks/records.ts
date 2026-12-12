@@ -192,6 +192,8 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
     rt.s.turnAt = was.turnAt
   }
   rt.offNote = was.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(was.keepUntil!, now)}` : null
+  // the process ← left behind beats on until this session's first turn, in its own record (moved.ts, `warmedBehind`)
+  rt.s.leftFrom = [...new Set([prior, from.id])]
   keepAs(id)
   rt.lastKept = ''
   rt.lastCarried = ''
@@ -210,7 +212,7 @@ export async function sayMoved($: EngineInterface) {
   }
   const now = await $.clock.now()
   const until = rt.s.keepUntil === null ? '' : ` until ${clockText(rt.s.keepUntil, now)} (${keepLeft(rt.s.keepUntil, now)})`
-  tell($, `beats moved here with the conversation: on${until} · they resume after your next message${await cacheSaid($)}`)
+  tell($, `beats moved here with the conversation: on${until} · they resume after your next message, and until then the session it left beats it if still open${await cacheSaid($)}`)
 }
 
 /** Whether the cache is likely still warm, as the resume and move lines say it: ` · cache likely warm for 3m more`, or ''. */

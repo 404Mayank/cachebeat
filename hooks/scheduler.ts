@@ -80,7 +80,10 @@ async function wallCheck($: EngineInterface, call: number) {
   if (call !== rt.scheduling || (rt.s.nextAt === null && rt.s.keepUntil === null)) return
   if (rt.s.keepUntil !== null && now >= rt.s.keepUntil) {
     if (rt.busy) await refreshLine($) // the line says the time is up, not the minute it last counted
-    else if (!await standsDown($)) await endKeep($, now) // moved to another session, whose time it is now
+    else if (await standsDown($)) return // moved to another session, whose time it is now
+    // beating on for the session the conversation moved to, whose keep-alive time this is: one set later there goes on
+    else if (rt.s.keepUntil !== null && now >= rt.s.keepUntil) await endKeep($, now)
+    else await schedule($)
     return
   }
   if (rt.s.nextAt !== null && now >= rt.s.nextAt) return scheduledBeat($)

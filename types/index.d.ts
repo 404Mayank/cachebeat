@@ -25,6 +25,9 @@ export type Saved = {
   seenTtl: Ttl | null // the cache lifetime the main conversation's last response showed; kept in its record, for a new process before its first response
   turnAt: number | null // when the main conversation's last request was sent; kept in its record, for a new process to count the cache from
   heldSince: number | null // when this process took the conversation's id: a mark in its transcript that it moved on, older than this, is another process's
+  // moved here by ←, before its first turn here: the sessions it came from, whose process may beat on for it, so the
+  // cache's last read is the latest in their records too (moved.ts); empty once a turn has run here
+  leftFrom: string[]
 }
 
 /**

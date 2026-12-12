@@ -22,7 +22,7 @@ export type Asking = { text: string; close: ((reason: string) => void) | null; a
 export const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
   missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
-  guard: null, stats: {}, seenTtl: null, turnAt: null, heldSince: null,
+  guard: null, stats: {}, seenTtl: null, turnAt: null, heldSince: null, leftFrom: [],
 }
 
 /** A saved state as this version reads it: the keys it has, so one a past version saved (the per-session `idle`) is dropped. */
@@ -100,7 +100,9 @@ export type Runtime = {
   isResumeUnsaid: boolean // a /resume paused beats, to be said once the resumed conversation is in place
   offNote: string | null // why a resumed conversation came back off when the one before was on, or its keep-alive time ran out
   lastCarried: string // what the conversation carries in its transcript, as last written, so a save writes only what changed
-  parked: string | null // the session ← or /background moved this conversation to: this process beats it no more
+  parked: string | null // the session ← moved this conversation to, where a turn has run since: this process beats it no more
+  // the move this process's transcript shows, ← to a session where no turn has run yet: this process beats on for it
+  handedTo: { to: string; at: number } | null
   // what Claude has read, and the cold guard
   fullReads: Set<string> // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
   asking: Asking | null
@@ -117,7 +119,7 @@ export const newRuntime = (): Runtime => ({
   ttl: '1h', isTtlSet: false, isTtlKnown: false, promptCache: null, isCloud: false,
   timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, retryAt: null, lastFailure: null, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
-  isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null,
+  isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   fullReads: new Set(), asking: null,
 })
 
@@ -136,7 +138,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retryAt', 'parked'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retryAt', 'parked', 'handedTo'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 

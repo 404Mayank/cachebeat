@@ -154,7 +154,9 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   }
   // no event marks /rewind, which runs between turns: the conversation's ending tells it. Mid-turn the ending
   // grows by itself, as each tool's result lands
-  if (!rt.busy && rt.s.tail !== null && await isRewound($, rt.s.tail)) {
+  // beating on for the session ← moved the conversation to: this process's REPL is gone (the agents view hosts it), and
+  // with it the conversation's messages; nothing can rewind it here
+  if (!rt.busy && rt.s.tail !== null && rt.handedTo === null && await isRewound($, rt.s.tail)) {
     await pause($, REWOUND, REWOUND)
     return `beats wait for your next message: ${REWOUND}`
   }

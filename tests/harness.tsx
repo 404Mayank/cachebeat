@@ -265,6 +265,10 @@ export const transcriptOf = (id: string) => `${PROJECT}/${id}.jsonl`
 export const userRow = (id: string, text = 'hi') => ({ type: 'user', sessionId: id, message: { role: 'user', content: text } })
 export const continuedIn = (id: string, to: string, at = 0) => ({ type: 'continued-in', timestamp: new Date(at).toISOString(), sessionId: id, continuedInSessionId: to })
 export const costRow = (id: string) => ({ type: 'cost-state', sessionId: id })
+/** The model's answer in a transcript, written at `at` ms: one at or before a move's mark was copied over with the conversation. */
+export const answerRow = (id: string, at: number, more: Record<string, unknown> = {}) => ({
+  type: 'assistant', timestamp: new Date(at).toISOString(), sessionId: id, message: { role: 'assistant', model: OPUS, content: [{ type: 'text', text: 'ok' }] }, ...more,
+})
 /** A transcript's text, from its rows. */
 export const jsonl = (...rows: unknown[]) => rows.map(r => `${JSON.stringify(r)}\n`).join('')
 /** What a conversation carries from the session `id`, which wrote it: on, with that session's state. */
