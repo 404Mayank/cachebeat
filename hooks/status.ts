@@ -1,5 +1,5 @@
 // The Status page's rows: pure, from the figures `state` reports. No `$`, no imports but the formatters and a pause's reason.
-import { durationText, floored, minutesText, plural, tokens } from './settings'
+import { durationText, floored, fmt, minutesText, plural, tokens } from './settings'
 import { FIRST_TURN } from './runtime'
 
 /** The figures the page draws: what `state`'s `cache`, `session` and `context` sections and its settings report. */
@@ -55,16 +55,18 @@ function sizeRow(c: StatusFacts['cache']) {
   return `${tokens(c.contextTokens)} tokens`
 }
 
-function beatingRow(s: StatusFacts['session']) {
+export function beatingRow(s: StatusFacts['session']) {
   if (!s.enabled) return 'off'
   const source = s.intervalFrom === 'auto' ? ' (auto)' : s.intervalFrom === 'all folders' ? '' : ` (this ${s.intervalFrom}'s)`
-  const parts = ['on', `every ${minutesText(s.intervalMinutes)} idle${source}`]
+  const parts = ['on']
   if (s.skipping) parts.push(`beats skip · ${s.skipping}`)
   else if (s.paused === FIRST_TURN) parts.push('beats start after your next message')
   else if (s.paused) parts.push(`beats wait for your next message · ${s.paused}`)
   else if (s.nextBeat === 'none needed') parts.push('no beat needed')
   else if (s.nextBeat) parts.push(s.nextBeat.startsWith('in ') ? `next ${s.nextBeat}` : `next beat ${s.nextBeat}`)
-  if (s.keepAliveLeftMs !== null) parts.push(s.keepAliveLeftMs <= 0 ? "time's up" : `${floored(s.keepAliveLeftMs)} left`)
+  if (s.keepAliveLeftMs !== null) parts.push(s.keepAliveLeftMs <= 0 ? "time's up" : `${fmt(s.keepAliveLeftMs)} left`)
+  // the interval last: a narrow pane cuts a row's end (120 columns leave 34 cells), and what is due matters more
+  parts.push(`every ${minutesText(s.intervalMinutes)}${source}`)
   return parts.join(' · ')
 }
 

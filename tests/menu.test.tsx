@@ -89,6 +89,27 @@ test('a pane opened under a dialog asks for the keys once it is gone; one that l
   await ui.unmount()
 })
 
+test('a pane that lost the keys to typing gets them back after a dialog, as its footer says', async ($: Engine, on: On) => {
+  const { opened, clock } = await setup($, on)
+  await cmd($, 'settings')
+  const ui = await onPane($)
+  await ui.redraw(pane(false)) // the request typed into the prompt with the menu open
+  const before = opened.length
+  await clock.advance(1)
+  expect(opened.length).toBe(before) // typing alone never asks
+  await ui.redraw(pane(false, true)) // the permission prompt for it
+  expect(await ui.find({ type: 'Text', text: /dialog/ })).toMatchObject({ text: 'the menu takes the keys back after the dialog' })
+  await clock.advance(1)
+  expect(opened.length).toBe(before)
+  await ui.redraw(pane(false)) // answered
+  await clock.advance(1)
+  expect(opened.slice(before)).toEqual(['cachebeat-settings'])
+  await ui.redraw(pane(false))
+  await clock.advance(1)
+  expect(opened.length).toBe(before + 1) // once
+  await ui.unmount()
+})
+
 test('Status acts: turn on or off, keep warm for a set time, beat now', async ($: Engine, on: On) => {
   await setup($, on, { contextTokens: 50_000 })
   await $.turn.complete(turn)

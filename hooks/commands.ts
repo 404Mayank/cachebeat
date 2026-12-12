@@ -69,7 +69,7 @@ export async function turnOn($: EngineInterface, change?: () => Promise<void>, k
   rt.s.enabled = true
   if (keep !== undefined) rt.s.keepUntil = keep === null ? null : now + keep * MIN
   // on until 4:30 PM (2h); with no time limit once one was dropped
-  const lead = rt.s.keepUntil !== null ? `on until ${clockText(rt.s.keepUntil, now)} (${floored(rt.s.keepUntil - now)})` : limit !== null ? 'on with no time limit' : 'on'
+  const lead = rt.s.keepUntil !== null ? `on until ${clockText(rt.s.keepUntil, now)} (${fmt(rt.s.keepUntil - now)})` : limit !== null ? 'on with no time limit' : 'on'
   if (rt.stepping) {
     await save($)
     return `${lead}, ${every()}; ${when(undefined)}`

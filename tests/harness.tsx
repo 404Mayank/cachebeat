@@ -46,6 +46,8 @@ export type World = {
   endGate?: Promise<void> // a session's end, beneath the plugin, waits for this: a hook further down that runs long
   modelError?: string // `session.model` throws this while it is set: a beat fails after its checks begin, before its fork
   isFirstRun?: boolean // the store as a new install has it: the first-run line not yet said
+  carried?: unknown // what the conversation carries in its transcript as the process starts: a move's, a copy's or a resume's
+  files?: Record<string, string> // files on disk, by path: the transcripts, in PROJECT
 }
 
 export const setup = async ($: Engine, on: On, world: World = {}) => {
@@ -88,6 +90,34 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('store.keys', () => ({ value: [...store.keys()] }) as never)
   on('store.delete', (_$, e) => (store.delete(e.key), { value: undefined }) as never)
   on('session.id', () => ({ value: world.id ?? 's1' }) as never)
+  // the transcripts, in one project folder, each named by its session's id (ASCII: a character is a byte); `fsReads` lists what was read, and where from
+  const files = new Map(Object.entries(world.files ?? {}))
+  const fsReads: { path: string; offset?: number; length?: number }[] = []
+  const stats: string[] = [] // the paths stat'd
+  on('session.info', () => ({ value: { transcriptPath: transcriptOf(world.id ?? 's1') } }) as never)
+  on('fs.stat', (_$, e) => {
+    stats.push(e.path)
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error(`${e.path}: ENOENT`)
+    return { value: { kind: 'file', size: text.length, mtimeMs: 0, isLink: false } } as never
+  })
+  on('fs.read', (_$, e) => {
+    fsReads.push({ path: e.path, offset: e.offset, length: e.length })
+    const text = files.get(e.path)
+    if (text === undefined) throw new Error(`${e.path}: ENOENT`)
+    const from = e.offset ?? 0 // the tests' transcripts are ASCII: a character is a byte
+    return { value: text.slice(from, e.length === undefined ? undefined : from + e.length) } as never
+  })
+  // what the conversation carries: the one it came with until the plugin writes its own; each write, as written
+  const carriedWrites: unknown[] = []
+  on('state.set', { plugin: 'cachebeat', key: 'carried' }, async (_$, e, next) => {
+    carriedWrites.push({ value: e.value, lasts: (e as { lasts?: string }).lasts })
+    return next(e)
+  })
+  on('state.get', { plugin: 'cachebeat', key: 'carried' }, async (_$, e, next) => {
+    if (carriedWrites.length === 0 && world.carried !== undefined) return { value: { value: world.carried, version: 1 } } as never
+    return next(e)
+  })
   // the store refuses a conversation's record, or every write, as one over its size limit does; or one key's next write
   let full: 'records' | 'all' | null = null
   const refusing = new Set<string>()
@@ -217,12 +247,34 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
     store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    files, fsReads, stats, carriedWrites, writeFile: (path: string, text: string) => files.set(path, text),
+    appendTo: (id: string, row: unknown) => files.set(transcriptOf(id), `${files.get(transcriptOf(id)) ?? ''}${JSON.stringify(row)}\n`),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),
     add: (role: 'user' | 'assistant', text: string) => (chat = [...chat, said(role, text)]),
   }
 }
 
 export const said = (role: 'user' | 'assistant', text: string) => ({ role, text, toolUses: [] })
+
+// ← and /background (a move), /fork and --fork-session (a copy): the conversation goes on under another session id
+
+/** The folder Claude Code keeps this project's transcripts in, and a session's transcript there. */
+export const PROJECT = '/home/me/.claude/projects/-home-me-code-api'
+export const transcriptOf = (id: string) => `${PROJECT}/${id}.jsonl`
+/** Rows a transcript holds: a message, the move's mark naming the session it went on in (written at `at` ms), a cost row. */
+export const userRow = (id: string, text = 'hi') => ({ type: 'user', sessionId: id, message: { role: 'user', content: text } })
+export const continuedIn = (id: string, to: string, at = 0) => ({ type: 'continued-in', timestamp: new Date(at).toISOString(), sessionId: id, continuedInSessionId: to })
+export const costRow = (id: string) => ({ type: 'cost-state', sessionId: id })
+/** The model's answer in a transcript, written at `at` ms: one at or before a move's mark was copied over with the conversation. */
+export const answerRow = (id: string, at: number, more: Record<string, unknown> = {}) => ({
+  type: 'assistant', timestamp: new Date(at).toISOString(), sessionId: id, message: { role: 'assistant', model: OPUS, content: [{ type: 'text', text: 'ok' }] }, ...more,
+})
+/** A transcript's text, from its rows. */
+export const jsonl = (...rows: unknown[]) => rows.map(r => `${JSON.stringify(r)}\n`).join('')
+/** What a conversation carries from the session `id`, which wrote it: on, with that session's state. */
+export const carriedBy = (id: string, more: Record<string, unknown> = {}) => ({
+  v: 1, id, enabled: true, keepUntil: null, beats: 2, guard: null, warm: 0, turnAt: 0, ttl: '1h', turns: 2, real: 0, asked: 0, paused: null, model: OPUS, ...more,
+})
 
 /** An answer to the cold guard's question: a label or free text, a dismissal, or Claude Code's auto-continue after `afk` ms. */
 type Answer = string | { deny: string } | { afk: number; typed?: string }

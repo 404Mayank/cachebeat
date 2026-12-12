@@ -458,7 +458,7 @@ test('after a first turn of one request answered in text alone, no beat comes un
   expect(tails.at(-1)).toBe('♡') // waiting for a message, not paused
   expect(await cmd($, '')).toBe('on, every 3m idle · 0 beats · starts after your next message · cache warm, 51m left')
   const ui = await $.ui.mount(SETTINGS_PANE)
-  expect((await statusOf(ui)).Beating).toBe('on · every 3m idle · beats start after your next message')
+  expect((await statusOf(ui)).Beating).toBe('on · beats start after your next message · every 3m')
   await ui.unmount()
   expect((await stateNow($)).session).toMatchObject({ paused: FIRST_TURN, nextBeat: 'after the next message' })
   expect(await cmd($, 'now')).toBe(`no beat sent: ${FIRST_TURN}; beats start after your next message`)

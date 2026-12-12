@@ -35,13 +35,11 @@ const focusAtom = atom({ plugin: 'cachebeat', key: 'focus' } as const, '')
 let isPaneFocused = true
 
 /**
- * The pane's keys went to a dialog or a survey (Claude Code's, or a question asked meanwhile): it held them when the
- * dialog came, or was opened under it and refused them. Once it's gone the pane asks for them back, once.
+ * A dialog or a survey (Claude Code's, or a question asked meanwhile) covers a pane that doesn't have the keys: it held
+ * them when the dialog came, was opened under it and refused them, or had lost them to typing before. Once it's gone the
+ * pane asks for them back, once; Claude Code grants that only over an empty prompt, so typing that goes on keeps them.
  */
 let isLostToCover = false
-
-/** An open that asked for the keys, not yet drawn: its first drawing says whether it got them. */
-let isAsking = false
 
 /** The pane as `openSettings` opens it, and as a press or Esc asks for the keyboard again. */
 const OPEN = { id: PANE, title: 'cachebeat', focus: true, closeOnEscape: true, holdToasts: true, rows: 24 } as const
@@ -59,7 +57,6 @@ export async function openSettings($: EngineInterface, tab = 'beating') {
   rt.editsFolder = Object.keys(rt.own).length > 0 // a folder with settings of its own opens on them
   rt.isPaneOpen = true
   await update($, pageAtom, () => ({ tab, picker: null }))
-  isAsking = true
   isLostToCover = false
   await $.ui.open(OPEN)
   await focusOn($, `tab:${tab}`, true)
@@ -94,7 +91,6 @@ async function regain($: EngineInterface) {
   $.ui.log('pane: the dialog that took the keys is gone; asking for them back', { to: 'debug' })
   const page = await read($, pageAtom)
   const focus = await read($, focusAtom)
-  isAsking = true
   await $.ui.open(OPEN)
   await focusOn($, focus || `tab:${page.tab}`, true)
 }
@@ -184,14 +180,14 @@ export function paneHooks(on: On) {
     rt.paneSurface = e.surface
     const isCovered = e.props.isPromptCovered === true
     if (e.surface === 'terminal' && rt.isPaneOpen) {
-      // a dialog took the keys from the pane, or held them as it opened: noted, and asked back once it's gone
-      if (isCovered && !e.props.isFocused && (isPaneFocused || isAsking)) isLostToCover = true
+      // a dialog covers a pane without the keys (it took them, held them at its open, or the person had typed in the prompt):
+      // asked back once it's gone, which Claude Code grants only over an empty prompt, as the footer says
+      if (isCovered && !e.props.isFocused) isLostToCover = true
       else if (isLostToCover && !isCovered) {
         isLostToCover = false
         if (!e.props.isFocused) $.clock.after(0, () => fireAndForget($, regain($), 'pane keys'))
       }
     }
-    isAsking = false
     isPaneFocused = e.props.isFocused
     const { Text } = els // every surface has it: taken before the check, which may narrow `els` to never
     // a read-only page needs no input: Status draws where the settings can't be changed
@@ -210,7 +206,7 @@ export function paneHooks(on: On) {
       set: patch => saving($, setSettings($, patch, to), 'set'),
       // a press on a tab (Enter, 1-7, a click) shows it and goes into its settings. A click on a pane that lost the keyboard
       // to the prompt asks for it back first; Claude Code gives it only over an empty prompt
-      tab: id => fireAndForget($, (isPaneFocused || rt.paneSurface !== 'terminal' ? Promise.resolve() : (isAsking = true, $.ui.open(OPEN)).then(() => undefined))
+      tab: id => fireAndForget($, (isPaneFocused || rt.paneSurface !== 'terminal' ? Promise.resolve() : $.ui.open(OPEN).then(() => undefined))
         .then(() => goTo($, { tab: id, picker: null }, firstOf(id, shownSettings), !isPaneFocused)), 'tab'),
       at: key => fireAndForget($, focusOn($, key), 'focus'),
       open: key => {
@@ -332,7 +328,6 @@ export function paneHooks(on: On) {
     const isInTab = rt.paneSurface === 'terminal' && !focus.startsWith('tab:')
     if (e.origin.kind === 'person' && (page.picker || isInTab)) {
       // Esc has handed the keys back to the prompt: open asks for them again
-      isAsking = true
       await $.ui.open(OPEN)
       await goTo($, { ...page, picker: null }, page.picker ? `row:${page.picker}` : `tab:${page.tab}`, true)
       return { value: undefined }

@@ -7,6 +7,7 @@ import { MIN, rt } from './runtime'
 import type { Asking } from './runtime'
 import { fireAndForget, tell } from './alerts'
 import { syncSettings } from './config'
+import { warmedBehind } from './moved'
 import { countDay, save } from './records'
 import { clockText, nextClock, parseClock } from './text'
 import { readTtl } from './ttl'
@@ -138,6 +139,7 @@ export function guardHooks(on: On) {
     }
     await syncSettings($)
     await readTtl($) // the lifetime the cache is judged by, as it is now
+    await warmedBehind($) // moved here, and no turn yet: the session left behind may have kept it warm since
     const view = await cacheNow($)
     // its lifetime not known yet (a new process before its first response): no "has been cold", as it may not be. Past
     // five minutes it may have lapsed, so the guard asks what sending may cost; within them it is warm whatever the lifetime
