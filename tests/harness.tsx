@@ -174,7 +174,13 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   on('session.root', () => ({ value: root }) as never)
   // the conversation as a turn leaves it; /rewind takes it back, and a turn adds to it
   let chat = world.chat ?? [] // a new session's: empty
-  on('session.messages', () => ({ value: chat.slice(-4096) }) as never) // the engine lists the newest 4096
+  // no session bound, as in the process ← leaves behind (the agents view's host): the messages, commands and tools reject
+  let isUnbound = false
+  const unbound = () => new Error('no session is bound in this process (the REPL has not mounted)')
+  on('session.messages', () => {
+    if (isUnbound) throw unbound()
+    return { value: chat.slice(-4096) } as never // the engine lists the newest 4096
+  })
   mock.env(on, world.env ?? {})
   on('settings.read', (_$, e) => ({ value: e.source ? world.sources?.[e.source] ?? {} : world.settingsFile ?? {} }) as never)
   const prompts: string[] = []
@@ -200,7 +206,10 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   })
   const opened: string[] = [] // the panes the plugin opened
   on('ui.open', (_$, e) => (opened.push(e.id), { value: { isPlaced: true } }) as never)
-  on('command.register', (_$, e) => ({ value: { command: e.name } }) as never)
+  on('command.register', (_$, e) => {
+    if (isUnbound) throw unbound()
+    return { value: { command: e.name } } as never
+  })
   const specs: unknown[] = []
   on('tool.register', (_$, e) => (specs.push(e), { value: { tool: e.name === 'state' ? 'mcp__cachebeat__state' : 'mcp__cachebeat__set' } }) as never)
   on('ui.focus', () => ({})) // the engine's ring; a move the test raises lands
@@ -241,7 +250,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   if (!world.isStartLeft) await start()
   return {
     start, questions, asked, offered, answers, sent, fills, reply: (a: Answer) => replyTo?.(a),
-    nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), fixUsage: () => (isUsageBroken = false),
+    nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), unbind: () => (isUnbound = true), fixUsage: () => (isUsageBroken = false),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
     clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),

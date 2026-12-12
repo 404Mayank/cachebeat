@@ -18,12 +18,25 @@ import { cacheFacts, smallContext, warmFrom } from './warmth'
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
 
 /**
+ * The conversation's messages; null where they can't be read: in the process ← left behind (the agents view's host),
+ * whose session went with the conversation, `$.session.messages` rejects ("no session is bound in this process").
+ */
+async function listed($: EngineInterface) {
+  try {
+    return await $.session.messages()
+  } catch {
+    return null
+  }
+}
+
+/**
  * How the conversation ends, in short: its length and a hash of its last messages. A beat re-sends the
  * request the last turn sent, so an ending other than the one that turn left means /rewind took the
  * conversation back, and the beat would keep warm what the next turn no longer sends.
  */
 export async function tailOf($: EngineInterface) {
-  const messages = await $.session.messages()
+  const messages = await listed($)
+  if (messages === null) return null
   return `${TAIL}:${messages.length}:${hashOf(messages.slice(-3))}`
 }
 
@@ -53,7 +66,8 @@ export async function isRewound($: EngineInterface, tail: string) {
   // another form, or one that doesn't read (a hand-edited or damaged state): nothing to compare, so no rewind
   if (form !== TAIL || !Number.isInteger(n) || n < 0 || !hash) return false
   if (n >= LISTED) return false
-  const messages = await $.session.messages()
+  const messages = await listed($)
+  if (messages === null) return false // nothing to compare: no rewind
   if (messages.length >= LISTED) return false // past n, the list starts later: the ending isn't at its place
   return messages.length < n || hashOf(messages.slice(Math.max(0, n - 3), n)) !== hash
 }

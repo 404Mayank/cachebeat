@@ -64,8 +64,9 @@ function recheck($: EngineInterface, id: string, from: Carried, left: number) {
 }
 
 async function rechecked($: EngineInterface, id: string, from: Carried, left: number) {
-  // another conversation since, or a message sent: it goes on as it started
-  if (rt.conv !== id || rt.busy || rt.s.lastReal !== null) return
+  // another conversation since, or a turn ended here: it goes on as it started. A turn still running is no reason: after
+  // a ← made mid-turn, Claude Code runs one here at once
+  if (rt.conv !== id || rt.s.lastReal !== null) return
   const prior = await movedFrom($, from.id, id)
   if (prior) {
     await takeOver($, id, from, prior)
@@ -87,9 +88,10 @@ export function lifecycleHooks(on: On) {
     rt.isCloud = (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
     await load($)
     await publish($)
+    // what this load's module saved before is a reload's; a hook ahead of session.start saves nothing (Runtime.isStarted)
     const prev = await read($, saved)
     const id = await $.session.id()
-    const messages = prev ? [] : await $.session.messages()
+    const messages = prev ? [] : await $.session.messages().catch(() => [])
     if (messages.length) await arrive($, id)
     else {
       // a reload keeps this session's choice; a new session starts as its folder's settings say
@@ -98,6 +100,7 @@ export function lifecycleHooks(on: On) {
     }
     // a new process holds the conversation from now: a mark in its transcript that it moved on, older, is another's
     if (!prev || rt.s.heldSince === null) rt.s.heldSince = await $.clock.now()
+    rt.isStarted = true
     await schedule($)
     // a new process, not a reload: said once, where Claude Code's auto-continue runs
     if (!prev && e.isInteractive && e.surface === 'terminal' && rt.cfg.autoContinueWarning && (rt.s.guard ?? rt.cfg.coldGuard)) {
@@ -108,14 +111,19 @@ export function lifecycleHooks(on: On) {
         tell($, `Claude Code's ${after} auto-continue closes the cold guard's question before its ${wait}m wait: unanswered, a cold message is sent once you've been away from the terminal ${after}, unless Remote Control is on. To stop this notice: /cachebeat settings › Alerts › Auto-continue warning`)
       }
     }
-    await $.command.register({
-      name: 'cachebeat',
-      description: 'Keep the prompt cache warm while idle',
-      argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
-      immediate: true,
-    })
-    await $.tool.register(STATE)
-    await $.tool.register(SET)
+    try {
+      await $.command.register({
+        name: 'cachebeat',
+        description: 'Keep the prompt cache warm while idle',
+        argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
+        immediate: true,
+      })
+      await $.tool.register(STATE)
+      await $.tool.register(SET)
+    } catch (err) {
+      // a reload in the process ← left behind: no session is bound there, so nothing can be listed; beats run all the same
+      $.ui.log(`no command or tools here: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
+    }
     await pruneRecords($)
     return next(e)
   })

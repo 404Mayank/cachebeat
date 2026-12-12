@@ -20,6 +20,7 @@ const saved = atom({ plugin: 'cachebeat', key: 'saved' } as const, null as Saved
 const carried = { plugin: 'cachebeat', key: 'carried' } as const
 
 export async function save($: EngineInterface) {
+  if (!rt.isStarted) return // see Runtime.isStarted
   const copy = { ...rt.s }
   fireAndForget($, update($, saved, () => copy), 'save')
   fireAndForget($, carry($), 'carry')
@@ -181,10 +182,13 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
     : from
   const now = await $.clock.now()
   const isOver = was.keepUntil !== null && was.keepUntil <= now
+  // a turn already running here (a ← made mid-turn: Claude Code finishes the answer here at once) holds the snapshot a
+  // beat forks once it ends, and its requests read the cache: no pause, and no beats of the session left behind to read
+  const isTurn = rt.busy
   rt.s = {
     ...fresh, heldSince: rt.s.heldSince, enabled: was.enabled && !isOver, keepUntil: isOver ? null : was.keepUntil, beats: was.beats,
-    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked, paused: from.paused ?? MOVED,
-    warmModel: from.model,
+    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked,
+    paused: isTurn ? null : from.paused ?? MOVED, warmModel: from.model,
   }
   if (was.warm !== null) warmFrom(was.warm)
   if (was.turnAt !== null) {
@@ -193,7 +197,7 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
   }
   rt.offNote = was.enabled && isOver ? `beats are off: the keep-alive time ended at ${clockText(was.keepUntil!, now)}` : null
   // the process ← left behind beats on until this session's first turn, in its own record (moved.ts, `warmedBehind`)
-  rt.s.leftFrom = [...new Set([prior, from.id])]
+  rt.s.leftFrom = isTurn ? [] : [...new Set([prior, from.id])]
   keepAs(id)
   rt.lastKept = ''
   rt.lastCarried = ''
@@ -212,7 +216,8 @@ export async function sayMoved($: EngineInterface) {
   }
   const now = await $.clock.now()
   const until = rt.s.keepUntil === null ? '' : ` until ${clockText(rt.s.keepUntil, now)} (${keepLeft(rt.s.keepUntil, now)})`
-  tell($, `beats moved here with the conversation: on${until} · they resume after your next message, and until then the session it left beats it if still open${await cacheSaid($)}`)
+  const when = rt.busy ? 'they go on after this turn' : 'they resume after your next message, and until then the session it left beats it if still open'
+  tell($, `beats moved here with the conversation: on${until} · ${when}${await cacheSaid($)}`)
 }
 
 /** Whether the cache is likely still warm, as the resume and move lines say it: ` · cache likely warm for 3m more`, or ''. */
