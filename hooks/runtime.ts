@@ -100,7 +100,7 @@ export type Runtime = {
   isResumeUnsaid: boolean // a /resume paused beats, to be said once the resumed conversation is in place
   offNote: string | null // why a resumed conversation came back off when the one before was on, or its keep-alive time ran out
   lastCarried: string // what the conversation carries in its transcript, as last written, so a save writes only what changed
-  parked: string | null // the session ← moved this conversation to, where a turn has run since: this process beats it no more
+  parked: string | null // why this process beats this conversation no more: another process beats it (moved.ts, a debug line's words)
   // the move this process's transcript shows, ← to a session where no turn has run yet: this process beats on for it
   handedTo: { to: string; at: number } | null
   // what Claude has read, and the cold guard

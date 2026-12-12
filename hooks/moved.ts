@@ -125,13 +125,13 @@ export async function movedFrom($: EngineInterface, from: string, id: string): P
 
 /**
  * The move this conversation made to another session (← or /background) since this process took it: the last mark in
- * its transcript's end naming another id, written after `heldSince`. An older mark is another process's: this
+ * its transcript's end (`text`) naming another id, written after `heldSince`. An older mark is another process's: this
  * conversation was resumed after it moved, and is this session's again.
  */
-async function movedOn($: EngineInterface, path: string): Promise<Mark | null> {
+async function movedOn($: EngineInterface, text: string): Promise<Mark | null> {
   const id = await $.session.id()
   const since = rt.s.heldSince ?? 0
-  return marksIn(await transcriptEnd($, path)).filter(m => m.to !== id && m.at >= since).at(-1) ?? null
+  return marksIn(text).filter(m => m.to !== id && m.at >= since).at(-1) ?? null
 }
 
 /**
@@ -186,28 +186,32 @@ export async function standsDown($: EngineInterface) {
   if (rt.parked !== null) return true
   const own = await transcriptOf($)
   if (own === null) return false
-  // its own transcript is read until the move shows: no second move comes without a turn here first (`unpark`)
-  const mark = rt.handedTo ?? await movedOn($, own.path)
+  const text = await transcriptEnd($, own.path)
+  // the move is the first mark found: no second move comes without a turn here first (`unpark`)
+  const mark = rt.handedTo ?? await movedOn($, text)
   if (mark === null) return false
   if (rt.handedTo === null) $.ui.log(`this conversation moved to session ${mark.to}: beats go on here until a turn runs there`, { to: 'debug' })
   rt.handedTo = mark
+  // an answer in this session's own transcript since the move: no turn runs in this process (its session went with the
+  // conversation), so another one took the conversation up under this id (`claude --resume`) and beats it from its turn
+  if (answeredSince(text, mark.at)) return park($, `this conversation went on under this session's id in another process (a resume), which beats it now`)
   const now = await whereNow($, own.dir, mark)
-  if (now.why !== null) return park($, now.id, now.why)
+  if (now.why !== null) return park($, `this conversation moved to session ${now.id}, which ${now.why}`)
   const kept = await recordOf($, now.id)
-  if (kept && !kept.enabled) return park($, now.id, 'has beats off')
+  if (kept && !kept.enabled) return park($, `this conversation moved to session ${now.id}, which has beats off`)
   if (kept) rt.s.keepUntil = kept.keepUntil // set there since the move, as a command would here
   return false
 }
 
-/** Stands down for good: the conversation is `to`'s. */
-function park($: EngineInterface, to: string, why: string) {
-  rt.parked = to
+/** Stands down for good: the conversation is another process's, as `why` says (a debug line). */
+function park($: EngineInterface, why: string) {
+  rt.parked = why
   rt.handedTo = null
   rt.timer?.cancel()
   rt.timer = undefined
   rt.s.nextAt = null
   setPulse($, 'hidden')
-  $.ui.log(`this conversation moved to session ${to}, which ${why}: no beats here`, { to: 'debug' })
+  $.ui.log(`${why}: no beats here`, { to: 'debug' })
   return true
 }
 

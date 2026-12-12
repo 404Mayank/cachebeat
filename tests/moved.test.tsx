@@ -206,8 +206,17 @@ test('the session ← left behind beats on for the session the conversation went
   const waits = afters()
   await clock.advance(60 * M)
   expect(afters()).toBe(waits) // no timer left
-  // before each beat: its own transcript until the move shows, then only the end of B's
-  expect(fsReads.map(r => r.path)).toEqual([transcriptOf('s1'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('b'), transcriptOf('b')])
+  // before each beat: its own transcript, then once the move shows, the end of B's too
+  expect(fsReads.map(r => r.path)).toEqual([transcriptOf('s1'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('s1'), transcriptOf('b')])
+})
+
+test('the conversation resumed under this id in another process after the move (--resume): that one beats it, and this one stops', async ($: Engine, on: On) => {
+  const { clock, forks, logs, appendTo } = await leftAndMoved($, on)
+  appendTo('s1', userRow('s1', 'back'))
+  appendTo('s1', answerRow('s1', 5 * M)) // answered there: its own beats follow its turn
+  await clock.advance(10 * M)
+  expect(forks).toEqual([3 * M])
+  expect(logs.at(-1)).toBe('this conversation went on under this session\'s id in another process (a resume), which beats it now: no beats here')
 })
 
 test('the session left behind reads only the ends of the transcripts', async ($: Engine, on: On) => {
