@@ -100,10 +100,14 @@ export type Runtime = {
   isResumeUnsaid: boolean // a /resume paused beats, to be said once the resumed conversation is in place
   offNote: string | null // why a resumed conversation came back off when the one before was on, or its keep-alive time ran out
   lastCarried: string // what the conversation carries in its transcript, as last written, so a save writes only what changed
-  parked: string | null // the session ← moved this conversation to, where a turn has run since: this process beats it no more
+  parked: string | null // why this process beats this conversation no more: another process beats it (moved.ts, a debug line's words)
   // the move this process's transcript shows, ← to a session where no turn has run yet: this process beats on for it
   handedTo: { to: string; at: number } | null
   // what Claude has read, and the cold guard
+  // session.start has put this load's state in place: before it, nothing is saved. A process Claude Code starts for a
+  // conversation ← moved mid-turn runs that turn at once, and its hooks can come ahead of session.start: a save then
+  // would read to session.start as a reload's state, and the conversation would start as new
+  isStarted: boolean
   fullReads: Set<string> // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
   asking: Asking | null
 }
@@ -120,7 +124,7 @@ export const newRuntime = (): Runtime => ({
   timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, retryAt: null, lastFailure: null, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
-  fullReads: new Set(), asking: null,
+  isStarted: false, fullReads: new Set(), asking: null,
 })
 
 export const rt: Runtime = newRuntime()

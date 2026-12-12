@@ -7,7 +7,7 @@ import type { On } from 'claude-code'
 import { answeredSince, marksIn, TAIL_BYTES } from '../hooks/moved'
 import { clockText } from '../hooks/text'
 import {
-  answerRow, carriedBy, CHAT, cmd, continuedIn, costRow, jsonl, M, on2, PROJECT, setup, stateNow, step, submit, transcriptOf, turn, userRow,
+  answerRow, carriedBy, CHAT, cmd, CONFIG, continuedIn, costRow, jobOf, jsonl, liveAs, M, on2, PROJECT, setup, stateNow, step, submit, transcriptOf, turn, userRow,
 } from './harness'
 import type { World } from './harness'
 
@@ -99,6 +99,33 @@ test('a move whose mark is written just after the new session starts is still ta
   expect(logs).toEqual([MOVED_LINE])
 })
 
+// A ← made while Claude answers: Claude Code continues the conversation in a pre-warmed spare process, whose own turn
+// (`--reply-on-resume`, the answer cut short) starts before session.start has run there
+test('a ← made mid-turn: the turn the new process runs at once, before its start, does not hide the move', async ($: Engine, on: On) => {
+  const { start, clock, forks, logs, fsReads } = await setup($, on, { ...MOVED, isStartLeft: true })
+  await $.turn.start({ text: '', turnId: 'r' }) // Claude Code's reply on resume, raised ahead of session.start
+  await start()
+  expect(fsReads.map(r => r.path)).toContain(transcriptOf('a'))
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 120, beats: 2, paused: null })
+  await clock.advance(1000)
+  expect(logs).toEqual([`beats moved here with the conversation: on until ${clockText(2 * H, 0)} (2h left) · they go on after this turn · cache likely warm for 59m more`])
+  // the turn running here holds the conversation's snapshot once it ends: beats follow it, as after any turn
+  await step($, 'r', 0)
+  await $.turn.complete({ ...turn, turnId: 'r' })
+  await clock.advance(60 * M)
+  expect(forks.length).toBeGreaterThan(0)
+  expect((await stateNow($)).session.leftFrom).toBe(undefined)
+})
+
+test('a ← made mid-turn whose mark comes late is still taken over, the turn running', async ($: Engine, on: On) => {
+  const { clock, appendTo } = await setup($, on, { ...MOVED, files: COPIED.files })
+  await $.turn.start({ text: '', turnId: 'r' })
+  await clock.advance(700)
+  appendTo('a', continuedIn('a', 'b', 700))
+  await clock.advance(1300)
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 120, paused: null })
+})
+
 test('← twice with no message between: the conversation still names the first session, whose mark leads to the second', async ($: Engine, on: On) => {
   const files = {
     [transcriptOf('a')]: jsonl(userRow('a'), continuedIn('a', 'b'), costRow('a')),
@@ -179,8 +206,49 @@ test('the session ← left behind beats on for the session the conversation went
   const waits = afters()
   await clock.advance(60 * M)
   expect(afters()).toBe(waits) // no timer left
-  // before each beat: its own transcript until the move shows, then only the end of B's
-  expect(fsReads.map(r => r.path)).toEqual([transcriptOf('s1'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('b'), transcriptOf('b')])
+  // before each beat: its own transcript, then once the move shows, the end of B's too
+  expect(fsReads.map(r => r.path)).toEqual([transcriptOf('s1'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('s1'), transcriptOf('b'), transcriptOf('s1'), transcriptOf('b')])
+})
+
+test('the conversation resumed under this id in another process after the move (--resume): that one beats it, and this one stops', async ($: Engine, on: On) => {
+  const { clock, forks, logs, appendTo } = await leftAndMoved($, on)
+  appendTo('s1', userRow('s1', 'back'))
+  appendTo('s1', answerRow('s1', 5 * M)) // answered there: its own beats follow its turn
+  await clock.advance(10 * M)
+  expect(forks).toEqual([3 * M])
+  expect(logs.at(-1)).toBe('this conversation went on under this session\'s id in another process (a resume), which beats it now: no beats here')
+})
+
+test('the session the conversation went to closed before any turn there: the one left behind stops at its next beat', async ($: Engine, on: On) => {
+  const files = { ...LEFT.files, ...liveAs(7, 'b'), ...liveAs(8, 's1'), ...jobOf('b', 'working') }
+  const { clock, forks, logs, writeFile, removeFile, fsReads, lists } = await leftAndMoved($, on, { ...LEFT, files })
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+  // removed from the agents view (ctrl+x): its job stopped, and its process gone
+  writeFile(`${CONFIG}/jobs/b/state.json`, jobOf('b', 'stopped')[`${CONFIG}/jobs/b/state.json`]!)
+  removeFile(`${CONFIG}/sessions/7.json`)
+  await clock.advance(9 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+  expect(logs.at(-1)).toBe('this conversation moved to session b, which was closed: no beats here')
+  // only transcripts, the running sessions' files and the job's are read: never anything else of Claude Code's folder
+  const allowed = new RegExp(`^(${PROJECT}/[\\w-]+\\.jsonl|${CONFIG}/sessions/\\d+\\.json|${CONFIG}/jobs/[\\w-]{1,8}/state\\.json)$`)
+  expect(fsReads.map(r => r.path).filter(p => !allowed.test(p))).toEqual([])
+  expect(lists.every(p => p === `${CONFIG}/sessions`)).toBe(true)
+})
+
+test('a stopped job whose session a process holds again (claude --resume of it) is not closed: beats go on for it', async ($: Engine, on: On) => {
+  const files = { ...LEFT.files, ...liveAs(9, 'b'), ...jobOf('b', 'stopped') }
+  const { clock, forks } = await leftAndMoved($, on, { ...LEFT, files })
+  await clock.advance(6 * M)
+  expect(forks).toEqual([3 * M, 6 * M, 9 * M])
+})
+
+test('no turn where the conversation went, for two hours since the move: the session left behind stops beating for it', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, files: { ...LEFT.files, ...liveAs(7, 'b'), ...jobOf('b', 'working') } })
+  await cmd($, '8h')
+  await clock.advance(4 * 60 * M)
+  expect(forks.at(-1)).toBe(123 * M) // the last beat inside two hours from the move at 4m
+  expect(logs.at(-1)).toBe('this conversation moved to session b two hours ago, as long as the session left behind beats for it: no beats here')
 })
 
 test('the session left behind reads only the ends of the transcripts', async ($: Engine, on: On) => {
@@ -206,12 +274,12 @@ test('beats turned off in the session the conversation went to: the one left beh
 })
 
 test('the keep-alive time set in the session the conversation went to is the one the session left behind keeps', async ($: Engine, on: On) => {
-  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, stored: { 'session:b': { ...on2, keepUntil: 3 * H } } })
-  await cmd($, '2h') // this session's own: B's record has three
+  const { clock, forks, logs } = await leftAndMoved($, on, { ...LEFT, stored: { 'session:b': { ...on2, keepUntil: 100 * M } } })
+  await cmd($, '30m') // this session's own: B's record has 1h 40m, inside the two hours a hand-off lasts
   await clock.advance(4 * H)
-  expect(forks.at(-1)).toBeGreaterThanOrEqual(2 * H) // the cache, kept to its last hour, outlives B's time from there
+  expect(forks.at(-1)).toBeGreaterThan(33 * M) // past this session's own time; the cache, kept to its last hour, outlives B's time from there
   expect(logs.filter(l => l.startsWith('stopped'))).toHaveLength(1)
-  expect(logs.at(-1)).toBe(`stopped: kept warm until ${clockText(3 * H, 3 * H)}, as asked`)
+  expect(logs.at(-1)).toBe(`stopped: kept warm until ${clockText(100 * M, 100 * M)}, as asked`)
 })
 
 test('a keep-alive time cut short in the session the conversation went to ends the beats left behind then', async ($: Engine, on: On) => {
@@ -303,6 +371,22 @@ test('a message in the session left behind makes it beat again: only a later mov
   expect(forks).toEqual([6 * M, 9 * M])
 })
 
+test('a turn cut short by a ← in the session left behind ends with no session bound: its hooks still run, and beats go on for the moved one', async ($: Engine, on: On) => {
+  const { clock, forks, appendTo, unbind, start, carriedWrites, store } = await setup($, on, { ...LEFT, chat: CHAT, stored: { 'session:s1': on2 } })
+  await cmd($, 'on')
+  await $.turn.start({ text: 'write a lot', turnId: 't2' })
+  await step($, 't2', 0)
+  unbind() // the REPL went with the conversation: the messages and commands reject here from now
+  appendTo('s1', continuedIn('s1', 'b', 0))
+  await $.turn.complete({ ...turn, turnId: 't2', isAborted: true, reason: 'aborted' })
+  expect((carriedWrites.at(-1) as { value: { turns: number } }).value.turns).toBe(1) // the turn's end ran to its close
+  store.delete('prunedAt')
+  await start() // a reload of the module there: its commands can't be listed, and the rest of its start runs
+  expect(store.has('prunedAt')).toBe(true)
+  await clock.advance(6 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+})
+
 test('beating for the session moved to, the one left behind checks no rewind: its REPL, and the messages, are gone', async ($: Engine, on: On) => {
   const { clock, forks, rewind } = await leftAndMoved($, on, { ...LEFT, chat: CHAT, stored: { 'session:s1': on2 } })
   rewind(1) // the messages as the parked process lists them (live, it can't: no session is bound there)
@@ -337,6 +421,29 @@ test('the session moved to judges the cache by the beats of the session left beh
   const reads = gets.filter(k => k === 'session:a').length
   await submit($)
   expect(gets.filter(k => k === 'session:a').length).toBe(reads)
+})
+
+test('← again from a session ← brought the conversation to, closed and resumed between: the guard reads the first session\'s beats too', async ($: Engine, on: On) => {
+  // A → B (B's record names A), B closed and resumed, then ← to C: A beat on all along, for B, then for C
+  const files = { [transcriptOf('b')]: jsonl(userRow('b'), continuedIn('b', 'c'), costRow('b')) }
+  const recordB = { ...RECORD_A, beats: 2, warm: 0, leftFrom: ['a'] }
+  const { clock, questions, store, answers } = await setup($, on, { ...MOVED, id: 'c', carried: carriedBy('b', { keepUntil: 2 * H }), files, stored: { 'session:b': recordB }, contextTokens: 184_000 })
+  answers.push("Don't send") // were it asked
+  await clock.advance(70 * M)
+  store.set('session:a', { ...RECORD_A, at: 65 * M, beats: 23, warm: 65 * M })
+  expect((await submit($)).drop).toBe(undefined)
+  expect(questions).toEqual([])
+})
+
+test('a session ← brought the conversation to keeps in its record where it came from, for a resume or a later ← to read', async ($: Engine, on: On) => {
+  const { store, clock } = await setup($, on, MOVED)
+  await clock.advance(1000)
+  expect(store.get('session:b')).toMatchObject({ leftFrom: ['a'] })
+  // its first turn: its own beats from here, and nothing behind it to read
+  await $.turn.start({ text: 'back', turnId: 't' })
+  await step($, 't', 0)
+  await $.turn.complete(turn)
+  expect((store.get('session:b') as { leftFrom?: unknown }).leftFrom).toBe(undefined)
 })
 
 test('a reload in the session moved to still reads the beats of the session left behind', async ($: Engine, on: On) => {
