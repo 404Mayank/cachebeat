@@ -303,6 +303,13 @@ test('a message in the session left behind makes it beat again: only a later mov
   expect(forks).toEqual([6 * M, 9 * M])
 })
 
+test('beating for the session moved to, the one left behind checks no rewind: its REPL, and the messages, are gone', async ($: Engine, on: On) => {
+  const { clock, forks, rewind } = await leftAndMoved($, on, { ...LEFT, chat: CHAT, stored: { 'session:s1': on2 } })
+  rewind(1) // the messages as the parked process lists them (live, it can't: no session is bound there)
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M, 6 * M])
+})
+
 test('a message in the session left behind while it beats for the one moved to: the move is past, and beats go on here', async ($: Engine, on: On) => {
   const { clock, forks, appendTo } = await leftAndMoved($, on)
   await clock.advance(3 * M)
