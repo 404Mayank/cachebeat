@@ -1,4 +1,4 @@
-# Handoff: 0.12.0 shipped (2026-12-10); 0.12.1 built
+# Handoff: 0.12.1 shipped (2026-12-12)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -7,6 +7,16 @@
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.12.1 shipped (2026-12-12)
+
+- **Released:** [PR #20](https://github.com/404Mayank/cachebeat/pull/20), `main` fast-forwarded to `c59f874`, CI tagged `v0.12.1`. Floor raised to Claude Code 2.1.346. `main` merged back into `dev`.
+- **Release commits:** `86069ca` (the move/copy work and the 0.12.0 nits), `92e9a08` (the release test's four fixes: mid-turn ←, one process per conversation, the hand-off's end and 2h cap, the chain's cold guard), `c59f874` (the `/background` arrival line, footer width test).
+- **Tested on the exact commits:** move suite 11/11, full regression with both 1h flows and the 2h cap live (`92e9a08`); targeted ←, `/background`, killed-session and `/fork` checks 4/4 plus CI (`c59f874`). No open bugs.
+- **Not testable here:** the desktop app, Remote Control, a mouse click on a tab. The 60-column footer is blank under a dialog because Claude Code hides an inline pane while a dialog is up; nothing for cachebeat to change.
+- **Still a gap, by Claude Code's design:** after `/background` the old process exits, so nothing keeps the cache warm until the moved session's first message (a moved process can't fork before its first turn; `session.waitUntil` is headless-only). The arrival line says by when to send a message, and the README recommends `←`. Upstream: anthropics/claude-code#99920.
+- **How the release test was run, for next time:** testers' own context cache lasts 5 minutes, so they wait on ONE background command (an until-loop on the debug log with a deadline), never repeated sleeps; that and the account's 5-hour limit decided the pace. Seed Stop at usage 100 in test configs so the limit can't stop a test beat.
+- **Release notes:** this session type can't edit releases; the text is drafted in the session's scratch `relnotes-0.12.1.md` and was given to the user to paste.
 
 ## 0.12.0 shipped (2026-12-10)
 
