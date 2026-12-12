@@ -219,7 +219,7 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
 }
 
 /** The line a moved conversation starts with: beating goes on here, and for how long. Off, it says only why it came back off. */
-export async function sayMoved($: EngineInterface) {
+export async function sayMoved($: EngineInterface, isLeftGone = false) {
   const note = rt.offNote
   rt.offNote = null
   if (!rt.s.enabled) {
@@ -228,15 +228,19 @@ export async function sayMoved($: EngineInterface) {
   }
   const now = await $.clock.now()
   const until = rt.s.keepUntil === null ? '' : ` until ${clockText(rt.s.keepUntil, now)} (${keepLeft(rt.s.keepUntil, now)})`
-  const when = rt.busy ? 'they go on after this turn' : 'they resume after your next message, and until then the session it left beats it if still open'
-  tell($, `beats moved here with the conversation: on${until} · ${when}${await cacheSaid($)}`)
+  // the session ← left stays open and beats on; after /background it has ended, and nothing keeps the cache warm
+  const when = rt.busy ? 'they go on after this turn'
+    : isLeftGone ? 'they resume after your next message, and nothing keeps the cache warm until then'
+    : 'they resume after your next message, and until then the session it left beats it if still open'
+  tell($, `beats moved here with the conversation: on${until} · ${when}${await cacheSaid($, !rt.busy && isLeftGone)}`)
 }
 
 /** Whether the cache is likely still warm, as the resume and move lines say it: ` · cache likely warm for 3m more`, or ''. */
-async function cacheSaid($: EngineInterface) {
+async function cacheSaid($: EngineInterface, isUnkept = false) {
   await readTtl($)
   const view = viewOf(cacheFacts(null), await $.clock.now())
-  return view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more`
+  // with nothing beating, the clock time a message must come by: the cache's end
+  return view.state === 'warm' ? ` · cache likely warm for ${floored(view.expiresAt! - view.at)} more${isUnkept ? ` · send a message by ${clockText(view.expiresAt!, view.at)} to keep the cache warm` : ''}`
     : view.state === 'cold' ? ` · cache cold for ${floored(view.coldFor!)}`
     : view.lastWarm !== null ? ` · cache last read ${floored(view.at - view.lastWarm)} ago, its lifetime not known yet` : ''
 }

@@ -92,6 +92,30 @@ async function isClosed($: EngineInterface, config: string, id: string) {
   }
 }
 
+/**
+ * Whether the sessions the conversation came from are already gone: no running process holds any of them, as
+ * `sessions/<pid>.json` shows, while this session's own is there to show the folder reads right (`/background` ended the
+ * process; `←` leaves it as the agents view's host, whose file stays). Said in the moved session, before its first turn,
+ * of `rt.s.leftFrom`. Anything unread, or laid out otherwise, is no sign: false.
+ */
+export async function leftBehindGone($: EngineInterface) {
+  if (rt.s.leftFrom.length === 0) return false
+  try {
+    const own = await transcriptOf($)
+    const config = own && configOf(own.dir)
+    if (!config) return false
+    const live = new Set<string>()
+    for (const entry of await $.fs.list(`${config}sessions`)) {
+      if (entry.kind !== 'file' || !/^\d{1,10}\.json$/.test(entry.name)) continue
+      const file: unknown = JSON.parse(await $.fs.read(`${config}sessions${config.at(-1)}${entry.name}`))
+      if (isObject(file) && typeof file.sessionId === 'string') live.add(file.sessionId)
+    }
+    return live.has(await $.session.id()) && !rt.s.leftFrom.some(id => live.has(id))
+  } catch {
+    return false
+  }
+}
+
 /** Claude Code's folder from a transcript's (`<config>/projects/<project>/`), with its separator; null if laid out otherwise. */
 const configOf = (dir: string) => /^(.+[\\/])projects[\\/][^\\/]+[\\/]$/.exec(dir)?.[1] ?? null
 

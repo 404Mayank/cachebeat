@@ -55,6 +55,21 @@ test('/background, which ended the session before, is a move too: its record and
   expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 120 }) // the record is fresher than what the transcript carries
 })
 
+// /background ended the session it left: no process holds it, so nothing keeps the cache warm but a message
+const GONE_LINE = `beats moved here with the conversation: on until ${clockText(2 * H, 0)} (2h left) · they resume after your next message, and nothing keeps the cache warm until then · cache likely warm for 59m more · send a message by ${clockText(H, 0)} to keep the cache warm`
+
+test('a move that left no process behind (/background) says nothing keeps the cache warm, and by when to send a message', async ($: Engine, on: On) => {
+  const { clock, logs } = await setup($, on, { ...MOVED, files: { ...MOVED.files, ...liveAs(5, 'b'), ...liveAs(6, 's1') } })
+  await clock.advance(1000)
+  expect(logs).toEqual([GONE_LINE])
+})
+
+test('a move whose left-behind session is still running (←) keeps its line: that session beats until a turn runs here', async ($: Engine, on: On) => {
+  const { clock, logs } = await setup($, on, { ...MOVED, files: { ...MOVED.files, ...liveAs(5, 'b'), ...liveAs(7, 'a') } })
+  await clock.advance(1000)
+  expect(logs).toEqual([MOVED_LINE])
+})
+
 test('a moved conversation whose keep-alive time ran out comes back off, and says so', async ($: Engine, on: On) => {
   const { clock, forks, logs } = await setup($, on, { ...MOVED, stored: { 'session:a': { ...RECORD_A, keepUntil: -M } } })
   expect((await stateNow($)).session.enabled).toBe(false)
