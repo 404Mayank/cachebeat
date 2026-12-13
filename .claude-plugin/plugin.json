@@ -10,6 +10,7 @@
   "privacyPolicyUrl": "https://github.com/404Mayank/cachebeat#privacy",
   "termsOfServiceUrl": "https://github.com/404Mayank/cachebeat#disclaimer",
   "license": "MIT",
+  "engines": { "claude-code": ">=2.1.346" },
   "icon": "./assets/logo/logo-square.png",
   "keywords": ["claude-code-mod", "prompt-cache", "prompt-caching", "cache-warmer", "keepalive", "cost-saving", "token-usage", "token-optimization", "usage", "idle", "heartbeat", "mod", "terminal", "productivity"],
   "types": "./types/index.d.ts"
