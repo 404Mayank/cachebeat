@@ -127,7 +127,9 @@ jobs:
           name=$(jq -r .name .claude-plugin/plugin.json)
           version=$(jq -r .version .claude-plugin/plugin.json)
           # <name>--v<version>, as `claude plugin tag` spells it: the tags Claude Code walks back through to find the newest
-          # release whose engines range fits an older build. Releases before 0.12.2 were tagged v<version>
+          # release whose engines range fits an older build. Releases before 0.12.2 were tagged v<version>, and carry no
+          # engines range, so Claude Code takes any of them tagged <name>--v<version> as fitting every build: only 0.11.2,
+          # the newest that loads on Claude Code 2.1.332, is tagged that way too. Don't tag another release before 0.12.2
           tag="$name--v$version"
           # by the tag, not the release: a tag left without a release would make the release point at the old commit
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
