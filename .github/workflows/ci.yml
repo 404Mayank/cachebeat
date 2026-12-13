@@ -23,10 +23,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - id: read
-        # The README's badge names the oldest Claude Code the plugin supports: the one place to change it.
+        # plugin.json's engines range names the oldest Claude Code the plugin supports: the one place to change it.
+        # Claude Code reads it to keep an older build off a release it can't load; the README's badge has to agree
         run: |
-          floor=$(sed -n 's/.*Claude_Code-\([0-9][0-9.]*\)%2B.*/\1/p' README.md | head -n 1)
-          test -n "$floor"
+          range=$(jq -r '.engines["claude-code"] // empty' .claude-plugin/plugin.json)
+          floor=$(printf '%s' "$range" | sed -n 's/^>=\([0-9][0-9.]*\)$/\1/p')
+          if [ -z "$floor" ]; then
+            echo "plugin.json needs engines[\"claude-code\"] as \">=<version>\" (it has: ${range:-none})"
+            exit 1
+          fi
+          badge=$(sed -n 's/.*Claude_Code-\([0-9][0-9.]*\)%2B.*/\1/p' README.md | head -n 1)
+          if [ "$badge" != "$floor" ]; then
+            echo "The README's badge says Claude Code ${badge:-none}+, plugin.json's engines range >=$floor"
+            exit 1
+          fi
           echo "claude=[\"$floor\",\"latest\"]" >> "$GITHUB_OUTPUT"
 
   check:
@@ -114,16 +124,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          name=$(jq -r .name .claude-plugin/plugin.json)
           version=$(jq -r .version .claude-plugin/plugin.json)
-          tag="v$version"
+          # <name>--v<version>, as `claude plugin tag` spells it: the tags Claude Code walks back through to find the newest
+          # release whose engines range fits an older build. Releases before 0.12.2 were tagged v<version>
+          tag="$name--v$version"
           # by the tag, not the release: a tag left without a release would make the release point at the old commit
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
             echo "$tag is already tagged"
             exit 0
           fi
-          latest=$(git tag --list 'v*' | sed 's/^v//' | sort -V | tail -n 1)
+          latest=$(git tag --list "$name--v*" 'v*' | sed "s/^$name--//; s/^v//" | sort -V | tail -n 1)
           if [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-            echo "$tag is below the latest release, v$latest: not released"
+            echo "$tag is below the latest release, $latest: not released"
             exit 1
           fi
           gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes
