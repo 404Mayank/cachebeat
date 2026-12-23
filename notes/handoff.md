@@ -8,6 +8,13 @@
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
+## 0.12.4: the review of 0.12.3 (built, not shipped, 2026-12-23)
+
+- **Where:** branch `dev-0.12.4` (off `dev`: the plugin commit, then this note) and the release branch `v0.12.4` off `main` with a draft PR. Not merged; `dev` isn't moved yet.
+- **What:** the three findings of the review of PR #22: a 429 with no usage window at 100% is retried as `overloaded` is, then waits; the say-once check compares the limit's kind and reset, not its text; the Status Usage row reads `beats stop at 90%, wait at 100%`. Floor raised to 2.1.357 (the cloud session's `claude --version`).
+- **Checked:** `tsc` 7.0.2 against 2.1.353's declarations (the only ones at hand): only the three `e.questions` errors those older declarations give on `dev` too. `claude plugin test` couldn't run in the cloud session (hooks modules are off there by policy), so the suite is CI's on the PR.
+- **Next:** once CI passes and the user says yes, release steps 5 to 7; then fast-forward `dev` to `dev-0.12.4` (or merge it) before merging `main` back.
+
 ## 0.12.3 shipped (2026-12-24)
 
 - **Released:** [PR #22](https://github.com/404Mayank/cachebeat/pull/22), `main` fast-forwarded to `54757c8`, CI tagged `cachebeat--v0.12.3`. `main` merged back into `dev`.
