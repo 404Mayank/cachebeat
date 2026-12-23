@@ -85,6 +85,7 @@ export type Runtime = {
   beating: boolean
   beatClaimed: boolean // a beat has entered and not yet been answered: the guard's claim, made before its first await
   retries: number // the failed beats in a row since the cache was last read or written
+  limitSaid: string | null // the used-up limit last told, until a beat is answered: not told again after each message usage credits pay for
   retryAt: number | null // when a failed beat is tried again, which every schedule() keeps to until the cache is read or written
   lastFailure: string | null // the last failed beat's error, said if the cache lapses while beats keep failing
   isFaultSaid: boolean // a step check that threw was said once: said again only after a beat or a turn goes through
@@ -121,7 +122,7 @@ export const newRuntime = (): Runtime => ({
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
   busy: false, turnId: '', stepping: false, isFirstStep: false, isTurnWarmed: false, cached: 0, resent: false, plainFirst: false, beatsSince: 0,
   ttl: '1h', isTtlSet: false, isTtlKnown: false, promptCache: null, isCloud: false,
-  timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, retryAt: null, lastFailure: null, isFaultSaid: false,
+  timer: undefined, scheduling: 0, isCovered: false, beating: false, beatClaimed: false, retries: 0, limitSaid: null, retryAt: null, lastFailure: null, isFaultSaid: false,
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
@@ -151,6 +152,7 @@ export const COLD = 'the cache went cold'
 export const REWOUND = 'the conversation was rewound'
 export const REFUSED = 'the API refused the beat'
 export const FAILING = 'beats kept failing'
+export const LIMITED = 'a usage or rate limit was reached'
 // nothing of a resumed conversation is cached in this process, and Claude Code may warn it's uncached before the next
 // message re-reads it: a beat would pay for that re-read before the user chose to
 export const RESUMED = 'this conversation was resumed'

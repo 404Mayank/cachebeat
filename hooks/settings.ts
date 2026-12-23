@@ -375,7 +375,7 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => parsePercent.text(Number(v)),
-        help: 'Beating stops once any of your usage limits reaches this.',
+        help: 'Beating stops once any of your usage limits reaches this. Once one is used up, beats wait for your next message instead.',
         custom: { placeholder: 'e.g. 85%', parse: parsePercent },
       },
       { key: 'skipSmall', label: 'Skip small chats', values: [false, true], fmt: onOff, help: "Doesn't beat chats smaller than the size below." },

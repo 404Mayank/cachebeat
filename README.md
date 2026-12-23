@@ -9,7 +9,7 @@
 ![cachebeat keeping an idle session's cache warm: /cachebeat 3h, two beats land on their own while you're away, and the next message picks up warm](assets/demo.gif)
 
 [![CI](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml/badge.svg)](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml)
-[![Claude Code 2.1.346+](https://img.shields.io/badge/Claude_Code-2.1.346%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
+[![Claude Code 2.1.355+](https://img.shields.io/badge/Claude_Code-2.1.355%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Listed on ClaudePluginHub](https://www.claudepluginhub.com/badge/404mayank-cachebeat)](https://www.claudepluginhub.com/plugins/404mayank-cachebeat?ref=badge)
 
@@ -44,7 +44,7 @@ You come back from lunch, type your next message, and it picks up right where yo
 
 ## Requirements
 
-- **Claude Code 2.1.346 or later.** Check your version with `claude --version` and update with `claude update`.
+- **Claude Code 2.1.355 or later.** Check your version with `claude --version` and update with `claude update`.
 - **Claude Code in the terminal**, which cachebeat is built for. In the Claude desktop app, beating works the same: the turn line sits above the prompt, and the settings menu opens beside the chat. The wider heart animations and the menu's keyboard controls are rougher there, so you can just ask Claude to change settings for you. Nothing is drawn in `claude -p`.
 
 ## Install
@@ -175,7 +175,7 @@ Every answer starts with the words it understood (`until 5pm → …`), since th
   ⏸ manual mode on · ⠀(♥)⠀ ×3
 ```
 
-**The Status page** is the first tab of the menu, and `/cachebeat` opens it. It shows this session as it stands, with buttons under it to turn beating on or off, keep the cache warm for 30 minutes, an hour, 2 or 4 hours, or beat now: whether the cache is warm or cold, with its lifetime, when it was last read and how long it has left, or how long it has been cold, or that the model changed since; the conversation's size in tokens; whether this session beats, when the next beat is due and at what interval; the beats so far and what the last one read and wrote; the cold guard; your usage limits, when Claude Code reports them, and where beats stop; and when you last sent a message; after a miss, the cause Claude Code gave it (expired, evicted by the server, or a change to the prompt). It updates each minute while it is open. Warm or cold is judged by the time since the cache was last read, and the model it was read on; only the next request confirms it.
+**The Status page** is the first tab of the menu, and `/cachebeat` opens it. It shows this session as it stands, with buttons under it to turn beating on or off, keep the cache warm for 30 minutes, an hour, 2 or 4 hours, or beat now: whether the cache is warm or cold, with its lifetime, when it was last read and how long it has left, or how long it has been cold, or that the model changed since; the conversation's size in tokens; whether this session beats, when the next beat is due and at what interval; the beats so far and what the last one read and wrote; the cold guard; your usage limits, when Claude Code reports them, and where beats stop or wait; and when you last sent a message; after a miss, the cause Claude Code gave it (expired, evicted by the server, or a change to the prompt). It updates each minute while it is open. Warm or cold is judged by the time since the cache was last read, and the model it was read on; only the next request confirms it.
 
 **The Stats page** is the second tab, and `/cachebeat stats` opens it. It adds up what beats cost and what they saved, for today, the last 7 and 30 days, and this session, across every session on your machine (in a narrow menu, the last 30 days and this session first):
 
@@ -237,7 +237,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 | Stop when idle for | Stops beating after this many hours without a message from you (**Beat after idle** is the minutes before each beat). A session with a keep-alive time (`/cachebeat 2h`) keeps to that instead | 8 hours |
 | If cache goes cold | If the cache goes cold before a beat reaches it (say, your computer slept): start beating again on your next message, or stop. Two beats in a row that find the cache gone: wait for your next message, or stop | wait for your next message |
 | Cold guard | Asks before a message goes to a cache that has gone cold (or, after `/model`, to a model with none of the chat), with how long it's been cold, the cause Claude Code gave the last miss, and how many tokens sending caches again. It names cachebeat and the time it acts by itself. With beating off, **Send and keep warm** sends and turns beating on here. Don't send puts your message back in the prompt; text typed under the question goes in with it. **chats from** is the smallest chat it asks about; **if unanswered** doesn't send (the question closes after 5 minutes, and incoming messages wait meanwhile) or sends after a few minutes; Claude Code's own question auto-continue (`askUserQuestionTimeout`), when shorter, can act first while you're away, except under Remote Control. **after /model** asks after a switch Claude Code itself didn't ask about | on, from 20k tokens, don't send, after /model on |
-| Stop at usage | Stops once any of your usage limits reaches this percentage | 90% |
+| Stop at usage | Stops once any of your usage limits reaches this percentage. Once one is used up, beats wait for your next message instead | 90% |
 | Skip small chats | Skips beating chats under a minimum size | off, 20k tokens |
 
 With **Skip small chats** on, cachebeat tells you up front when a chat is under your minimum, once in the log and in the turn line: `♡ beats skip · this chat is 38k tokens, under your 50k minimum`. It starts beating as soon as the chat grows past the minimum.
@@ -306,12 +306,14 @@ cachebeat turns itself off for the session when:
 
 - you haven't sent a message for longer than **Stop when idle for** (a session with a keep-alive time doesn't stop for this)
 - its keep-alive time is up: it kept the cache warm as long as you asked
-- a usage limit reaches **Stop at usage**
-- the API rate-limits it, or refuses it for your account (sign-in, billing and the like)
+- a usage limit reaches **Stop at usage** without being used up
+- the API refuses it for your account (sign-in, billing and the like)
 - there's no conversation yet to keep warm
 - a beat finds the cache already gone, and the interval you set yourself is longer than the cache lasts: set a shorter one or use auto. When cachebeat knows how long your cache lasts, it stops before sending that beat, so it costs nothing
 
 If the cache goes cold before a beat reaches it, as when your computer sleeps, cachebeat waits and starts beating again on your next message. Set **If cache goes cold** to stop to have it turn off instead.
+
+When a usage limit is used up, or the API rate-limits a beat, beats wait, and start again after the first message answered once the limit has reset: `beats wait for your next message: five-hour usage limit reached, resets 12:50 AM`. The limit and its reset time are named when Claude Code reports them. A keep-alive time keeps counting down meanwhile.
 
 A beat that fails the way Claude Code retries its own requests (no response, an overloaded or failing server, a timeout) is tried again a minute later, or sooner if the cache would lapse before then, up to three times; after that, beats wait for your next message. If the cache lapses while the API keeps failing, cachebeat says the failure was why. One the API refuses as a bad request waits for your next message too, which sends a new one.
 
@@ -320,7 +322,7 @@ It tells you why, the way you chose under **Alerts**, with the cause when Claude
 ## Good to know
 
 - Don't run another keep-warm plugin beside cachebeat. Two sets of beats and two cold guards in one session behave unpredictably.
-- A keep-alive time counts from the command, and your messages don't extend it. Beats come only while the cache would otherwise go cold before the time is up, so the last one can come well before the end. A running turn finishes first, then the session turns off. A usage limit or an API error still stops it early.
+- A keep-alive time counts from the command, and your messages don't extend it. Beats come only while the cache would otherwise go cold before the time is up, so the last one can come well before the end. A running turn finishes first, then the session turns off. **Stop at usage** set below 100%, or an API error that won't clear, still stops it early.
 - Sending a message restarts the countdown, and so does each request Claude makes during a turn. A turn gets a beat once it has gone quiet for a whole interval, counted from its last request. A conversation's first turn gets none.
 - The countdown runs from when a request was sent, not from when its answer ended, since that's when the cache's lifetime starts. So a long answer brings the next beat sooner, and one that streams for longer than the cache lasts leaves it cold.
 - After `/compact`, after `/rewind`, and after `/model` unless **After /model** is set to warm the new model, beats wait for your next message: there's no cache for it yet.

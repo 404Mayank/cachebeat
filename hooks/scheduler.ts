@@ -174,7 +174,7 @@ export async function scheduleRetry($: EngineInterface): Promise<'armed' | 'laps
   return 'armed'
 }
 
-/** Beats wait for the next message, whose turn will cache what a beat would have to write: says why, once. */
+/** Beats wait for the next message, whose turn caches what a beat would have to write, or shows the API answers again: says why, once. */
 export async function pause($: EngineInterface, why: string, said: string) {
   if (rt.s.enabled && rt.s.paused !== why) tell($, `beats wait for your next message: ${said}`)
   rt.s.paused = why
