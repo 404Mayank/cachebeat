@@ -2,9 +2,12 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
+import { fullWindow } from '../hooks/beat'
+import { LIMITED } from '../hooks/runtime'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
-import { cmd, draw, HINT, M, ok, OPUS, row, said, setup, stateNow, stored, SWITCH, turn, usage } from './harness'
+import { clockText } from '../hooks/text'
+import { cmd, draw, HINT, M, ok, OPUS, row, said, setup, stateNow, step, stored, SWITCH, turn, usage } from './harness'
 import type { World } from './harness'
 
 test('off by default: no beats', async ($: Engine, on: On) => {
@@ -239,14 +242,14 @@ test('a beat can log and toast both, closing row or not', async ($: Engine, on: 
   expect(toasts).toEqual(['♥ kept warm · 90k read, 0 written'])
 })
 
-test('a used-up usage limit stops beating without forking, and a stop can log and toast both', async ($: Engine, on: On) => {
-  const { clock, forks, logs, toasts } = await setup($, on, { percentUsed: 100, settings: { onStop: 'both', stopAtUsage: 100 } })
+test('a usage limit past Stop at usage stops beating without forking, and a stop can log and toast both', async ($: Engine, on: On) => {
+  const { clock, forks, logs, toasts } = await setup($, on, { percentUsed: 99, settings: { onStop: 'both', stopAtUsage: 95 } })
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(IDLE)
   expect(forks).toEqual([])
-  expect(logs).toEqual(['stopped: five-hour usage limit reached'])
-  expect(toasts).toEqual(['cachebeat stopped: five-hour usage limit reached'])
+  expect(logs).toEqual(['stopped: five-hour usage at 99%, past 95%'])
+  expect(toasts).toEqual(['cachebeat stopped: five-hour usage at 99%, past 95%'])
   expect((await stateNow($)).session.enabled).toBe(false)
 })
 
@@ -397,16 +400,214 @@ test('the chat\'s size counts the last reply, which a beat reads too', async ($:
   expect(logs).toEqual(['beats will skip: this chat is 49k tokens, under your 50k minimum'])
 })
 
-test('stops on a rate limit', async ($: Engine, on: On) => {
-  const err = { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit', usage: usage(0, 0) }
-  const { clock, forks, logs } = await setup($, on, { fork: [err] })
+const LIMIT = { isAnswered: false, reason: 'api-error', status: 429, error: 'rate_limit', usage: usage(0, 0) }
+const at = (ms: number) => new Date(ms).toISOString()
+const refusedTurn = { ...turn, usage: undefined } // the API refused its request: nothing read, nothing cached
+
+test('a rate-limited beat is not retried: beats wait for the next turn the API answers', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { fork: [LIMIT, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(2 * IDLE)
+  expect(forks).toEqual([IDLE])
+  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat'])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
+  // a message the limit refuses too starts nothing
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await $.turn.complete(refusedTurn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE, 4 * IDLE])
+  expect((await stateNow($)).session.paused).toBe(null)
+  expect(logs.filter(l => l.startsWith('beats wait'))).toHaveLength(1) // said once
+})
+
+test('a rate-limited beat names the limit and its reset, once the figures show it used up', async ($: Engine, on: On) => {
+  const world: World = { fork: [LIMIT], percentUsed: 97, resetsAt: at(2 * IDLE), settings: { stopAtUsage: 100 }, during: async () => { world.percentUsed = 100 } }
+  const { clock, logs } = await setup($, on, world)
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(IDLE)
-  expect(logs.at(-1)).toBe('stopped: rate limited')
+  expect(logs).toEqual([`beats wait for your next message: five-hour usage limit reached, resets ${clockText(2 * IDLE, IDLE)}`])
+})
+
+test('a used-up limit keeps the keep-alive time, which still ends at its time', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { fork: [LIMIT, ok] })
+  await $.turn.complete(turn)
+  await cmd($, '4h')
+  await clock.advance(IDLE)
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED, keepAliveMinutesLeft: 190 })
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE, 2 * IDLE])
+  await clock.advance(4 * 60 * M)
+  expect(logs.at(-1)).toMatch(/^stopped: .*as asked$/)
   expect((await stateNow($)).session.enabled).toBe(false)
+})
+
+test('with Stop at usage at 100%, a used-up limit makes beats wait without forking, and the next turn after its reset starts them', async ($: Engine, on: On) => {
+  const world: World = { percentUsed: 100, resetsAt: at(2 * IDLE), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100, onStop: 'both' } }
+  const { clock, forks, logs, toasts } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([])
+  expect(logs).toEqual([`beats wait for your next message: five-hour usage limit reached, resets ${clockText(2 * IDLE, IDLE)}`])
+  expect(toasts).toEqual([]) // told as Notices says: nothing stopped
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
   await clock.advance(2 * IDLE)
-  expect(forks).toEqual([IDLE]) // not retried
+  world.percentUsed = 3
+  world.resetsAt = at(10 * IDLE)
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([4 * IDLE])
+})
+
+test('a used-up limit makes beats wait whatever Stop at usage says, and keeps the keep-alive time; past the cutoff but short of it, they stop', async ($: Engine, on: On) => {
+  // figures at 88%, then the user's own message is refused, which brings them to 100%
+  const world: World = { percentUsed: 88, resetsAt: at(5 * IDLE), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 90 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await $.turn.complete(turn)
+  await cmd($, '4h')
+  world.percentUsed = 100
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await $.turn.complete(refusedTurn)
+  await clock.advance(IDLE)
+  expect(logs).toEqual([`beats wait for your next message: five-hour usage limit reached, resets ${clockText(5 * IDLE, IDLE)}`])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED, keepAliveMinutesLeft: 190 })
+  expect(await cmd($, 'now')).toContain('beats wait for your next message: five-hour usage limit reached') // asked for before the reset: still on
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, keepAliveMinutesLeft: 190 })
+  expect(forks).toEqual([])
+  world.percentUsed = 95
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs.at(-1)).toBe('stopped: five-hour usage at 95%, past 90%')
+})
+
+test('a rate-limited beat names no limit that is short of used up', async ($: Engine, on: On) => {
+  const world: World = { fork: [LIMIT], percentUsed: 80, during: async () => { world.percentUsed = 95 } }
+  const { clock, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat'])
+})
+
+test('a turn answered while a rate-limited beat was on its way keeps beats going', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, {
+    fork: [LIMIT, ok], settings: { interval: 20 },
+    during: async n => {
+      if (n > 1) return
+      await clock.advance(1 * M)
+      await $.turn.start({ text: 'hi', turnId: 't2' })
+      await step($, 't2', 0)
+      await $.turn.complete({ ...turn, turnId: 't2' })
+    },
+  })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(20 * M)
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: null })
+  await clock.advance(20 * M)
+  expect(forks).toEqual([20 * M, 41 * M])
+  expect(logs.some(l => l.startsWith('beats wait'))).toBe(false)
+})
+
+test('on usage credits a used-up limit is said once, not after every message, and again once beats have gone through', async ($: Engine, on: On) => {
+  const world: World = { percentUsed: 100, resetsAt: at(20 * IDLE), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  for (let i = 0; i < 3; i++) {
+    await $.turn.complete(turn)
+    await clock.advance(IDLE)
+    expect((await stateNow($)).session.paused).toBe(LIMITED)
+  }
+  expect(forks).toEqual([])
+  expect(logs).toHaveLength(1)
+  world.percentUsed = 10
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toHaveLength(1)
+  world.percentUsed = 100
+  await clock.advance(IDLE)
+  expect(logs.filter(l => l.startsWith('beats wait'))).toHaveLength(2)
+})
+
+test('a limit whose reset has passed since the last answer holds no beat back', async ($: Engine, on: On) => {
+  for (const stopAtUsage of [90, 100]) {
+    expect(fullWindow([{ kind: 'five_hour', percentUsed: 100, resetsAt: at(10 * M) }], stopAtUsage, 10 * M)).toBe(undefined)
+  }
+  const { clock, forks, logs } = await setup($, on, { percentUsed: 100, resetsAt: at(IDLE - M), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(forks).toEqual([IDLE])
+  expect(logs).toEqual(['♥ kept warm · 90k read, 0 written'])
+})
+
+test('of several limits used up, the last to reset is named', () => {
+  const five = { kind: 'five_hour', percentUsed: 100, resetsAt: at(60 * M) }
+  const seven = { kind: 'seven_day', percentUsed: 100, resetsAt: at(600 * M) }
+  expect(fullWindow([five, seven], 100, 0)).toBe(seven)
+  expect(fullWindow([seven, five], 100, 0)).toBe(seven)
+  expect(fullWindow([five, { ...seven, percentUsed: 91 }], 100, 0)).toBe(five)
+  expect(fullWindow([{ kind: 'five_hour', percentUsed: 100 }], 100, 0)?.kind).toBe('five_hour') // no reset reported
+})
+
+test('/cachebeat now after a limit starts beats again when it finds the cache gone too', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { fork: [LIMIT, { ...ok, usage: usage(0, 90_000) }, ok], settings: { interval: 20 } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await $.turn.complete(turn)
+  await clock.advance(30 * M)
+  await cmd($, 'now')
+  expect(logs.at(-1)).toContain('beats go on')
+  expect((await stateNow($)).session.paused).toBe(null)
+  await clock.advance(20 * M)
+  expect(forks).toEqual([20 * M, 30 * M, 50 * M])
+})
+
+test('a used-up limit leaves a pause for another reason in place', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { interval: 20 } }
+  const { clock, talk, rewind } = await setup($, on, world)
+  await cmd($, 'on')
+  talk('one')
+  await $.turn.complete(turn)
+  rewind(2)
+  await clock.advance(20 * M)
+  const { paused } = (await stateNow($)).session
+  expect(paused).toBe('the conversation was rewound')
+  world.percentUsed = 100 // met before the rewind is looked for
+  expect(await cmd($, 'now')).toContain('five-hour usage limit reached')
+  expect((await stateNow($)).session.paused).toBe(paused)
+})
+
+test('/cachebeat now that the API answers after a limit starts beats again; while off, a used-up limit pauses nothing', async ($: Engine, on: On) => {
+  const world: World = { fork: [LIMIT, ok], settings: { interval: 20, stopAtUsage: 100 } }
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(30 * M)
+  expect((await stateNow($)).session.paused).toBe(LIMITED)
+  expect(await cmd($, 'now')).toContain('♥ kept warm')
+  expect((await stateNow($)).session.paused).toBe(null)
+  await clock.advance(20 * M)
+  expect(forks).toEqual([20 * M, 30 * M, 50 * M])
+  await cmd($, 'off')
+  world.percentUsed = 100
+  expect(await cmd($, 'now')).toContain('five-hour usage limit reached; no beat sent')
+  expect((await stateNow($)).session).toMatchObject({ enabled: false, paused: null })
+})
+
+test('a beat asked for while off that the API rate-limits says so, and pauses nothing', async ($: Engine, on: On) => {
+  await setup($, on, { fork: [LIMIT] })
+  await $.turn.complete(turn)
+  expect(await cmd($, 'now')).toBe('the API rate-limited the beat')
+  expect((await stateNow($)).session).toMatchObject({ enabled: false, paused: null })
 })
 
 test('a beat with nothing to fork stops beating', async ($: Engine, on: On) => {

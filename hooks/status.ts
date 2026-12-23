@@ -91,7 +91,7 @@ export function statusRows(f: StatusFacts): { label: string; value: string }[] {
     { label: 'Beating', value: beatingRow(f.session) },
     { label: 'Size', value: sizeRow(f.cache) },
     { label: 'Cold guard', value: guardRow(f) },
-    ...(limits.length ? [{ label: 'Usage', value: `${limits.map(l => `${usageName(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')} · beats stop at ${f.stopAtUsage}%` }] : []),
+    ...(limits.length ? [{ label: 'Usage', value: `${limits.map(l => `${usageName(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')} · beats ${f.stopAtUsage < 100 ? 'stop' : 'wait'} at ${f.stopAtUsage}%` }] : []),
     { label: 'This session', value: sessionRow(f.session) },
     { label: 'Last message', value: f.lastMessageMinutesAgo === null ? 'none yet' : `${span(f.lastMessageMinutesAgo)} ago` },
   ]

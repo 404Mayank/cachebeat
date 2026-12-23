@@ -1,17 +1,17 @@
 // One beat: the checks before it, the fork that re-reads the cache, and what its answer means for the beats after it.
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, SessionRateLimit } from 'claude-code'
 import type { Ttl } from '../types'
 import { missCauseText, TTL_MS, viewOf } from './cache'
 import { AUTO, floored, fmt, tokens } from './settings'
 import { sameModel } from './prices'
-import { COLD, FAILING, FIRST_TURN, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
+import { COLD, FAILING, FIRST_TURN, LIMITED, MIN, MISSED, MODEL_CHANGED, OUT_OF_REACH, REFUSED, REWOUND, rt, UNREACHED } from './runtime'
 import { usageName } from './status'
 import { beatAdd } from './stats'
 import { announce, logs, tell, toasts } from './alerts'
 import { standsDown } from './moved'
 import { countDay, save } from './records'
 import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
-import { firstOrNext } from './text'
+import { clockText, firstOrNext } from './text'
 import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
 
@@ -119,6 +119,32 @@ async function retryAfterThrow($: EngineInterface) {
   } catch { /* schedule() armed a retry of its own */ }
 }
 
+/** When a window resets; Infinity when not reported. */
+const resetOf = (l: SessionRateLimit) => (l.resetsAt === undefined ? Infinity : Date.parse(l.resetsAt))
+
+/**
+ * The usage window at `percent` or more, the last to reset when several are. The figures are the session's last
+ * response's, however long ago: a window past its reset has begun again, its use unknown until the next answer.
+ */
+export function fullWindow(limits: readonly SessionRateLimit[], percent: number, now: number) {
+  return limits.filter(l => l.percentUsed >= percent && resetOf(l) > now)
+    .reduce<SessionRateLimit | undefined>((last, l) => (last === undefined || resetOf(l) > resetOf(last) ? l : last), undefined)
+}
+
+const usedUpText = (l: SessionRateLimit, now: number) =>
+  `${usageName(l.kind)} usage limit reached${l.resetsAt === undefined ? '' : `, resets ${clockText(resetOf(l), now)}`}`
+
+/**
+ * A limit is used up: beats wait for the next message the API answers. On usage credits every message is answered, and
+ * the next beat finds the limit still used up: said once, until a beat is answered. A pause for another reason outlasts the limit's.
+ */
+async function holdForLimit($: EngineInterface, said: string) {
+  if (rt.s.paused === null && rt.limitSaid === said) rt.s.paused = LIMITED
+  rt.limitSaid = said
+  if (rt.s.paused === null || rt.s.paused === LIMITED) await pause($, LIMITED, said)
+  return `beats wait for your next message: ${said}`
+}
+
 /** A beat that holds the claim: `release` ends it. */
 async function beatChecked($: EngineInterface, release: () => void): Promise<string> {
   const now = await $.clock.now()
@@ -157,11 +183,11 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     return `beats wait for your next message: ${said}`
   }
   const { rateLimits } = await $.session.usage()
-  const full = rateLimits.find(l => l.percentUsed >= rt.cfg.stopAtUsage)
-  if (full) {
-    const kind = usageName(full.kind)
-    return end(rt.cfg.stopAtUsage >= 100 ? `${kind} usage limit reached` : `${kind} usage at ${full.percentUsed}%, past ${rt.cfg.stopAtUsage}%`)
-  }
+  // a limit used up comes back at its reset, whatever the cutoff: beats wait. Short of that, the cutoff the user chose stops them
+  const used = fullWindow(rateLimits, 100, now)
+  if (used) return rt.s.enabled ? holdForLimit($, usedUpText(used, now)) : `${usedUpText(used, now)}; no beat sent`
+  const past = fullWindow(rateLimits, rt.cfg.stopAtUsage, now)
+  if (past) return end(`${usageName(past.kind)} usage at ${past.percentUsed}%, past ${rt.cfg.stopAtUsage}%`)
   if (await smallContext($)) {
     await schedule($) // says so, and waits for a turn to grow it
     return `beats skip: ${rt.s.small}`
@@ -201,6 +227,11 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
   })
+  // answered (a paused session's by /cachebeat now): no limit holds beats back
+  if (action.kind !== 'stale' && (r.isAnswered || r.reason === 'empty-reply')) {
+    rt.limitSaid = null
+    if (rt.s.paused === LIMITED) rt.s.paused = null
+  }
   switch (action.kind) {
     case 'stale':
       // paid for all the same: counted as no beat, in the record this session now keeps (the Stats page adds every record)
@@ -210,6 +241,18 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       }
       return 'the conversation changed while the beat was on its way; its answer is set aside'
     case 'stop': return end(action.why)
+    case 'limited': {
+      const at = await $.clock.now()
+      const usedNow = fullWindow((await $.session.usage()).rateLimits, 100, at) // the refusal brought the figures up to date
+      const said = usedNow ? usedUpText(usedNow, at) : 'the API rate-limited the beat'
+      if (!rt.s.enabled) return said
+      // a request sent meanwhile was answered: the next beat counts from it
+      if (rt.s.lastWarm !== warmedAt) {
+        await schedule($)
+        return `${said}; a request since keeps it warm`
+      }
+      return holdForLimit($, said)
+    }
     case 'read-then-failed':
       warmFrom(sentAt)
       await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false, rest))
@@ -330,6 +373,7 @@ export type BeatContext = {
 export type BeatAction =
   | { kind: 'stale'; got: number; wrote: number } // the conversation changed while it was on its way: its answer is set aside
   | { kind: 'stop'; why: string } // nothing to fork, or an error the same request would meet again: beating stops
+  | { kind: 'limited' } // a usage or rate limit: beats wait for the next turn the API answers
   | { kind: 'read-then-failed'; label: string; read: number; wrote: number } // it failed after the cache was read: kept warm
   | { kind: 'refused'; said: string } // the request as sent is at fault: beats wait for the next turn, which sends another
   | { kind: 'failing'; said: string } // a transient failure past the retries: beats wait for the next turn
@@ -361,7 +405,8 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
       if (r.error === 'invalid_request' || r.error === 'model_not_found') {
         return { kind: 'refused', said: `the API refused the beat (${r.status ?? 'no status'} ${r.error})` }
       }
-      return { kind: 'stop', why: r.error === 'rate_limit' ? 'rate limited' : `API error (${r.error})` }
+      if (r.error === 'rate_limit') return { kind: 'limited' }
+      return { kind: 'stop', why: `API error (${r.error})` }
     }
     // a few tries, as Claude Code makes: past them the API isn't coming back soon, and the next turn starts beats again
     if (c.isEnabled && c.retries + 1 > MAX_RETRIES) return { kind: 'failing', said: `${kind} ${MAX_RETRIES + 1} times in a row` }

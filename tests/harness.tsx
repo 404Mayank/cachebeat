@@ -33,7 +33,7 @@ export type World = {
   resetsAt?: string; contextPercent?: number; breakdown?: Record<string, unknown> // the rest of the engine's context figures, with `contextTokens`
   settings?: Partial<typeof DEFAULTS>
   env?: Record<string, string>; settingsFile?: Record<string, unknown>; isSubscription?: boolean
-  rateLimits?: { kind: string; percentUsed: number }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
+  rateLimits?: { kind: string; percentUsed: number; resetsAt?: string }[] // the usage windows, in place of the one five-hour window `percentUsed` sets
   // the main conversation's cache as Claude Code reports it: absent before its first response
   promptCache?: { ttl: '5m' | '1h'; isWarm?: boolean; expiresAt?: number; lastMissCauses?: string[]; recacheTokens?: number }
   sources?: Record<string, Record<string, unknown>> // one source's settings, as `$.settings.read({ source })` reads it

@@ -309,7 +309,7 @@ test('classifyBeat: an answer read from the cache renews it; one after /clear or
 
 test('classifyBeat: failures stop, wait for the next turn, or retry, as the error says', () => {
   expect(classifyBeat(failed({ reason: 'nothing-to-fork' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'nothing to keep warm' })
-  expect(classifyBeat(failed({ status: 429, error: 'rate_limit' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'rate limited' })
+  expect(classifyBeat(failed({ status: 429, error: 'rate_limit' }), IDLE_BEAT)).toEqual({ kind: 'limited' })
   expect(classifyBeat(failed({ status: 401, error: 'authentication_failed' }), IDLE_BEAT)).toEqual({ kind: 'stop', why: 'API error (authentication_failed)' })
   expect(classifyBeat(failed({ status: 400, error: 'invalid_request' }), IDLE_BEAT)).toEqual({ kind: 'refused', said: 'the API refused the beat (400 invalid_request)' })
   // read before it failed: kept warm, and not retried

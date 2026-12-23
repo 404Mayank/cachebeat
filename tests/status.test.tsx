@@ -123,6 +123,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   expect(later({ nextBeat: 'due now', intervalFrom: 'auto' })).toBe('on · next beat due now · every 4m (auto)')
   expect(rows({ ...facts, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }, { kind: 'seven_day', percentUsed: 18 }] } }).Usage)
     .toBe('five-hour 42% · seven-day 18% · beats stop at 90%')
+  expect(rows({ ...facts, stopAtUsage: 100, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }] } }).Usage).toBe('five-hour 42% · beats wait at 100%')
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
   // a long cold reads in days, but the interval a user typed keeps its hours
   const long = rows({ ...facts, cache: { ...facts.cache, state: 'cold', coldForMinutes: 1270 * 60 + 38, lastReadMinutesAgo: 1271 * 60 + 38 }, lastMessageMinutesAgo: 49 * 60 })
