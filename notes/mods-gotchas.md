@@ -176,6 +176,21 @@ Things about mods, the engine and the test kit that took time to work out. Unles
   - `… Your whole reply is "." (one period), at once: no task, no tool, no reasoning.`: 6 of 10 at 3, the rest 66 to 128. Kept at the time on a mean of about 40 against about 100. Small samples, one model. **Not borne out later:** see the measurement above (105 to 85, none at 3).
 - **The prompt is the fork's own last message, past the cache mark,** so its words change nothing that is read: every beat above read the same 21,124. `ASK_MID_TURN` is left as it was: its words were tuned against tool attempts (above), and weren't measured here.
 
+## Usage limits (found live, 0.12.3, 2.1.355)
+
+- **An idle session's `rateLimits` never move by themselves.** They are its last response's, so the check before a beat misses a limit other sessions used up, and the beat meets the 429. On 2026-12-23 eight idle sessions stopped that way, each at its first beat after the limit, and stayed off after the reset.
+- **They go stale the other way too:** a window read at 100% still reads 100% after its `resetsAt`. `fullWindow()` skips a window whose reset has passed.
+- **A beat's 429 refreshes the figures.** `$.session.usage()` right after the refused fork has the window at 100% with its `resetsAt`, so the line can name the limit. Off a subscription there are no windows, and it says the API rate-limited the beat.
+- **A used-up limit pauses, a cutoff stops.** A 429, or a window at 100% whatever Stop at usage says, pauses beats (`LIMITED`) until a turn's request is answered. From the cutoff up to 100% it's the user's choice, and it stops.
+  - The 100% check comes first because a turn the limit refuses refreshes the figures too: at the default 90, the next beat read 100% and stopped for the cutoff (found in review).
+  - A turn the limit refuses has no usage, so it never clears the pause.
+- **On usage credits at 100%** each turn is answered and clears the pause, and the next beat's check sets it again before any fork: no beat is sent on credits. `rt.limitSaid` keeps the line from being said after every turn, until a beat is answered.
+- **Not built: a beat at `resetsAt`.** It would save the cache only when the reset falls between the beat and the cache's end, 10 minutes of each hour on auto.
+- **Testing a limit without using one up:** a local stand-in for the API, with `ANTHROPIC_BASE_URL` at it, a fake `CLAUDE_CODE_OAUTH_TOKEN` (the session reads as a subscription), its own `CLAUDE_CONFIG_DIR` and `env -i`.
+  - It answers `/v1/messages` as a stream. On demand it answers 429 `rate_limit_error` with `x-should-retry: false`.
+  - The figures come from the response headers `anthropic-ratelimit-unified-status` (`allowed`, `rejected`), `-reset` (epoch seconds), `-representative-claim`, and `-5h-` and `-7d-` `status`, `utilization` (0 to 1) and `reset`.
+  - `/cachebeat global 1m` brings a beat a minute after the second turn.
+
 ## Resuming a conversation (found live, 0.9.0)
 
 - **`claude --resume` and `--continue` start a new process with the conversation already there.**

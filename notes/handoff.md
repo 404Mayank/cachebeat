@@ -1,4 +1,4 @@
-# Handoff: 0.12.1 shipped (2026-12-12)
+# Handoff: 0.12.3 (2026-12-24)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -7,6 +7,13 @@
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.12.3 (2026-12-24)
+
+- **What:** a used-up usage limit, or a rate-limited beat, makes beats wait instead of turning beating off for good ([mods-gotchas.md](mods-gotchas.md), "Usage limits"). Floor raised to Claude Code 2.1.355.
+- **Checked:** the suite, types, a mutation of each fix, and live in tmux against a local stand-in for the API, with 0.12.2 as the control. Not checked against a real limit running out.
+- **Open, for the user:** a beat at the limit's reset, when that falls before the cache lapses. It would save the cache in that case alone (10 minutes of each hour on auto).
+- **Tests that fail on a busy or non-UTC machine, not from this change:** two that step through 3 minutes of animation frames pass 5s under load (`the beat line goes after a blank line…`, `by default the beat line keeps a blank line…`; both pass run alone), and `every form of the command typed over a running turn…` expects UTC clock times.
 
 ## 0.12.1 shipped (2026-12-12)
 
