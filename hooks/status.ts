@@ -82,8 +82,8 @@ function guardRow(f: StatusFacts) {
   return coldGuard ? `on${own} · asks from ${tokens(f.coldGuardTokens)} tokens` : `off${own}`
 }
 
-/** Where beats end on usage: they stop at a cutoff under 100%, and wait once a limit is used up, whatever the cutoff. */
-const usageEnd = (stopAt: number) => (stopAt < 100 ? `beats stop at ${stopAt}%, wait at 100%` : 'beats wait at 100%')
+/** Where beats end on usage: they stop at a cutoff under 100%, and wait once a limit is used up, whatever the cutoff. Short: a narrow pane cuts a row's end. */
+const usageEnd = (stopAt: number) => (stopAt < 100 ? `stop ${stopAt}%, wait 100%` : 'wait 100%')
 
 /** The page's rows, label and value, the most useful first: a short window cuts the last. Usage only where the account reports limits. */
 export function statusRows(f: StatusFacts): { label: string; value: string }[] {
