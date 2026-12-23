@@ -48,7 +48,7 @@ test('Status after a sleep says cold for how long, with the conversation\'s size
     Beating: 'off',
     'This session': 'no beats yet',
     'Cold guard': 'on · asks from 20k tokens',
-    Usage: 'five-hour 10% · beats stop at 90%',
+    Usage: 'five-hour 10% · beats stop at 90%, wait at 100%',
     'Last message': '3h 14m ago',
   })
   await ui.unmount()
@@ -122,7 +122,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
   expect(later({ nextBeat: 'none needed', keepAliveLeftMs: 0 })).toBe("on · no beat needed · time's up · every 4m (this folder's)")
   expect(later({ nextBeat: 'due now', intervalFrom: 'auto' })).toBe('on · next beat due now · every 4m (auto)')
   expect(rows({ ...facts, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }, { kind: 'seven_day', percentUsed: 18 }] } }).Usage)
-    .toBe('five-hour 42% · seven-day 18% · beats stop at 90%')
+    .toBe('five-hour 42% · seven-day 18% · beats stop at 90%, wait at 100%')
   expect(rows({ ...facts, stopAtUsage: 100, session: { ...facts.session, usageLimits: [{ kind: 'five_hour', percentUsed: 42 }] } }).Usage).toBe('five-hour 42% · beats wait at 100%')
   expect(rows({ ...facts, cache: { ...facts.cache, state: 'warm', leftMs: 0, lastReadMinutesAgo: 5, contextTokens: 9000, recacheInputTokens: null } }).Size).toBe('9k tokens')
   // a long cold reads in days, but the interval a user typed keeps its hours

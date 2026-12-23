@@ -1,6 +1,6 @@
 {
   "name": "cachebeat",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "Keeps the prompt cache warm while a session sits idle, with small background beats that never touch the transcript. Each beat counts toward your usage.",
   "author": { "name": "Mayank", "url": "https://github.com/404Mayank" },
   "homepage": "https://github.com/404Mayank/cachebeat",
@@ -10,7 +10,7 @@
   "privacyPolicyUrl": "https://github.com/404Mayank/cachebeat#privacy",
   "termsOfServiceUrl": "https://github.com/404Mayank/cachebeat#disclaimer",
   "license": "MIT",
-  "engines": { "claude-code": ">=2.1.355" },
+  "engines": { "claude-code": ">=2.1.357" },
   "icon": "./assets/logo/logo-square.png",
   "keywords": ["claude-code-mod", "prompt-cache", "prompt-caching", "cache-warmer", "keepalive", "cost-saving", "token-usage", "token-optimization", "usage", "idle", "heartbeat", "mod", "terminal", "productivity"],
   "types": "./types/index.d.ts"
