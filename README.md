@@ -9,7 +9,7 @@
 ![cachebeat keeping an idle session's cache warm: /cachebeat 3h, two beats land on their own while you're away, and the next message picks up warm](assets/demo.gif)
 
 [![CI](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml/badge.svg)](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml)
-[![Claude Code 2.1.355+](https://img.shields.io/badge/Claude_Code-2.1.355%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
+[![Claude Code 2.1.357+](https://img.shields.io/badge/Claude_Code-2.1.357%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Listed on ClaudePluginHub](https://www.claudepluginhub.com/badge/404mayank-cachebeat)](https://www.claudepluginhub.com/plugins/404mayank-cachebeat?ref=badge)
 
@@ -44,7 +44,7 @@ You come back from lunch, type your next message, and it picks up right where yo
 
 ## Requirements
 
-- **Claude Code 2.1.355 or later.** Check your version with `claude --version` and update with `claude update`.
+- **Claude Code 2.1.357 or later.** Check your version with `claude --version` and update with `claude update`.
 - **Claude Code in the terminal**, which cachebeat is built for. In the Claude desktop app, beating works the same: the turn line sits above the prompt, and the settings menu opens beside the chat. The wider heart animations and the menu's keyboard controls are rougher there, so you can just ask Claude to change settings for you. Nothing is drawn in `claude -p`.
 
 ## Install
@@ -313,7 +313,7 @@ cachebeat turns itself off for the session when:
 
 If the cache goes cold before a beat reaches it, as when your computer sleeps, cachebeat waits and starts beating again on your next message. Set **If cache goes cold** to stop to have it turn off instead.
 
-When a usage limit is used up, or the API rate-limits a beat, beats wait, and start again after the first message answered once the limit has reset: `beats wait for your next message: five-hour usage limit reached, resets 12:50 AM`. The limit and its reset time are named when Claude Code reports them. A keep-alive time keeps counting down meanwhile.
+When a usage limit is used up, beats wait, and start again after the first message answered once the limit has reset: `beats wait for your next message: five-hour usage limit reached, resets 12:50 AM`. The limit and its reset time are named when Claude Code reports them, and said once, until a beat goes through. A keep-alive time keeps counting down meanwhile. When the API rate-limits a beat while none of your usage limits is used up, as on an API key or when many sessions beat at once, the beat is tried again a minute later, up to three times; after that, beats wait for your next message.
 
 A beat that fails the way Claude Code retries its own requests (no response, an overloaded or failing server, a timeout) is tried again a minute later, or sooner if the cache would lapse before then, up to three times; after that, beats wait for your next message. If the cache lapses while the API keeps failing, cachebeat says the failure was why. One the API refuses as a bad request waits for your next message too, which sends a new one.
 

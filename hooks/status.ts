@@ -82,6 +82,9 @@ function guardRow(f: StatusFacts) {
   return coldGuard ? `on${own} · asks from ${tokens(f.coldGuardTokens)} tokens` : `off${own}`
 }
 
+/** Where beats end on usage: they stop at a cutoff under 100%, and wait once a limit is used up, whatever the cutoff. */
+const usageEnd = (stopAt: number) => (stopAt < 100 ? `beats stop at ${stopAt}%, wait at 100%` : 'beats wait at 100%')
+
 /** The page's rows, label and value, the most useful first: a short window cuts the last. Usage only where the account reports limits. */
 export function statusRows(f: StatusFacts): { label: string; value: string }[] {
   const limits = f.session.usageLimits
@@ -91,7 +94,7 @@ export function statusRows(f: StatusFacts): { label: string; value: string }[] {
     { label: 'Beating', value: beatingRow(f.session) },
     { label: 'Size', value: sizeRow(f.cache) },
     { label: 'Cold guard', value: guardRow(f) },
-    ...(limits.length ? [{ label: 'Usage', value: `${limits.map(l => `${usageName(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')} · beats ${f.stopAtUsage < 100 ? 'stop' : 'wait'} at ${f.stopAtUsage}%` }] : []),
+    ...(limits.length ? [{ label: 'Usage', value: `${limits.map(l => `${usageName(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')} · ${usageEnd(f.stopAtUsage)}` }] : []),
     { label: 'This session', value: sessionRow(f.session) },
     { label: 'Last message', value: f.lastMessageMinutesAgo === null ? 'none yet' : `${span(f.lastMessageMinutesAgo)} ago` },
   ]
