@@ -143,7 +143,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retryAt', 'parked', 'handedTo'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lastFailure', 'parked', 'handedTo'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 
