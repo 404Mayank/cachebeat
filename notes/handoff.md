@@ -1,4 +1,4 @@
-# Handoff: 0.12.3 shipped (2026-12-24)
+# Handoff: 0.12.4 shipped (2026-12-23)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -8,14 +8,13 @@
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
-## 0.12.4: the review of 0.12.3 (built, not shipped, 2026-12-23)
+## 0.12.4 shipped (2026-12-23): the review of 0.12.3
 
-- **Where:** branch `dev-0.12.4` (off `dev`: the plugin commit, then this note) and the release branch `v0.12.4` off `main` with a draft PR. Not merged; `dev` isn't moved yet.
+- **Released:** [PR #23](https://github.com/404Mayank/cachebeat/pull/23), `main` fast-forwarded to `c22ed36`, CI tagged `cachebeat--v0.12.4` (589 tests on 2.1.357 and latest). `dev` fast-forwarded to `dev-0.12.4`, then `main` merged in. Release notes are CI's generated ones.
 - **What:** the three findings of the review of PR #22: a 429 with no usage window at 100% is retried as `overloaded` is, then waits; the say-once check compares the limit's kind and reset, not its text; the Status Usage row reads `beats stop at 90%, wait at 100%`. Floor raised to 2.1.357 (the cloud session's `claude --version`).
 - **Checked:** `tsc` 7.0.2 against 2.1.353's declarations (the only ones at hand): only the three `e.questions` errors those older declarations give on `dev` too. `claude plugin test` couldn't run in the cloud session (hooks modules are off there by policy), so the suite is CI's on the PR.
 - **Review (3 parallel reviewers, 2026-12-23):** no high findings. Fixed: a 429 on a five-minute cache had one retry, then took the overloaded path's lapse, which under If cache goes cold = stop stopped beating (now waits, `LIMITED`); `/cachebeat now` while paused said "retrying in a minute" with no retry coming (now keeps the pause); the line said "4 times in a row" when the tries mixed failures (now "after 3 retries"); a second run of 429s paused silently (the rate-limit hold now has no say-once key); `limitKey` compares the reset to the minute; `/clear` resets `retries` and `lastFailure`. The Usage row is shortened to `stop 90%, wait 100%` (the user's pick); it is still cut at a 120-column terminal (34 cells).
 - **Left, from the review:** whether Claude Code retries a fork's 429 itself (the declarations don't say; for API keys it may, multiplying requests); retries come exactly a minute on, with no jitter; a 429 whose figures read past the cutoff but under 100% stops at the retry's check (intended); `overloaded`'s own "4 times in a row" still miscounts mixed failures (pre-existing).
-- **Next:** once CI passes and the user says yes, release steps 5 to 7; then fast-forward `dev` to `dev-0.12.4` (or merge it) before merging `main` back.
 
 ## 0.12.3 shipped (2026-12-24)
 
