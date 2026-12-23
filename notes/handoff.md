@@ -1,4 +1,4 @@
-# Handoff: 0.12.3 (2026-12-24)
+# Handoff: 0.12.3 shipped (2026-12-24)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -8,8 +8,9 @@
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
-## 0.12.3 (2026-12-24)
+## 0.12.3 shipped (2026-12-24)
 
+- **Released:** [PR #22](https://github.com/404Mayank/cachebeat/pull/22), `main` fast-forwarded to `54757c8`, CI tagged `cachebeat--v0.12.3`. `main` merged back into `dev`.
 - **What:** a used-up usage limit, or a rate-limited beat, makes beats wait instead of turning beating off for good ([mods-gotchas.md](mods-gotchas.md), "Usage limits"). Floor raised to Claude Code 2.1.355.
 - **Checked:** the suite, types, a mutation of each fix, and live in tmux against a local stand-in for the API, with 0.12.2 as the control. Not checked against a real limit running out.
 - **Open, for the user:** a beat at the limit's reset, when that falls before the cache lapses. It would save the cache in that case alone (10 minutes of each hour on auto).
