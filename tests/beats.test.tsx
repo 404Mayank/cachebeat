@@ -3,7 +3,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { fullWindow, limitKey } from '../hooks/beat'
-import { LIMITED } from '../hooks/runtime'
+import { LIMITED, ON_NEW_CONVERSATION, reset, rt } from '../hooks/runtime'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
 import { clockText } from '../hooks/text'
@@ -412,7 +412,7 @@ for (const [what, world] of [['on a subscription', {}], ['on an API key', { isSu
     await $.turn.complete(turn)
     await clock.advance(2 * IDLE)
     expect(forks).toEqual([IDLE, IDLE + RETRY, IDLE + 2 * RETRY, IDLE + 3 * RETRY])
-    expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat 4 times in a row'])
+    expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat, after 3 retries'])
     expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
     // a message the limit refuses too starts nothing
     await $.turn.start({ text: 'hi', turnId: 't' })
@@ -428,6 +428,59 @@ for (const [what, world] of [['on a subscription', {}], ['on an API key', { isSu
     expect(logs.filter(l => l.startsWith('beats wait'))).toHaveLength(1) // said once
   })
 }
+
+test('on a five-minute cache a rate-limited beat is tried while the cache lasts, then waits, even with If cache goes cold at stop', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { isSubscription: false, env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [LIMIT, LIMIT, ok], settings: { onCold: 'stop' } })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(10 * M)
+  expect(forks).toEqual([4 * M, 4 * M + 45_000]) // no try is left before 5m
+  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat, and the cache lapses before another try'])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
+})
+
+test('failed tries of another kind count toward the rate-limited beat\'s retries, and the line says retries, not 429s', async ($: Engine, on: On) => {
+  const OVERLOADED = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
+  const { clock, forks, logs } = await setup($, on, { fork: [OVERLOADED, OVERLOADED, OVERLOADED, LIMIT, ok] })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + 5 * RETRY)
+  expect(forks).toEqual([IDLE, IDLE + RETRY, IDLE + 2 * RETRY, IDLE + 3 * RETRY])
+  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat, after 3 retries'])
+})
+
+test('a second run of rate-limited beats after an answered message is said again', async ($: Engine, on: On) => {
+  const { clock, forks, logs } = await setup($, on, { isSubscription: false, promptCache: { ttl: '1h' }, fork: Array(8).fill(LIMIT) })
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + 4 * RETRY)
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + 4 * RETRY)
+  expect(forks).toHaveLength(8)
+  expect(logs.filter(l => l.startsWith('beats wait'))).toHaveLength(2)
+  expect((await stateNow($)).session.paused).toBe(LIMITED)
+})
+
+test('/cachebeat now while beats wait, rate-limited with no limit used up, leaves them waiting and says so: no retry is promised', async ($: Engine, on: On) => {
+  const world: World = { fork: [LIMIT, LIMIT, ok], during: async n => { if (n === 1) world.percentUsed = 100 }, settings: { interval: 20 } }
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(20 * M)
+  expect((await stateNow($)).session.paused).toBe(LIMITED)
+  world.percentUsed = 10
+  expect(await cmd($, 'now')).toContain('beats wait for your next message: the API rate-limited the beat')
+  await clock.advance(5 * RETRY)
+  expect(forks).toEqual([20 * M, 20 * M])
+  expect((await stateNow($)).session.paused).toBe(LIMITED)
+})
+
+test('another conversation counts its failed tries afresh', () => {
+  rt.retries = 2
+  rt.lastFailure = 'overloaded'
+  reset(ON_NEW_CONVERSATION)
+  expect([rt.retries, rt.lastFailure]).toEqual([0, null])
+})
 
 test('a rate-limited beat that the retry gets through keeps beats going, said nowhere', async ($: Engine, on: On) => {
   const { clock, forks, logs } = await setup($, on, { fork: [LIMIT, ok, ok] })
@@ -522,7 +575,7 @@ test('a rate-limited beat names no limit that is short of used up', async ($: En
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(IDLE + 3 * RETRY)
-  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat 4 times in a row'])
+  expect(logs).toEqual(['beats wait for your next message: the API rate-limited the beat, after 3 retries'])
 })
 
 test('a rate-limited beat whose refusal brings usage past Stop at usage stops at the retry, as the cutoff says', async ($: Engine, on: On) => {
@@ -556,7 +609,7 @@ test('a turn answered while a rate-limited beat was on its way keeps beats going
 })
 
 test('on usage credits a used-up limit is said once though the reset it names loses its weekday at midnight', async ($: Engine, on: On) => {
-  const midnight = new Date(1970, 0, 2).getTime() // the first midnight on this machine's clock, 10 to 36 hours on
+  const midnight = new Date(1970, 0, 2).getTime() // Jan 2's local midnight, 10 to 36 hours on: the reset after it loses its weekday there
   const reset = midnight + 3 * 60 * M
   const world: World = { percentUsed: 100, resetsAt: at(reset), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } }
   const { clock, forks, logs } = await setup($, on, world)
@@ -575,6 +628,7 @@ test('a used-up limit is told by its kind and reset, not by the words that name 
   const five = { kind: 'five_hour', percentUsed: 100, resetsAt: at(60 * M) }
   expect(limitKey(five)).toBe(limitKey({ ...five, resetsAt: new Date(60 * M).toISOString().replace('.000Z', 'Z') }))
   expect(limitKey(five)).not.toBe(limitKey({ ...five, kind: 'seven_day' }))
+  expect(limitKey(five)).toBe(limitKey({ ...five, resetsAt: at(60 * M + 2_000) })) // a few seconds apart: the same limit
   expect(limitKey(five)).not.toBe(limitKey({ ...five, resetsAt: at(61 * M) }))
 })
 
