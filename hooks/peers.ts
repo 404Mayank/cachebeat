@@ -11,7 +11,8 @@ import { isObject } from './settings'
 import { sameModel } from './prices'
 import { MIN, rt } from './runtime'
 import { configOf, sessionFiles, transcriptOf } from './moved'
-import { leftOf, recordOf } from './records'
+import { fireAndForget } from './alerts'
+import { idOf, leftOf, recordOf, save } from './records'
 import type { Kept } from './records'
 import { ttlOf } from './ttl'
 import { usageNow } from './warmth'
@@ -26,6 +27,7 @@ const WAKING = 5 * MIN
  */
 export async function notePeer($: EngineInterface) {
   if (rt.isUsageLate) return
+  if (rt.ref === null && rt.s.lastWarm !== null) fireAndForget($, learnRef($), 'its ref')
   // nothing cached here: no one can wake it to a cost, and a session never used keeps no record
   if (rt.s.lastWarm === null) {
     rt.peer = null
@@ -43,6 +45,27 @@ export async function notePeer($: EngineInterface) {
     $.ui.log(`what other sessions read of this one's cache: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
   }
 }
+
+/** How often a session asks for its own ref before it does without. */
+const REF_ASKS = 3
+
+/**
+ * Finds what Claude Code tells this session from another of its name by: the `[ref]` an agent adds to the name, which its
+ * list of sessions says of the one that asks. Kept in the store (`keepRef`), it leads a session about to message one of
+ * several by a name to the right one. Not waited for: the list can take a while.
+ */
+async function learnRef($: EngineInterface) {
+  if (rt.isRefAsked || rt.refAsks >= REF_ASKS) return
+  rt.isRefAsked = true
+  rt.refAsks++
+  const listed = (await $.tool.call({ tool: 'ListAgents' }).catch(() => undefined))?.result
+  rt.isRefAsked = false
+  rt.ref = isObject(listed) && typeof listed.listing === 'string' ? ownRef(listed.listing) : null
+  if (rt.ref !== null) await save($)
+}
+
+/** The ref a listing gives the session that asked for it, in its first line: `This session is api [2d6352] …`. */
+export const ownRef = (listing: string) => /^This session is .*\[([0-9a-f]+)\]/.exec(listing)?.[1] ?? null
 
 /** A running session, as Claude Code's own file of it says. */
 type Running = { id: string; name: string; address: string; isIdle: boolean }
@@ -78,11 +101,26 @@ export function isTo(to: string, session: { name: string; address: string }) {
   return name !== '' && (said.toLowerCase() === name || said.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase() === name)
 }
 
-/** The running sessions `to` could mean: one by that very name before one that a listing's ref on it would leave. */
+/** The running sessions `to` could mean, this one aside: one by that very name before one that a listing's ref on it would leave. */
 const named = (sessions: Running[] | null, to: string) => {
-  const found = sessions?.filter(s => isTo(to, s)) ?? []
-  const exact = found.filter(s => s.name.trim().toLowerCase() === to.trim().toLowerCase())
+  const own = sessions?.findIndex(s => s.id === rt.conv) ?? -1 // one file: the conversation can be open in another terminal too
+  const found = sessions?.filter((s, i) => i !== own && isTo(to, s)) ?? []
+  const exact = found.filter(s => isNamed(to, s))
   return exact.length ? exact : found
+}
+
+const isNamed = (to: string, session: { name: string }) => session.name.trim().toLowerCase() === to.trim().toLowerCase()
+
+/**
+ * The one of `found` that `to` means, as Claude Code picks it: by the ref after the name, where there is one. A name
+ * several share, with no ref, it delivers to none of them, and tells the agent their refs. Null too where a ref is no
+ * one's of `found`, or is not known here and could be any's.
+ */
+async function aimed($: EngineInterface, found: Running[], to: string): Promise<Running | null> {
+  const ref = found.some(s => isNamed(to, s)) ? undefined : /\[([0-9a-f]+)\]$/i.exec(to.trim())?.[1]?.toLowerCase()
+  const id = ref === undefined ? null : await idOf($, ref)
+  if (id !== null) return found.find(s => s.id === id) ?? null
+  return found.length === 1 ? found[0]! : null
 }
 
 /** Has Claude Code list its sessions, which drops the files dead ones left. One that fails leaves the files' word. */
@@ -130,12 +168,14 @@ export type Receiver = { id: string; name: string; view: CacheView; tokens: numb
  */
 export async function coldReceiver($: EngineInterface, to: string, isSub: boolean): Promise<Receiver | null> {
   if (isSub && to.trim() === 'main') return null // a subagent's message to its own main conversation
-  let found = named(await runningSessions($), to)
-  // one killed and resumed has two files, the dead one's among them; two sessions of one name are no one's to guess
-  if (found.length > 1) found = named(await freshSessions($), to)
-  const [session] = found
-  if (!session || found.length > 1 || session.id === rt.conv) return null
-  if (session.address && rt.heardFrom.has(plain(session.address))) return null // a reply: that session waits for it
+  let sessions = await runningSessions($)
+  let found = named(sessions, to)
+  // one killed and resumed has two files, the dead one's among them
+  if (found.length > 1) found = named(sessions = await freshSessions($), to)
+  const session = await aimed($, found, to)
+  if (!session || session.id === rt.conv) return null
+  const open = sessions?.filter(s => s.id === session.id) ?? [] // a conversation open in two terminals is one cache
+  if (open.some(s => s.address && rt.heardFrom.has(plain(s.address)))) return null // a reply: that session waits for it
   const spelled = to.trim()
   if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
   const refused = rt.coldNo.get(session.id)
@@ -149,9 +189,10 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   // moved there by ←, and no turn yet: the session it left may have kept its cache warm since
   let behind: number | null = null
   for (const id of leftOf(kept.leftFrom)) behind = Math.max(behind ?? -Infinity, (await recordOf($, id))?.warm ?? -Infinity)
-  const view = coldView(kept, await agentSettingsIn($, kept.peer.root), session.isIdle, now, behind)
+  const view = coldView(kept, await agentSettingsIn($, kept.peer.root), open.every(s => s.isIdle), now, behind)
   if (!view) return null
   // killed, its file is still there: gone once they are listed, the message goes and Claude Code says it can't be delivered
-  const [still] = named(await freshSessions($), to)
-  return still ? { id: still.id, name: still.name || spelled, view, tokens: view.contextTokens! } : null
+  const still = named(await freshSessions($), to).find(s => s.id === session.id)
+  // one of several by that name is told apart as the agent told it, by its ref
+  return still ? { id: still.id, name: found.length > 1 ? spelled : still.name || spelled, view, tokens: view.contextTokens! } : null
 }

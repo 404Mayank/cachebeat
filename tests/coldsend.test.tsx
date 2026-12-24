@@ -6,7 +6,7 @@ import { DONT, DONT_ALL, MARK, SEND, SEND_ALL, notSent, unmarked } from '../hook
 import type { Why } from '../hooks/coldsend'
 import { ALLOW, DENY, WHY, looserOf, notChanged } from '../hooks/loosen'
 import type { Item, Layers } from '../hooks/loosen'
-import { coldView, isTo, senderOf } from '../hooks/peers'
+import { coldView, isTo, ownRef, senderOf } from '../hooks/peers'
 import { DEFAULTS } from '../hooks/settings'
 import { SET, parseSet, summary } from '../hooks/tools'
 import type { SetChange } from '../hooks/tools'
@@ -589,7 +589,7 @@ for (const [name, world] of [
   ['no record: no cachebeat there', { stored: { 'session:api': undefined } }],
   ['no such session running', { files: { [`${CONFIG}/sessions/7.json`]: '{}' } }],
   ["Claude Code's file unreadable", { files: { [`${CONFIG}/sessions/7.json`]: '{' } }],
-  ['two sessions that name could mean', { files: runs(8, 'web', 'API-worker') }],
+  ['a name two sessions share, which Claude Code delivers to neither', { files: runs(8, 'web', 'API-worker') }],
   ["an agent of this session's own by that name", { agents: [{ id: 'a9', name: 'api-worker' }] }],
   ['a session closed since, as listing the sessions shows', { onListing: (t: { removeFile: (path: string) => void }) => t.removeFile(`${CONFIG}/sessions/7.json`) }],
   ['its cache kept warm by the session it moved from', { record: { leftFrom: ['old'] }, stored: { 'session:old': { ...on2, warm: -5 * M } } }],
@@ -633,8 +633,117 @@ test("a session named as another's listed name reads is the one meant", async ($
   expect(went).toEqual([])
 })
 
+// ---- a name several running sessions share: Claude Code takes it with a ref alone, `api-worker [a1]`
+
+/** `api-worker`, cold, and `web`, warm, a session by its name; `refs` as the store has them. */
+const twins = (refs: Record<string, string>, more: Peers = {}): Peers => ({
+  settings: { coldSend: 'never' }, ...more, files: { ...runs(8, 'web', 'API-worker'), ...more.files },
+  stored: { 'session:web': record({}, { warm: -10 * M }), ...Object.fromEntries(Object.entries(refs).map(([ref, id]) => [`ref:${ref}`, { v: 1, at: 0, id }])), ...more.stored },
+})
+const BOTH = { a1: 'api', b2: 'web' }
+
+for (const [name, world, to, isHeld] of [
+  ['the cold one, by its ref', twins(BOTH), 'api-worker [a1]', true],
+  ['the cold one, its ref in capitals', twins(BOTH), 'API-Worker [A1]', true],
+  ['the warm one, by its ref', twins(BOTH), 'api-worker [b2]', false],
+  ['one whose ref is not known', twins({ b2: 'web' }), 'api-worker [a1]', false],
+  ['one whose ref is kept damaged', twins(BOTH, { stored: { 'ref:a1': 'x' } }), 'api-worker [a1]', false],
+  ['a ref of a session by another name', twins({ ...BOTH, c3: 'ops' }), 'api-worker [c3]', false],
+  ['neither, as no ref is given', twins(BOTH), 'api-worker', false],
+  ['a name both have that ends as a ref does', twins({ a1: 'api' }, { live: { name: 'x [a1]' }, files: runs(8, 'web', 'x [a1]') }), 'x [a1]', false],
+] as [string, Peers, string, boolean][]) {
+  test(`of two sessions that share a name, a message to ${name} ${isHeld ? 'is held' : 'just goes'}`, async ($: Engine, on: On) => {
+    const { went } = await peers($, on, world)
+    expect((await send($, 'hi', { to })).isDelivered).toBe(!isHeld)
+    expect(went).toHaveLength(isHeld ? 0 : 1)
+  })
+}
+
+test('a name one session has, with a ref: held where the ref is its own or not known, and not where it is known to be another\'s', async ($: Engine, on: On) => {
+  const { went, store } = await peers($, on, { settings: { coldSend: 'never' }, stored: { 'ref:a1': { v: 1, at: 0, id: 'api' }, 'ref:b2': { v: 1, at: 0, id: 's1' } } })
+  expect((await send($, 'hi', { to: 'api-worker [a1]' })).isDelivered).toBe(false)
+  expect((await send($, 'hi', { to: 'api-worker [c3]' })).isDelivered).toBe(false) // a cachebeat there from before refs were kept
+  expect(await send($, 'hi', { to: 'api-worker [b2]' })).toEqual({ isDelivered: true })
+  store.set('ref:a1', { v: 1, at: 0, id: 'gone' })
+  expect(await send($, 'hi', { to: 'api-worker [a1]' })).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(2)
+})
+
+test('a session told apart by its ref is asked about with it, and files to it are held as a message is', async ($: Engine, on: On) => {
+  const { answers, asked } = await peers($, on, twins(BOTH, { settings: {} }))
+  answers.push(DONT)
+  expect((await send($, 'hi', { to: 'api-worker [a1]' })).reason).toBe(REFUSED.replaceAll('"api-worker"', '"api-worker [a1]"'))
+  expect(asked[0]).toContain('to "api-worker [a1]", whose prompt cache went cold')
+  expect(await file($, { to: 'api-worker [a1]' })).toBe(REFUSED.replaceAll('"api-worker"', '"api-worker [a1]"'))
+  expect(asked).toHaveLength(1)
+})
+
+test("this session's own name, borne by one other, means that one; by two others, neither", async ($: Engine, on: On) => {
+  const { went, files } = await peers($, on, { settings: { coldSend: 'never' }, files: runs(5, 's1', 'api-worker') })
+  expect((await send($)).reason).toBe(NEVER)
+  for (const [path, text] of Object.entries(runs(8, 'web', 'api-worker'))) files.set(path, text)
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(1)
+})
+
+test("this session's own conversation, open in another terminal, is not guarded; nor is it taken for another by its name", async ($: Engine, on: On) => {
+  const own = { ...runs(5, 's1', 'api-worker'), ...runs(6, 's1', 'api-worker') }
+  const { went, files } = await peers($, on, { settings: { coldSend: 'never' }, files: own, stored: { 'ref:a1': { v: 1, at: 0, id: 'api' }, 'ref:b2': { v: 1, at: 0, id: 's1' } } })
+  expect(await send($)).toEqual({ isDelivered: true }) // Claude Code delivers it to neither
+  expect(await send($, 'hi', { to: 'api-worker [b2]' })).toEqual({ isDelivered: true })
+  expect((await send($, 'hi', { to: 'api-worker [a1]' })).isDelivered).toBe(false)
+  files.delete(`${CONFIG}/sessions/7.json`)
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(3)
+})
+
+test('a conversation open in two terminals is one cache: held by the ref of either; with none, Claude Code delivers to neither', async ($: Engine, on: On) => {
+  const { went } = await peers($, on, { settings: { coldSend: 'never' }, files: runs(8, 'api', 'api-worker'), stored: { 'ref:a1': { v: 1, at: 0, id: 'api' }, 'ref:b2': { v: 1, at: 0, id: 'api' } } })
+  expect((await send($, 'hi', { to: 'api-worker [a1]' })).isDelivered).toBe(false)
+  expect((await send($, 'hi', { to: 'api-worker [b2]' })).isDelivered).toBe(false)
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(1)
+})
+
+for (const pid of [7, 8]) {
+  test(`a conversation open in two terminals: a turn running in one (${pid}), or a message read here from it, and a message just goes`, async ($: Engine, on: On) => {
+    const idle = { ...runs(7, 'api', 'api-worker'), ...runs(8, 'api', 'api-worker') }
+    const { went, files } = await peers($, on, { settings: { coldSend: 'never' }, files: { ...idle, ...runs(pid, 'api', 'api-worker', { status: 'busy' }) }, peer: { busy: true }, stored: { 'ref:a1': { v: 1, at: 0, id: 'api' } } })
+    expect(await send($, 'hi', { to: 'api-worker [a1]' })).toEqual({ isDelivered: true })
+    for (const [path, text] of Object.entries(idle)) files.set(path, text)
+    expect((await send($, 'hi', { to: 'api-worker [a1]' })).isDelivered).toBe(false)
+    await $.prompt.submit({ text: `<cross-session-message from="uds:/tmp/cc-socks/${pid}.sock" from-name="api-worker">\nhi`, origin: { kind: 'peer' }, turnId: 't1' } as never)
+    expect(await send($, 'yes', { to: 'api-worker [a1]' })).toEqual({ isDelivered: true })
+    expect(went).toHaveLength(2)
+  })
+}
+
+test('one that left its conversation (/clear) as it was looked up is no longer the cold one meant', async ($: Engine, on: On) => {
+  let isLeft = false
+  const { went, files } = await peers($, on, { settings: { coldSend: 'never' }, onListing: () => {
+    if (isLeft) files.set(`${CONFIG}/sessions/7.json`, Object.values(runs(7, 'new', 'api-worker'))[0]!)
+  } })
+  expect((await send($)).isDelivered).toBe(false)
+  isLeft = true
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(1)
+})
+
+test("a listing's first line gives the ref of the session that asked, whatever its name", () => {
+  expect(ownRef('This session is orc [2d6352] — the name other sessions use to message it (it is not listed below).\n\nPeer sessions (1):\n  wk [d51f5c]  ·  idle')).toBe('2d6352')
+  expect(ownRef('This session is api [2] [2d6352] — the name other sessions use')).toBe('2d6352')
+  expect(ownRef('Peer sessions (1):\n  This session is wk [d51f5c]')).toBe(null)
+  expect(ownRef('This session has no name.\n\nPeer sessions (1):\n  wk [d51f5c]')).toBe(null)
+})
+
 test('a session killed and resumed has two files, the dead one dropped as they are listed: it is guarded still', async ($: Engine, on: On) => {
   const { went } = await peers($, on, { settings: { coldSend: 'never' }, files: runs(8, 'api', 'api-worker'), onListing: t => t.removeFile(`${CONFIG}/sessions/7.json`) })
+  expect((await send($)).reason).toBe(NEVER)
+  expect(went).toEqual([])
+})
+
+test('one killed mid-turn and resumed is judged by the session that runs, not by the dead one\'s file', async ($: Engine, on: On) => {
+  const { went } = await peers($, on, { settings: { coldSend: 'never' }, peer: { busy: true }, live: { status: 'busy' }, files: runs(8, 'api', 'api-worker'), onListing: t => t.removeFile(`${CONFIG}/sessions/7.json`) })
   expect((await send($)).reason).toBe(NEVER)
   expect(went).toEqual([])
 })
