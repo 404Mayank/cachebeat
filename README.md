@@ -9,7 +9,7 @@
 ![cachebeat keeping an idle session's cache warm: /cachebeat 3h, two beats land on their own while you're away, and the next message picks up warm](assets/demo.gif)
 
 [![CI](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml/badge.svg)](https://github.com/404Mayank/cachebeat/actions/workflows/ci.yml)
-[![Claude Code 2.1.358+](https://img.shields.io/badge/Claude_Code-2.1.358%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
+[![Claude Code 2.1.357+](https://img.shields.io/badge/Claude_Code-2.1.357%2B-d97757)](https://code.claude.com/docs/en/plugins/mods/overview)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Listed on ClaudePluginHub](https://www.claudepluginhub.com/badge/404mayank-cachebeat)](https://www.claudepluginhub.com/plugins/404mayank-cachebeat?ref=badge)
 
@@ -45,7 +45,7 @@ You come back from lunch, type your next message, and it picks up right where yo
 
 ## Requirements
 
-- **Claude Code 2.1.358 or later.** Check your version with `claude --version` and update with `claude update`.
+- **Claude Code 2.1.357 or later.** Check your version with `claude --version` and update with `claude update`.
 - **Claude Code in the terminal**, which cachebeat is built for. In the Claude desktop app, beating works the same: the turn line sits above the prompt, and the settings menu opens beside the chat. The wider heart animations and the menu's keyboard controls are rougher there, so you can just ask Claude to change settings for you (it still asks you before it [loosens the guard on agents' messages](#limits)). Nothing is drawn in `claude -p`, where nobody can be asked either.
 
 ## Install
@@ -280,7 +280,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 - Once a question goes unanswered, later messages go the same way without asking, until you write here again. So `send` can let several through while you're away.
 - **Always send** asks nothing, and says what each wake cost, as **Notices** says.
 
-**When Claude changes these settings for you,** it can tighten the guard on agents' messages at once, but loosening it takes your **Allow**. A card says what would change and where: for this session, this folder or all folders. Nothing of it is saved before you allow it. If you don't answer within 5 minutes (4 on a five-minute cache), press Esc, or can't be asked (`claude -p`), the setting stays as it was.
+**When Claude changes these settings for you,** it can tighten the guard on agents' messages at once, but loosening it takes your **Allow**. A card says what would change, from what to what, and where: for this session, this folder or all folders. Nothing of it is saved before you allow it. If you don't answer within 5 minutes (4 on a five-minute cache), press Esc, or can't be asked (`claude -p`), the setting stays as it was.
 
 - It asks before it raises **chats from**, turns **after /model** or **agent messages** off, gives agents more freedom under **Sending to a cold session** or **if I don't answer**, shortens **wait for me**, or drops a stricter value of a folder or session.
 - Turning **Cold guard** off asks nothing, since it then covers only the messages you type: agents' messages are still checked, and the menu says `off for your messages`.

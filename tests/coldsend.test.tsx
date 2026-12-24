@@ -8,8 +8,10 @@ import { ALLOW, DENY, WHY, looserOf, notChanged } from '../hooks/loosen'
 import type { Item, Layers } from '../hooks/loosen'
 import { coldView, isTo, senderOf } from '../hooks/peers'
 import { DEFAULTS } from '../hooks/settings'
+import { SET, parseSet, summary } from '../hooks/tools'
+import type { SetChange } from '../hooks/tools'
 import { dayKey } from '../hooks/stats'
-import { call, cmd, CONFIG, HOME, M, on2, onSonnet, OTHER, SETTINGS_PANE, setup, stateNow, stored, submit, toolRow, turn } from './harness'
+import { call, cmd, CONFIG, HOME, M, on2, onSonnet, OTHER, props, SETTINGS_PANE, setup, stateNow, stored, submit, toolRow, turn } from './harness'
 import type { World } from './harness'
 
 const SOCKET = '/tmp/cc-socks/7.sock'
@@ -938,13 +940,14 @@ test("Claude's Cold guard off that can't keep the person's first isn't made", as
 test("with Cold guard off by Claude, its answer, the command, Status and the menu say agents' messages are still checked", async ($: Engine, on: On) => {
   await peers($, on)
   const set = async (args: Record<string, unknown>) => JSON.parse((await call($, 'set', args)).result as string)
-  const note = "Turning the cold guard off covers the messages the user types. Other sessions' agents' messages are still checked: coldGuardAgents is the setting for those."
-  expect((await set({ settings: { skipSmall: true } })).note).toBe(undefined)
-  expect((await set({ session: { coldGuard: false } })).note).toBe(note)
+  const note = 'Cold guard is off only for messages the user types. Messages from agents are still checked before they wake a cold session. If the user wants those to go unchecked too, that is a separate setting: "agent messages" under "Cold guard" (coldGuardAgents).'
+  expect((await set({ settings: { skipSmall: true } })).tellTheUser).toBe(undefined)
+  expect((await set({ session: { coldGuard: false } })).tellTheUser).toBe(note)
   await set({ session: { coldGuard: null } })
-  expect((await set({ folder: { coldGuard: true }, settings: { coldGuard: false } })).note).toBe(note) // off in the other folders
+  expect((await set({ folder: { coldGuard: true }, settings: { coldGuard: false } })).tellTheUser).toBe(note) // off in the other folders
   const r = await set({ folder: null })
-  expect([r.note, r.session.coldGuard, r.session.coldGuardAgentMessages]).toEqual([note, false, true])
+  expect(Object.keys(r)[0]).toBe('tellTheUser') // ahead of everything else it reads
+  expect([r.tellTheUser, r.session.coldGuard, r.session.coldGuardAgentMessages]).toEqual([note, false, true])
   expect(await cmd($, 'guard')).toStartWith('Cold guard off (all folders) · agent messages on (all folders) · ')
   await cmd($, 'settings')
   const ui = await $.ui.mount(SETTINGS_PANE)
@@ -1007,7 +1010,7 @@ test('of a call for two scopes, what loosens is held back, and what would follow
   expect(looserOf({ ...AT, folder: { coldSend: 'decide' } }, both)).toEqual(both)
 })
 
-const CARD = `cachebeat: Claude wants to set "Sending to a cold session" to "always send" for all folders. This loosens the guard on agents' messages to cold sessions. Unanswered within 5m, it isn't changed. Allow it?`
+const CARD = `cachebeat: Claude wants to change "Sending to a cold session" from "ask me" to "always send" for all folders. Agents could then wake cold sessions without asking you. If you don't answer within 5m, it stays as it is. Allow this?`
 const LOOSEN = { settings: { coldSend: 'send' } }
 const STAYS = (name = 'settings.coldSend') => `${name} stays as it was.`
 
@@ -1078,7 +1081,7 @@ test("a change not allowed isn't asked about again until the person writes; anot
   answers.push(ALLOW)
   await call($, 'set', { session: { coldSend: 'send' } })
   expect([asked.length, stored(store).coldSend]).toEqual([2, 'ask'])
-  expect(asked[1]).toContain('"Sending to a cold session" to "always send" for this session.')
+  expect(asked[1]).toContain('"Sending to a cold session" from "ask me" to "always send" for this session.')
   expect(store.get('session:s1')).toMatchObject({ mine: { coldSend: 'send' } })
   expect((await stateNow($)).session.own).toEqual({ coldSend: 'send' })
   await $.turn.complete(turn)
@@ -1107,7 +1110,7 @@ test('several at once are one card, naming each, its value and where; dropped on
   const { store, answers, asked } = await peers($, on, { settings: { coldSend: 'send' }, folders: { [HOME]: { coldSend: 'never', interval: 20 } } })
   answers.push(DENY)
   const r = JSON.parse((await call($, 'set', { session: { coldSendUnanswered: 'send' }, settings: { coldGuardTokens: '100k' }, folder: null })).result as string)
-  expect(asked[0]).toContain(`Claude wants to set "Cold guard for chats from" to "100k" for all folders; "Sending to a cold session" to "always send" for this folder, ${HOME}, as set outside it; and "Sending to a cold session: if I don't answer" to "send" for this session. This loosens the guard on your messages and agents' messages to cold sessions. Unanswered within`)
+  expect(asked[0]).toBe(`cachebeat: Claude wants to change "chats from" under "Cold guard" from 20k to 100k tokens for all folders. Messages to a cold chat under 100k tokens would then go without a check, yours and agents'. It also wants to change "Sending to a cold session" from "never send" to "always send" for this folder, ${HOME}, by dropping this folder's own setting. Agents in this folder could then wake cold sessions without asking you. It also wants to change "if I don't answer" under "Sending to a cold session" from "don't send" to "send" for this session. When you're asked about a message and don't answer within 2m, it's sent. If you don't answer within 5m, these stay as they are. Allow this?`)
   expect([r.changed, r.notChanged]).toEqual([['folder.interval'], ['settings.coldGuardTokens', 'folder.coldSend', 'session.coldSendUnanswered']])
   expect(r.note).toContain('settings.coldGuardTokens, folder.coldSend and session.coldSendUnanswered stay as they were.')
   expect(store.get('folders')).toEqual({ [HOME]: { coldSend: 'never' } })
@@ -1157,7 +1160,7 @@ test("a card's no closes no question about a message, nor the other way round", 
 test("no command an agent runs loosens the guard, nor a subagent's set", async ($: Engine, on: On) => {
   const { store, asked } = await peers($, on, { settings: { coldSend: 'send' }, folders: { [HOME]: { coldSend: 'never', coldGuardTokens: 10_000, coldGuardAgents: false, interval: 20 } } })
   for (const args of ['sending always', 'sending wait 10m', 'sending unanswered send', 'sending reset', 'guard agents off', 'guard agents reset']) expect((await byClaude($, args)).text).toContain('as a command only the user changes this')
-  expect((await byClaude($, 'local reset')).text).toContain('except Sending to a cold session never send, Cold guard for chats from 10k')
+  expect((await byClaude($, 'local reset')).text).toContain('except Sending to a cold session never send, Cold guard: chats from 10k')
   expect(store.get('folders')).toEqual({ [HOME]: { coldSend: 'never', coldGuardTokens: 10_000 } })
   await cmd($, 'local reset') // typed, it drops them all
   expect(store.get('folders')).toEqual({})
@@ -1179,15 +1182,51 @@ test('the transcript row says what was made and what was not', async ($: Engine,
   expect(await drawn({ output: '{"changed":[]}' })).toBe('cachebeat · all folders: Sending to a cold session always send, Skip small chats on')
 })
 
-test('the card says what silence does, where it lets a message go', async ($: Engine, on: On) => {
-  const { answers, asked } = await peers($, on, { settings: { coldSend: 'never', coldSendUnanswered: 'decide' } })
-  answers.push(DENY, DENY, DENY)
-  await call($, 'set', { settings: { coldSend: 'ask' } })
-  expect(asked[0]).toContain("messages to cold sessions. When you don't answer about a message within 2m, the agent decides. Unanswered within 5m, it isn't changed.")
-  await call($, 'set', { settings: { coldSend: 'ask', coldSendWait: 1, coldSendUnanswered: 'send' } })
-  expect(asked[1]).toContain("When you don't answer about a message within 1m, it's sent. Unanswered")
-  await call($, 'set', { session: { coldSend: 'decide' } })
-  expect(asked[2]).not.toContain("When you don't answer")
+// every card, word for word: what changes, from what to what, where, and what that comes to
+for (const [world, change, reads] of [
+  [{}, { settings: { coldGuardTokens: '50k' } }, `change "chats from" under "Cold guard" from 20k to 50k tokens for all folders. Messages to a cold chat under 50k tokens would then go without a check, yours and agents'.`],
+  [{ folders: { [HOME]: { coldGuardTokens: 10_000 } } }, { folder: { coldGuardTokens: null } }, `change "chats from" under "Cold guard" from 10k to 20k tokens for this folder, ${HOME}, by dropping this folder's own setting. Messages to a cold chat under 20k tokens would then go without a check, yours and agents'.`],
+  [{}, { settings: { coldGuardModel: false } }, `turn off "after /model" under "Cold guard" for all folders. Messages after a model switch would then go without a check, yours and agents'.`],
+  [{}, { settings: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for all folders. Other sessions' agents could then wake cold sessions without a check.`],
+  [{}, { folder: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for this folder, ${HOME}. Other sessions' agents could then wake cold sessions in this folder without a check.`],
+  [{}, { session: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for this session. Other sessions' agents could then wake this session without a check while its cache is cold.`],
+  [{ settings: { coldGuardAgents: false }, folders: { [HOME]: { coldGuardAgents: true } } }, { folder: { coldGuardAgents: null } }, `turn off "agent messages" under "Cold guard" for this folder, ${HOME}, by dropping this folder's own setting. Other sessions' agents could then wake cold sessions in this folder without a check.`],
+  [{ settings: { coldSend: 'never' } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "never send" to "ask me" for all folders. Agents could then wake a cold session when you say so.`],
+  [{ settings: { coldSend: 'never', coldSendUnanswered: 'decide' } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "never send" to "ask me" for all folders. Agents could then wake a cold session when you say so. When you're asked about a message and don't answer within 2m, the agent decides.`],
+  [{}, { session: { coldSend: 'decide' } }, `change "Sending to a cold session" from "ask me" to "agent decides" for this session. Agents in this session could then decide for themselves to wake a cold session.`],
+  [{ settings: { coldSend: 'decide', coldSendUnanswered: 'send' } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "agent decides" to "ask me" for all folders. When you're asked about a message and don't answer within 2m, it's sent.`],
+  [{ settings: { coldSend: 'decide' }, folders: { [OTHER]: { coldSendUnanswered: 'send' } } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "agent decides" to "ask me" for all folders. Where a folder or session has "if I don't answer" at "send", a message you don't answer about would then be sent.`],
+  [{}, { settings: { coldSendWait: 1 } }, `change "wait for me" under "Sending to a cold session" from 2 minutes to 1 minute for all folders. When you're asked about a message and don't answer within 1m, it isn't sent.`],
+  [{}, { session: { coldSendUnanswered: 'decide' } }, `change "if I don't answer" under "Sending to a cold session" from "don't send" to "agent decides" for this session. When you're asked about a message and don't answer within 2m, the agent decides.`],
+] as [Peers, Record<string, unknown>, string][]) {
+  test(`the card reads: ${reads.slice(0, 110)}`, async ($: Engine, on: On) => {
+    const { answers, asked } = await peers($, on, world)
+    answers.push(DENY)
+    await call($, 'set', change)
+    expect(asked).toEqual([`cachebeat: Claude wants to ${reads} If you don't answer within 5m, it stays as it is. Allow this?`])
+  })
+}
+
+test('a card for a session that drops its own, and one that says the same of silence but once', async ($: Engine, on: On) => {
+  const { answers, asked } = await peers($, on, { settings: { coldSend: 'send' } })
+  await cmd($, 'sending never')
+  answers.push(DENY, DENY)
+  await call($, 'set', { session: { coldSend: null } })
+  expect(asked[0]).toContain(`Claude wants to change "Sending to a cold session" from "never send" to "always send" for this session by dropping this session's own setting. Agents in this session`)
+  await call($, 'set', { session: { coldSend: 'ask', coldSendWait: 1, coldSendUnanswered: 'send' } })
+  expect(asked[1]!.split("don't answer within 1m, it's sent.")).toEqual([expect.stringContaining('"if I don\'t answer" under'), expect.stringContaining('these stay as they are')])
+})
+
+test("the tool tells the two sizes apart by the menu's names, and the row says Cold guard off covers what is typed", () => {
+  const about = (props(props(SET.inputSchema).settings) as Record<string, { description: string }>)
+  expect(about.coldGuardTokens!.description).toStartWith('In the menu: "chats from" under "Cold guard". ')
+  expect(about.skipSmallTokens!.description).toStartWith('In the menu: "smaller than" under "Skip small chats". ')
+  expect([about.coldGuardTokens!.description, about.skipSmallTokens!.description]).toEqual([expect.stringContaining('not skipSmallTokens'), expect.stringContaining('that is coldGuardTokens')])
+  expect(SET.description).toContain('`tellTheUser`')
+  const row = (args: Record<string, unknown>) => summary(parseSet(args) as SetChange, DEFAULTS, '~')
+  expect(row({ settings: { coldGuard: false } })).toBe('all folders: Cold guard off for messages you type')
+  expect(row({ session: { coldGuard: false } })).toBe('this session Cold guard off for messages you type')
+  expect(row({ folder: { coldGuard: true } })).toBe('this folder (~): Cold guard on')
 })
 
 for (const [name, world] of [
@@ -1230,7 +1269,7 @@ test('on a five-minute cache the card stays four minutes', async ($: Engine, on:
   const shown = nextQuestion()
   const set = call($, 'set', LOOSEN)
   await shown
-  expect(asked[0]).toContain("Unanswered within 4m, it isn't changed.")
+  expect(asked[0]).toContain("If you don't answer within 4m, it stays as it is.")
   await clock.advance(4 * M)
   expect((await set).deny).toContain("didn't answer")
 })

@@ -10,10 +10,9 @@ import { elsewhere, syncSettings } from './config'
 import type { Elsewhere } from './config'
 import { MIN, rt } from './runtime'
 import { cut } from './pane'
-import { GUARD_KEYS, fmt, isObject, rowOf, shown } from './settings'
+import { GUARD_KEYS, fmt, isObject, menuName, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { PATH } from './text'
-import { label } from './tools'
 import type { SetChange } from './tools'
 
 /** The card's answers. */
@@ -31,7 +30,6 @@ export type Layers = { settings: BeatSettings; folder: Partial<BeatSettings>; se
 
 const SENDS = ['never', 'ask', 'decide', 'send']
 const NO_ANSWERS = ['drop', 'decide', 'send']
-const SILENCE: readonly string[] = ['coldSend', 'coldSendWait', 'coldSendUnanswered']
 
 /** Whether `key` going from `was` to `is`, whole settings each, loosens the guard on agents' messages. */
 function isLooser(key: GuardKey, was: BeatSettings, is: BeatSettings) {
@@ -131,21 +129,53 @@ export function notMade(output: unknown): string[] {
   return typeof output === 'object' && output !== null ? Object.values(output).flatMap(notMade) : []
 }
 
-/** What the card asks: each setting, the value it would have, and where. */
+/** How a message fares when the person is asked about it and doesn't answer, under the settings `s`. */
+const silence = (s: BeatSettings) => {
+  const then = { drop: "it isn't sent", decide: 'the agent decides', send: "it's sent" }[s.coldSendUnanswered]
+  return `When you're asked about a message and don't answer within ${fmt(s.coldSendWait * MIN)}, ${then}.`
+}
+
+/** What a change comes to, in a sentence or two, for the settings `s` it leaves in `scope`. */
+function effect({ scope, key }: Item, was: BeatSettings, s: BeatSettings): string[] {
+  const agents = { settings: 'Agents', folder: 'Agents in this folder', session: 'Agents in this session' }[scope]
+  if (key === 'coldGuardTokens') return [`Messages to a cold chat under ${shown(rowOf(key)!.row, s[key], s)} tokens would then go without a check, yours and agents'.`]
+  if (key === 'coldGuardModel') return ["Messages after a model switch would then go without a check, yours and agents'."]
+  if (key === 'coldGuardAgents') {
+    const what = { settings: 'cold sessions without a check', folder: 'cold sessions in this folder without a check', session: 'this session without a check while its cache is cold' }[scope]
+    return [`Other sessions' agents could then wake ${what}.`]
+  }
+  if (key !== 'coldSend') return [silence(s)]
+  if (s.coldSend === 'send') return [`${agents} could then wake cold sessions without asking you.`]
+  if (s.coldSend === 'decide') return [`${agents} could then decide for themselves to wake a cold session.`]
+  // from the agent's own judgment, it is looser only where silence sends
+  if (was.coldSend === 'decide') return [s.coldSendUnanswered === 'send' ? silence(s) : 'Where a folder or session has "if I don\'t answer" at "send", a message you don\'t answer about would then be sent.']
+  return [`${agents} could then wake a cold session when you say so.`, ...(s.coldSendUnanswered === 'drop' ? [] : [silence(s)])]
+}
+
+/** A value as the card reads it: 50k tokens, 2 minutes, "ask me". */
+function valueText(key: GuardKey, s: BeatSettings) {
+  if (key === 'coldSendWait') return `${s[key]} minute${s[key] === 1 ? '' : 's'}`
+  const text = shown(rowOf(key)!.row, s[key], s)
+  return key === 'coldGuardTokens' ? `${text} tokens` : `"${text}"`
+}
+
+/** What the card asks: each setting by its name in the menu, from what to what, where, and what that comes to. */
 export function question(at: Layers, items: readonly Item[], wait: number) {
+  const whole = (l: Layers, scope: Scope): BeatSettings => ({ ...l.settings, ...(scope === 'settings' ? {} : l.folder), ...(scope === 'session' ? l.session : {}) })
   const after = changedBy(at, items)
   const where = { settings: 'for all folders', folder: `for this folder, ${cut(rt.root, PATH)}`, session: 'for this session' }
-  const whole = (scope: Scope): BeatSettings => ({ ...after.settings, ...(scope === 'settings' ? {} : after.folder), ...(scope === 'session' ? after.session : {}) })
-  const each = items.map(({ scope, key, value }) => {
-    const s = whole(scope)
-    return `"${label(key)}" to "${shown(rowOf(key)!.row, s[key], s)}" ${where[scope]}${value === undefined ? ', as set outside it' : ''}`
+  // two changes that come to the same are told so once, after the second
+  const comes = items.map(i => effect(i, whole(at, i.scope), whole(after, i.scope)))
+  const each = items.map(({ scope, key, value }, n) => {
+    const was = whole(at, scope)
+    const s = whole(after, scope)
+    const what = typeof s[key] === 'boolean' ? `turn off ${menuName(key)}`
+      : `change ${menuName(key)} from ${valueText(key, was).replace(/ tokens$/, '')} to ${valueText(key, s)}`
+    const dropped = value === undefined ? `${scope === 'folder' ? ',' : ''} by dropping this ${scope}'s own setting` : ''
+    const then = comes[n]!.filter(text => !comes.slice(n + 1).flat().includes(text))
+    return [`${n ? 'It also' : 'Claude'} wants to ${what} ${where[scope]}${dropped}.`, ...then].join(' ')
   })
-  // both kinds of message go by these two
-  const isBoth = items.some(i => i.key === 'coldGuardTokens' || i.key === 'coldGuardModel')
-  // what silence does, where it lets a message go: the card's change may only show there
-  const silent = items.filter(i => SILENCE.includes(i.key)).map(i => whole(i.scope)).filter(s => s.coldSend === 'ask' && s.coldSendUnanswered !== 'drop')
-    .map(s => ` When you don't answer about a message within ${fmt(s.coldSendWait * MIN)}, ${s.coldSendUnanswered === 'send' ? "it's sent" : 'the agent decides'}.`)
-  return `cachebeat: Claude wants to set ${each.length < 3 ? each.join(', and ') : `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}`}. This loosens the guard on ${isBoth ? 'your messages and ' : ''}agents' messages to cold sessions.${[...new Set(silent)].join('')} Unanswered within ${fmt(wait)}, it isn't changed. Allow it?`
+  return `cachebeat: ${each.join(' ')} If you don't answer within ${fmt(wait)}, ${items.length > 1 ? 'these stay as they are' : 'it stays as it is'}. Allow this?`
 }
 
 /** Why a change wasn't made. */
