@@ -54,6 +54,7 @@ export const unmarked = (text: string) => {
 /** Why a message to a cold session wasn't delivered: the person's answer, their settings, or no answer. */
 export type Why =
   | { is: 'refused'; note: string } // the person chose not to, with what they typed on the question
+  | { is: 'turn' } // they chose, on an earlier question, to send none this turn: they haven't seen this one
   | { is: 'never' }
   | { is: 'decide' } // it is the agent's to decide
   | { is: 'unanswered'; how: keyof typeof NO_ANSWER; isAgents: boolean } // no answer, and whether it is the agent's to decide then
@@ -67,6 +68,7 @@ export function notSent(to: string, r: Pick<Receiver, 'view' | 'tokens'>, why: W
   const carryOn = `ontinue without it, and ${isSub ? 'say in your result that' : 'tell the user'} it wasn't delivered and what it said.`
   const decide = `Send it anyway only if the user asked you to send it, something will break if ${name} doesn't know yet, or your work can't continue without its answer. To do that, resend the full message starting with ${MARK}. Otherwise, c${carryOn}`
   if (why.is === 'refused') return `${opening} The user was asked and chose not to send it${why.note ? `, and wrote: "${oneLine(why.note, 500)}"` : ''}. ${stop} Continue without it.`
+  if (why.is === 'turn') return `${opening} The user chose not to send any messages to cold sessions this turn. ${stop} C${carryOn}`
   if (why.is === 'never') return `${opening} The user's settings block all messages to cold sessions. ${stop} C${carryOn}`
   if (why.is === 'decide') return `${opening} ${decide}`
   return `${opening} ${NO_ANSWER[why.how]} ${why.isAgents ? decide : `Don't resend it${isSub ? '' : ' unless the user asks'}. C${carryOn}`}`
@@ -104,7 +106,9 @@ export function heardFromPerson() {
 const settled = (id: string): Decision | undefined => {
   const refused = rt.coldNo.get(id)
   if (refused) return { why: { is: 'refused', note: refused.note } }
-  return rt.coldTurn === 'drop' ? { why: { is: 'refused', note: '' } } : rt.coldTurn === 'send' ? { how: null } : undefined
+  if (rt.coldTurn === 'drop') return { why: { is: 'turn' } }
+  // never send, set since, is the later word
+  return rt.coldTurn === 'send' && sending().coldSend !== 'never' ? { how: null } : undefined
 }
 
 /** A subagent's send names it, as the question is drawn in the main conversation's terminal. */
@@ -115,8 +119,8 @@ async function nameOf($: EngineInterface, agentId: string | undefined) {
   return name ? `Claude's subagent "${oneLine(name, 60)}"` : 'A subagent of Claude'
 }
 
-/** What came of a question: `answered` where their answer is kept, and read through `settled`; `again` when an earlier question's answer covers this one, or woke the session. */
-type Came = 'once' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
+/** What came of a question: `refused` where it was not to send any this turn; `answered` where their answer is kept, and read through `settled`; `again` when an earlier question's answer covers this one, or woke the session. */
+type Came = 'once' | 'refused' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
 
 /** Whether an earlier answer, or silence, or a message delivered since, leaves nothing to ask about the session `id`. */
 const isOvertaken = (id: string) => rt.isColdUnanswered || settled(id) !== undefined || rt.woken.has(id)
@@ -145,15 +149,21 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
     else open.close?.(NOT_SEEN)
   }
   timer = $.clock.after(UNSEEN, giveUp)
+  // elsewhere than the terminal a drawing isn't sure to be seen here, so the wait begins at once unless one of ours is on show
+  const isBehind = rt.coldAsks.some(ask => ask.isShown) || rt.asking !== null
   rt.coldAsks.push(open)
+  if (!rt.isTerminal && !isBehind) open.arm()
   try {
     const answer = await $.ui.ask(open.text, { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' })
     open.isShown = true
     if (signal.aborted) return 'left'
     // a background subagent's question can be answered with no turn running, when "this turn" is this message alone
     if (answer === SEND || (answer === SEND_ALL && !rt.busy)) return 'once'
+    if (answer === DONT_ALL && rt.busy) {
+      rt.coldTurn = 'drop'
+      return 'refused'
+    }
     if (answer === SEND_ALL) rt.coldTurn = 'send'
-    else if (answer === DONT_ALL && rt.busy) rt.coldTurn = 'drop'
     else rt.coldNo.set(r.id, { note: answer === DONT || answer === DONT_ALL ? '' : answer.trim(), r }) // or words typed under the dialog's own last row
     return 'answered'
   } catch (err) {
@@ -165,11 +175,8 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
       rt.isColdUnanswered = true
       return 'unanswered'
     }
-    // the dialog never came up (`claude -p` has none), or came up where there is no one: nobody chose anything
-    if (open.close === null || !rt.isInteractive) {
-      open.isShown = false
-      return 'nobody'
-    }
+    if (open.close === null) return 'nobody' // no dialog came up: `claude -p` has none
+    if (!open.isShown) return 'unseen' // turned away before anyone saw it, by a rule or another plugin
     rt.coldNo.set(r.id, { note: '', r }) // Esc
     return 'answered'
   } finally {
@@ -206,58 +213,93 @@ async function decide($: EngineInterface, text: string, r: Receiver, isMarked: b
   if (rt.isColdUnanswered) return noAnswer('earlier')
   const came = await askPerson($, text, r, agentId, signal)
   if (came === 'once') return { how: null }
+  if (came === 'refused') return { why: { is: 'refused', note: '' } }
   if (came === 'answered') return settled(r.id)!
   if (came === 'again') return null
   if (came === 'left') return { why: { is: 'unanswered', how: 'asked', isAgents: false } } // no one reads it: the turn is over
   return noAnswer(came === 'unanswered' ? 'asked' : came)
 }
 
+/** A message an agent sends to another session: who to, its text, what the question shows of it, and the subagent that sends it. */
+type Outgoing = { to: string; text: string; shown: string; agentId: string | undefined }
+
 /** The messages found to be for a cold session and not yet decided, by what tells one from another: one whose hook fails isn't sent. */
 const judged = new Map<string, Receiver>()
-const keyOf = (e: { to: string; text: string; agentId?: string }) => JSON.stringify([e.agentId ?? '', e.to, e.text])
+const keyOf = (m: Outgoing) => JSON.stringify([m.agentId ?? '', m.to, m.shown, m.text])
+
+/** Why a message whose hook failed isn't sent, once the cache there was found cold; null when it can go. */
+function failedClosed(m: Outgoing) {
+  const r = judged.get(keyOf(m))
+  judged.delete(keyOf(m))
+  return r ? notSent(m.to, r, { is: 'unanswered', how: 'unseen', isAgents: false }, m.agentId !== undefined) : null
+}
+
+/**
+ * Decides about a message: `send` delivers it, without the agent's mark, and `refuse` answers the agent that it wasn't.
+ * It fails open until the cache there is found cold, and from then on closed (`failedClosed`): an error must not wake it.
+ */
+async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, send: (text: string) => Promise<T>, isDelivered: (sent: T) => boolean, refuse: (reason: string) => T): Promise<T> {
+  const text = unmarked(m.text)
+  await syncSettings($)
+  if (sending().coldSend === 'send') return send(text)
+  let r: Receiver | null = null
+  let decision: Decision | null = null
+  try {
+    while (!decision) {
+      r = await coldReceiver($, m.to, m.agentId !== undefined)
+      if (!r) {
+        judged.delete(keyOf(m))
+        return send(text)
+      }
+      judged.set(keyOf(m), r)
+      decision = await decide($, unmarked(m.shown), r, text !== m.text, m.agentId, signal)
+    }
+    if ('why' in decision) {
+      await countDay($, { blocked: 1 })
+      await save($)
+      judged.delete(keyOf(m))
+      return refuse(notSent(m.to, r!, decision.why, m.agentId !== undefined))
+    }
+    judged.delete(keyOf(m))
+    const { id, name, view, tokens: size } = r!
+    rt.woken.set(id, await $.clock.now()) // before it goes: a file's own message, sent beneath it, is not asked about again
+    let isSent = false
+    try {
+      const sent = await send(text)
+      isSent = isDelivered(sent)
+      if (isSent && decision.how !== null) tell($, `sent to "${name}" on a cold cache${decision.how}: ${coldText(view)}, about ${tokens(size)} tokens cached again there`)
+      return sent
+    } finally {
+      if (!isSent) rt.woken.delete(id)
+    }
+  } finally {
+    passOn()
+  }
+}
+
+/** What a SendFile call sends: its message, if it has one, and its files' names. */
+const fileOf = (e: { to: string; files: string[]; message?: string; agentId?: string }): Outgoing => {
+  const text = e.message ?? ''
+  return { to: e.to, text, shown: text || `files: ${e.files.map(f => f.split(/[\\/]/).at(-1)).join(', ')}`, agentId: e.agentId }
+}
 
 /** The cold guard for messages between sessions, on the side that sends. */
 export function coldSendHooks(on: On) {
+  // an agent's message: the model's own, in a plugin's subagent too. A plugin's code answers for what it sends
   on('session.send', async ($, e, next) => {
-    // an agent's message: the model's own, in a plugin's subagent too. A plugin's code answers for what it sends
     if (e.origin.kind !== 'model' && e.agentId === undefined) return next(e)
-    const text = unmarked(e.text)
-    const message = text === e.text ? e : { ...e, text }
-    await syncSettings($)
-    if (sending().coldSend === 'send') return next(message)
-    let r: Receiver | null = null
-    let decision: Decision | null = null
-    // fails open until the cache there is found cold, and from then on closed: an error here must not wake it
-    try {
-      while (!decision) {
-        r = await coldReceiver($, e.to, e.agentId !== undefined)
-        if (!r) {
-          judged.delete(keyOf(e))
-          return next(message)
-        }
-        judged.set(keyOf(e), r)
-        decision = await decide($, text, r, text !== e.text, e.agentId, next.signal)
-      }
-      if ('why' in decision) {
-        await countDay($, { blocked: 1 })
-        await save($)
-        judged.delete(keyOf(e))
-        return { isDelivered: false, reason: notSent(e.to, r!, decision.why, e.agentId !== undefined) }
-      }
-      judged.delete(keyOf(e))
-      const sent = await next(message)
-      if (sent.isDelivered) {
-        rt.woken.set(r!.id, await $.clock.now())
-        if (decision.how !== null) tell($, `sent to "${r!.name}" on a cold cache${decision.how}: ${coldText(r!.view)}, about ${tokens(r!.tokens)} tokens cached again there`)
-      }
-      return sent
-    } finally {
-      passOn()
-    }
-  }).catch(($, e, next) => {
-    const r = judged.get(keyOf(e))
-    judged.delete(keyOf(e))
-    if (next.called || !r) return next(e)
-    return { isDelivered: false, reason: notSent(e.to, r, { is: 'unanswered', how: 'unseen', isAgents: false }, e.agentId !== undefined) }
+    const m = { to: e.to, text: e.text, shown: e.text, agentId: e.agentId }
+    return guarded($, m, next.signal, text => next(text === e.text ? e : { ...e, text }), sent => sent.isDelivered, reason => ({ isDelivered: false, reason }))
+  }).catch((_$, e, next) => {
+    const reason = next.called ? null : failedClosed({ to: e.to, text: e.text, shown: e.text, agentId: e.agentId })
+    return reason === null ? next(e) : { isDelivered: false, reason }
+  })
+
+  // files, where Claude Code has the tool: they wake a session as a message does
+  on('tool.call', { tool: 'SendFile' }, async ($, e, next) =>
+    guarded($, fileOf(e), next.signal, text => next(text === (e.message ?? '') ? e : { ...e, message: text }), sent => !('deny' in sent && sent.deny) && !('isError' in sent && sent.isError), reason => ({ deny: reason })),
+  ).catch((_$, e, next) => {
+    const reason = next.called ? null : failedClosed(fileOf(e))
+    return reason === null ? next(e) : { deny: reason }
   })
 }

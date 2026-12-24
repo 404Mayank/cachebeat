@@ -41,6 +41,7 @@ export type World = {
   chat?: ReturnType<typeof said>[] // the conversation as the session starts: one there means a resumed session
   id?: string // the session's id, as `$.session.id()` gives it: 's1' unless set
   stored?: Record<string, unknown> // more of the store as the session starts: conversations' records, by key
+  isUndrawn?: boolean // no dialog is seen drawn: as on a surface that tells no hook, or one turned away before it shows
   isStartLeft?: boolean // the test raises session.start itself, through `start()`
   during?: (n: number) => Promise<void> // runs while beat n (from 1) is on its way: turn events can arrive meanwhile
   endGate?: Promise<void> // a session's end, beneath the plugin, waits for this: a hook further down that runs long
@@ -241,10 +242,11 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   // Claude Code draws one dialog at a time: a question held open is drawn at once, or, after `hideNext()`, stands behind another until `draw(nth)`
   const dialogs: unknown[][] = []
   let isHidden = false
-  const draw = async (nth: number) => {
-    const ui = await $.ui.mount({ plugin: 'cachebeat', surface: 'terminal', component: 'AskUserQuestion', requestId: `ask${nth}`, props: { tool: 'AskUserQuestion', questions: dialogs[nth]! } } as never)
+  const drawn = async (questions: unknown[]) => {
+    const ui = await $.ui.mount({ plugin: 'cachebeat', surface: 'terminal', component: 'AskUserQuestion', requestId: `ask${asked.length}`, props: { tool: 'AskUserQuestion', questions } } as never)
     await ui.unmount()
   }
+  const draw = (nth: number) => drawn(dialogs[nth]!)
   on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const q = e.questions[0]!.question
     asked.push(q)
@@ -252,7 +254,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     questions.push(q.replace(/^cachebeat: /, '').replace(/ Unanswered, [^.]*\.(?= Send it\?$)/, '')) // the deadline, a clock time, is read through `asked`
     const isOpen = !answers.length
     if (isOpen) dialogs.push(e.questions as unknown[])
-    if (isOpen && !isHidden) await draw(dialogs.length - 1)
+    if (!isHidden && !world.isUndrawn) await drawn(e.questions as unknown[])
     isHidden = false
     isAsked?.()
     const a = isOpen ? await new Promise<Answer>(r => waiting.push(r)) : answers.shift()!

@@ -153,13 +153,13 @@ test('a conversation\'s record is written when its on/off, keep-alive time or be
   expect(store.get('session:s1')).toEqual({ v: 1, at: 0, enabled: true, keepUntil: 120 * M, beats: 0, warm: null, guard: null, stats: {} })
   await clock.advance(1 * M)
   await $.turn.complete(turn) // its cache written: other sessions read when it goes cold
-  expect(store.get('session:s1')).toEqual({ v: 1, at: 1 * M, enabled: true, keepUntil: 120 * M, beats: 0, warm: 1 * M, guard: null, stats: {}, peer: { ...PEER, lastWarm: 1 * M } })
+  expect(store.get('session:s1')).toEqual({ v: 1, at: 1 * M, enabled: true, keepUntil: 120 * M, beats: 0, warm: 1 * M, guard: null, stats: {}, peer: PEER })
   await clock.advance(1 * M)
   await cmd($, 'guard')
   await $.turn.complete({ ...turn, agentId: 'sub' }) // a subagent's: none of them changed
   expect(store.get('session:s1')).toMatchObject({ at: 1 * M })
   await clock.advance(2 * M)
-  expect(store.get('session:s1')).toEqual({ peer: { ...PEER, lastWarm: 4 * M }, v: 1, at: 4 * M, enabled: true, keepUntil: 120 * M, beats: 1, warm: 4 * M, guard: null, stats: { [dayKey(0)]: BEAT_DAY } }) // the beat's read
+  expect(store.get('session:s1')).toEqual({ peer: PEER, v: 1, at: 4 * M, enabled: true, keepUntil: 120 * M, beats: 1, warm: 4 * M, guard: null, stats: { [dayKey(0)]: BEAT_DAY } }) // the beat's read
   await cmd($, 'off')
   expect(store.get('session:s1')).toMatchObject({ enabled: false, keepUntil: null, beats: 1 })
 })
@@ -186,7 +186,7 @@ test('/clear and /resume leave the record of the conversation left behind as it 
   await cmd($, 'on')
   await $.turn.complete(turn)
   await clock.advance(3 * M)
-  const left = { v: 1, at: 3 * M, enabled: true, keepUntil: null, beats: 1, warm: 3 * M, guard: null, stats: { [dayKey(0)]: BEAT_DAY }, peer: { ...PEER, lastWarm: 3 * M } }
+  const left = { v: 1, at: 3 * M, enabled: true, keepUntil: null, beats: 1, warm: 3 * M, guard: null, stats: { [dayKey(0)]: BEAT_DAY }, peer: PEER }
   expect(store.get('session:s1')).toEqual(left)
   await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } }) // its count back to zero
   await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)

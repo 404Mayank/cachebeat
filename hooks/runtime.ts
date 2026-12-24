@@ -116,7 +116,7 @@ export type Runtime = {
   // messages between sessions (peers.ts, coldsend.ts)
   isUsageLate: boolean // just after /resume, Claude Code's figures are still the conversation left behind's
   peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
-  isInteractive: boolean // someone can be at this session: not, a question no one was shown is no dismissal
+  isTerminal: boolean // questions are drawn in the terminal, where a hook hears each as it shows
   heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
   coldAsks: ColdAsk[] // the questions open about messages to cold sessions: Claude Code shows one at a time
   coldNo: Map<string, Refused> // the sessions the person chose not to send to, by id: until they write here again
@@ -147,7 +147,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
-  isUsageLate: false, peer: null, isInteractive: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
+  isUsageLate: false, peer: null, isTerminal: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()
@@ -165,7 +165,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo', 'peer', 'heardFrom', 'coldNo', 'coldTurn', 'isColdUnanswered'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['isUsageLate', 'fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo', 'peer', 'heardFrom', 'coldNo', 'coldTurn', 'isColdUnanswered'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 

@@ -25,8 +25,7 @@ export type Actions = {
   refuse: (text: string) => void // a typed value the setting doesn't take: says why in the footer
   resetRow: (key: keyof BeatSettings) => void // one setting back to its default; one of this folder's own dropped
   dropKeep: () => void // this session's keep-alive time dropped: it beats with no time limit
-  dropGuard: () => void // this session's own Cold guard dropped: it follows the setting
-  dropMine: (key: keyof Mine) => void // one of the other settings the person has for this session alone dropped, likewise
+  dropMine: (key: keyof Mine) => void // one of the settings this session has for itself alone dropped: it follows the setting
   toggleFolder: () => void // menu changes save for this folder alone, or all folders
 }
 /** What the pane draws from, besides the settings. */
@@ -375,7 +374,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   // kept in its list
   const back = v.focus === 'session' && v.keepUntil !== null ? { label: 'drop the time limit', run: act.dropKeep }
     : !focusedRow ? undefined
-    : focusedRow.key === 'coldGuard' && v.guard !== null ? { label: 'follow the setting in this session', run: act.dropGuard }
+    : focusedRow.key === 'coldGuard' && v.guard !== null ? { label: 'follow the setting in this session', run: () => act.dropMine('coldGuard') }
     : v.mine[focusedRow.key as keyof Mine] !== undefined ? { label: 'follow the setting in this session', run: () => act.dropMine(focusedRow.key as keyof Mine) }
     : v.editsFolder ? (isOwn(focusedRow) ? { label: `back to ${shown(focusedRow, v.allFolders[focusedRow.key], s)} (all folders)`, run: () => act.resetRow(focusedRow.key) } : undefined)
     : s[focusedRow.key] !== DEFAULTS[focusedRow.key] ? { label: `back to ${shown(focusedRow, DEFAULTS[focusedRow.key], s)}`, run: () => act.resetRow(focusedRow.key) }

@@ -221,13 +221,8 @@ export function paneHooks(on: On) {
         if (!rt.editsFolder) return saving($, setSettings($, { [key]: DEFAULTS[key] }, 'global').then(() => say($, `${label(key)} back to its default`)), 'reset row')
         saving($, changeSettings($, { drop: [key] }).then(() => say($, `${label(key)} follows all folders again`)), 'reset row')
       },
-      dropGuard: () => {
-        rt.s.guard = null
-        const { coldGuard: _, ...mine } = rt.s.mine
-        rt.s.mine = mine
-        fireAndForget($, save($).then(() => say($, 'Cold guard follows the settings again in this session')), 'drop guard')
-      },
       dropMine: key => {
+        if (key === 'coldGuard') rt.s.guard = null
         const { [key]: _, ...mine } = rt.s.mine
         rt.s.mine = mine
         fireAndForget($, save($).then(() => say($, `${label(key)} follows the settings again in this session`)), 'drop session setting')

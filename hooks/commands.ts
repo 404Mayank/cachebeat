@@ -3,7 +3,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Mine } from '../types'
 import { cut } from './pane'
-import { accept, AUTO, floored, fmt, parseDuration, parseMinutes, PERSON_ONLY, rowOf, shown } from './settings'
+import { accept, AUTO, droppable, floored, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'
@@ -102,9 +102,10 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined, 
   const usage = to === 'global' ? 'usage: /cachebeat global on|off|<minutes>|auto' : 'usage: /cachebeat local on|off|<minutes>|auto|reset'
   if (to === 'folder' && word === 'reset') {
     // run by anyone but the person, it leaves what is theirs alone to change
-    const kept = isPerson ? [] : PERSON_ONLY.filter(k => rt.own[k] !== undefined)
-    await changeSettings($, { drop: kept.length ? (Object.keys(rt.own) as (keyof BeatSettings)[]).filter(k => !kept.includes(k as never)) : 'all' })
-    return { text: `${where} follows all folders again${kept.length ? `, except ${listed(rt.own)}` : ''} · ${session()}` }
+    const drop = droppable(rt.own)
+    const isAll = isPerson || drop.length === Object.keys(rt.own).length
+    await changeSettings($, { drop: isAll ? 'all' : drop })
+    return { text: `${where} follows all folders again${!isAll ? `, except ${listed(rt.own)}` : ''} · ${session()}` }
   }
   // the interval as the menu takes it: 1 to 55 minutes, a unit or none, or auto. Out of range it changes nothing and
   // says why, as the menu does: the setting holds what was typed or nothing
@@ -219,7 +220,8 @@ export const HELP = [
   '  until 5pm           keep it warm until then (5pm, 5:30pm, 17:30)',
   '  now                 beat right away',
   '  guard on | off      the cold guard, for this session',
-  '  sending ask | never when an agent here messages a cold session (or decide)',
+  "  sending never       don't let agents here wake a cold session (or ask, always)",
+  '  guard agents off    let other sessions wake this one while it is cold',
   '  global on | off     new sessions start on or off, in all folders',
   '  global 30           beat after 30 minutes idle, in all folders (or auto)',
   '  local …             the same for this folder alone; local reset drops it',

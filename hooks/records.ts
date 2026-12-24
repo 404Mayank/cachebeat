@@ -58,22 +58,22 @@ export type Kept = {
   peer?: Peer // what a session about to message this one judges its cache by (peers.ts); absent before 0.13.0
 }
 
-/** `PeerFacts` as last worked out, whether a turn of the main conversation runs, when the cache was last read, and the session's folder. */
-type Peer = PeerFacts & { busy: boolean; lastWarm: number | null; root: string }
+/** `PeerFacts` as last worked out, whether a turn of the main conversation runs, and the session's folder; the record's `warm` says when the cache was last read. */
+type Peer = PeerFacts & { busy: boolean; root: string }
 
 /** What this session's record tells the others now; undefined until it is first worked out, between turns. */
-const peerNow = (): Peer | undefined => (rt.peer ? { ...rt.peer, busy: rt.busy, lastWarm: rt.s.lastWarm, root: rt.root } : undefined)
+const peerNow = (): Peer | undefined => (rt.peer ? { ...rt.peer, busy: rt.busy, root: rt.root } : undefined)
 
 const isTime = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x))
 /** A record's `peer`, if it reads as this version writes it. */
 const peerOf = (x: unknown): Peer | undefined =>
-  isObject(x) && typeof x.busy === 'boolean' && isTime(x.lastWarm) && isTime(x.expiresAt) && isTime(x.tokens) && typeof x.isModelNew === 'boolean'
+  isObject(x) && typeof x.busy === 'boolean' && isTime(x.expiresAt) && isTime(x.tokens) && typeof x.isModelNew === 'boolean'
     && typeof x.root === 'string' && (x.ttl === 'unknown' || chosen(x.ttl) !== undefined) ? x as Peer : undefined
 
 const DAY = 24 * 60 * MIN
 const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
 const KEEP_DAYS = 30 // a record not written for this long is dropped
-const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom, rt.s.mine, peerNow()])
+const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom, rt.s.mine, peerNow(), rt.peer && rt.s.lastWarm])
 /** The most sessions a conversation is followed back through: each move adds one. */
 const LEFT_FROM = 8
 /** A record's `leftFrom`, if it reads as session ids. */

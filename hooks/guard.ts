@@ -9,7 +9,7 @@ import { fireAndForget, tell } from './alerts'
 import { syncSettings } from './config'
 import { heardFromPerson } from './coldsend'
 import { warmedBehind } from './moved'
-import { senderOf } from './peers'
+import { plain, senderOf } from './peers'
 import { countDay, save } from './records'
 import { clockText, nextClock, parseClock } from './text'
 import { readTtl } from './ttl'
@@ -131,11 +131,11 @@ export function guardHooks(on: On) {
   // the cold guard: a message to a session whose cache has gone cold re-caches the whole conversation, so the user is asked
   // first. It fails open (a hook that fails lets the prompt through), except at the question: one not answered Send drops it
   on('prompt.submit', async ($, e, next) => {
-    if (ASKED_ORIGINS.includes(e.origin.kind)) heardFromPerson()
+    if (ASKED_ORIGINS.includes(e.origin.kind) || e.origin.kind === 'sdk') heardFromPerson() // a host of Claude Code's SDK sends what its person writes
     // a message from another session, read by the turn it joins or starts: until that turn ends, one back is a reply
     const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
     const sender = isPeer ? senderOf(e.text) : null
-    if (sender?.address) rt.heardFrom.add(sender.address)
+    if (sender?.address) rt.heardFrom.add(plain(sender.address))
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || rt.busy) return next(e)
     // back from a stretch in which beats ran, the person's first message hears what they did, in tokens
