@@ -2,7 +2,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { fullWindow, isSameLimit, limitOf, SLOW_FORK } from '../hooks/beat'
+import { CUT, FORK_DEADLINE, fullWindow, isSameLimit, limitOf } from '../hooks/beat'
 import { FAILING, LIMITED, ON_NEW_CONVERSATION, reset, rt } from '../hooks/runtime'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
@@ -439,97 +439,51 @@ test('on a five-minute cache a rate-limited beat is tried while the cache lasts,
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
 })
 
-/** A world whose first beat is held on its way until `release()`, as Claude Code holds a fork while it tries again. */
+/** A world whose first beat is held on its way until `release()` (or cut), as Claude Code holds a fork while it tries again. */
 function held(world: World) {
   const h = { release: () => {} }
   world.during = n => (n === 1 ? new Promise<void>(r => (h.release = r)) : Promise.resolve())
   return h
 }
 
-test('a rate-limited beat Claude Code already tried again itself (an API key waits out retry-after) waits at once: no tries of our own on top', async ($: Engine, on: On) => {
-  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, fork: [LIMIT, LIMIT, ok] }
-  const h = held(world)
+test('a beat with no answer within a minute is cut, and retried as a failed try of ours: no second beat at once (found live at 1m)', async ($: Engine, on: On) => {
+  // found live on an API key: Claude Code tried a 429 four times in 3m 34s, and once answered, a second beat went 21 ms later
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, settings: { interval: 1 }, fork: [ok] }
+  held(world)
   const { clock, forks, logs } = await setup($, on, world)
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE)
-  await clock.advance(3.5 * M) // found live: four tries, 70 s apart
-  h.release()
-  await clock.settle()
-  await clock.advance(5 * RETRY)
-  expect(forks).toEqual([IDLE])
-  expect(logs).toEqual(["beats wait for your next message: the API rate-limited the beat, after Claude Code's own retries"])
-  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
-  // after the next message, a 429 answered at once is ours to retry again
-  await $.turn.complete(turn)
-  await clock.advance(IDLE + RETRY)
-  expect(forks).toEqual([IDLE, IDLE + 3.5 * M + 5 * RETRY + IDLE, IDLE + 3.5 * M + 5 * RETRY + IDLE + RETRY])
+  await clock.advance(M + FORK_DEADLINE + 1_000)
+  expect(forks).toEqual([M]) // cut at 2m, the retry a minute on
+  await clock.advance(RETRY)
+  expect(forks).toEqual([M, M + FORK_DEADLINE + RETRY])
+  expect(logs).toEqual(['♥ kept warm · 90k read, 0 written'])
 })
 
-test('an overloaded beat Claude Code already tried again itself waits at once', async ($: Engine, on: On) => {
-  const OVERLOADED = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
-  const world: World = { promptCache: { ttl: '1h' }, fork: [OVERLOADED, OVERLOADED, ok] }
-  const h = held(world)
+test('a beat cut four times in a row waits for the next message, and says it had no answer', async ($: Engine, on: On) => {
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' } }
+  world.during = () => new Promise<void>(() => {}) // never answered
   const { clock, forks, logs } = await setup($, on, world)
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(IDLE)
-  await clock.advance(2 * M)
-  h.release()
-  await clock.settle()
-  await clock.advance(5 * RETRY)
-  expect(forks).toEqual([IDLE])
-  expect(logs).toEqual(["beats wait for your next message: overloaded, after Claude Code's own retries"])
+  await clock.advance(IDLE + 4 * (FORK_DEADLINE + RETRY))
+  expect(forks).toEqual([0, 1, 2, 3].map(i => IDLE + i * (FORK_DEADLINE + RETRY)))
+  expect(logs).toEqual([`beats wait for your next message: ${CUT} 4 times in a row`])
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: FAILING })
 })
 
-test('a slow failure while a request since warmed the cache leaves the next beat to that request, as a quick one does', async ($: Engine, on: On) => {
-  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, fork: [LIMIT, ok], settings: { interval: 20 } }
+test('a beat answered within the deadline is not cut, and counts from when it was sent', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { interval: 3 } }
   const h = held(world)
   const { clock, forks, logs } = await setup($, on, world)
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(20 * M) // the beat is held
-  await clock.advance(M)
-  await $.turn.start({ text: 'hi', turnId: 't' })
-  await $.turn.complete(turn) // answered at 21m: warm from it
-  await clock.advance(2 * M)
+  await clock.advance(3 * M + FORK_DEADLINE - 1_000)
   h.release()
   await clock.settle()
-  expect(logs.filter(l => l.startsWith('beats wait'))).toEqual([])
-  await clock.advance(20 * M)
-  expect(forks).toEqual([20 * M, 41 * M])
-})
-
-test('a beat Claude Code answered only after trying again itself counts from its last try: the next beat is not sent at once', async ($: Engine, on: On) => {
-  // found live: a fork answered after 3m 34s, and a second beat went 21 ms later, counted from when the first began
-  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, settings: { interval: 3 } }
-  const h = held(world)
-  const { clock, forks } = await setup($, on, world)
-  await cmd($, 'on')
-  await $.turn.complete(turn)
   await clock.advance(3 * M)
-  await clock.advance(213_000)
-  h.release()
-  await clock.settle()
-  await clock.advance(1_000)
-  expect(forks).toEqual([3 * M]) // not a second at 3m + 213 s
-  await clock.advance(3 * M)
-  expect(forks).toEqual([3 * M, 3 * M + 213_000 - SLOW_FORK + 3 * M])
-})
-
-test('a beat answered within SLOW_FORK counts from when it was sent, however long its answer took', async ($: Engine, on: On) => {
-  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, settings: { interval: 3 } }
-  const h = held(world)
-  const { clock, forks } = await setup($, on, world)
-  await cmd($, 'on')
-  await $.turn.complete(turn)
-  await clock.advance(3 * M)
-  await clock.advance(SLOW_FORK)
-  h.release()
-  await clock.settle()
-  await clock.advance(2 * M)
-  expect(forks).toEqual([3 * M, 6 * M]) // the beat counted from 3m comes due as it's answered: sent at once
+  expect(forks).toEqual([3 * M, 6 * M])
+  expect(logs).toEqual(['♥ kept warm · 90k read, 0 written', '♥ kept warm · 90k read, 0 written'])
 })
 
 test('failed tries of another kind count toward the rate-limited beat\'s retries, and the line says retries, not 429s', async ($: Engine, on: On) => {
@@ -686,7 +640,7 @@ test('a turn answered while a rate-limited beat was on its way keeps beats going
     fork: [LIMIT, ok], settings: { interval: 20 },
     during: async n => {
       if (n > 1) return
-      await clock.advance(1 * M)
+      await clock.advance(30_000) // within the beat's deadline
       await $.turn.start({ text: 'hi', turnId: 't2' })
       await step($, 't2', 0)
       await $.turn.complete({ ...turn, turnId: 't2' })
@@ -697,7 +651,7 @@ test('a turn answered while a rate-limited beat was on its way keeps beats going
   await clock.advance(20 * M)
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: null })
   await clock.advance(20 * M)
-  expect(forks).toEqual([20 * M, 41 * M])
+  expect(forks).toEqual([20 * M, 40.5 * M])
   expect(logs.some(l => l.startsWith('beats wait'))).toBe(false)
 })
 
@@ -748,6 +702,32 @@ test('on usage credits a used-up limit whose reset moves a few seconds, across a
   await $.turn.complete(turn)
   await clock.advance(IDLE)
   expect(logs).toHaveLength(2)
+})
+
+test('on usage credits a used-up limit whose reset drifts a few seconds at every answer is said once', async ($: Engine, on: On) => {
+  const reset = 20 * IDLE
+  const world: World = { percentUsed: 100, resetsAt: at(reset), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  for (let i = 1; i <= 4; i++) { // 20 s later each time: 80 s from the first in all, never 60 s from the one before
+    await $.turn.complete(turn)
+    await clock.advance(IDLE)
+    world.resetsAt = at(reset + i * 20_000)
+  }
+  expect(forks).toEqual([])
+  expect(logs).toHaveLength(1)
+})
+
+test('after /clear a used-up limit is said again in the new conversation', async ($: Engine, on: On) => {
+  const world: World = { percentUsed: 100, resetsAt: at(20 * IDLE), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } }
+  const { clock, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs.filter(l => l.includes('usage limit reached'))).toHaveLength(2)
 })
 
 test('on usage credits a used-up limit is said once, not after every message, and again once beats have gone through', async ($: Engine, on: On) => {

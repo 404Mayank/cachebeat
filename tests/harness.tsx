@@ -193,11 +193,18 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   mock.env(on, world.env ?? {})
   on('settings.read', (_$, e) => ({ value: e.source ? world.sources?.[e.source] ?? {} : world.settingsFile ?? {} }) as never)
   const prompts: string[] = []
-  on('model.fork', async (_$, e) => {
+  on('model.fork', async (_$, e, next) => {
     prompts.push(e.prompt)
     forks.push(clock.now())
-    if (world.during) await world.during(forks.length)
-    return { value: replies[forks.length - 1] ?? replies.at(-1) ?? ok } as never
+    const n = forks.length
+    if (world.during) {
+      // the fork's signal aborted (cachebeat cut it at its deadline): it resolves `aborted` at once, as the engine's does,
+      // with what came back before the abort (here nothing)
+      const signal = next.signal
+      const cut = new Promise<'cut'>(r => (signal.aborted ? r('cut') : signal.addEventListener('abort', () => r('cut'))))
+      if (await Promise.race([world.during(n).then(() => 'done' as const), cut]) === 'cut') return { value: { isAnswered: false, reason: 'aborted', usage: usage(0, 0) } } as never
+    }
+    return { value: replies[n - 1] ?? replies.at(-1) ?? ok } as never
   })
   const tails: (string | undefined)[] = []
   on('ui.render', { component: 'PromptHint' }, ($, e) => {

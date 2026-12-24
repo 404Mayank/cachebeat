@@ -2,7 +2,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { classifyBeat, missOutcome } from '../hooks/beat'
+import { classifyBeat, CUT, missOutcome } from '../hooks/beat'
 import type { BeatContext, Fork } from '../hooks/beat'
 import { IDLE, RETRY } from '../hooks/scheduler'
 import { cmd, draw, M, ok, row, secondTurn, setup, stateNow, step, SWITCH, turn, usage } from './harness'
@@ -321,6 +321,15 @@ test('classifyBeat: failures stop, wait for the next turn, or retry, as the erro
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 2 }).kind).toBe('retry')
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3 })).toEqual({ kind: 'failing', said: 'overloaded 4 times in a row' })
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3, isEnabled: false }).kind).toBe('retry')
+})
+
+test('classifyBeat: a beat cachebeat cut at its deadline says so, and counts as kept warm when it had read the cache', () => {
+  const aborted = (read: number) => failed({ reason: 'aborted', error: undefined, status: undefined, usage: usage(read, 0) })
+  expect(classifyBeat(aborted(0), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'retry', label: CUT })
+  expect(classifyBeat(aborted(90_000), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'read-then-failed', label: CUT, read: 90_000, wrote: 0 })
+  expect(classifyBeat(aborted(0), { ...IDLE_BEAT, isCut: true, retries: 3 })).toEqual({ kind: 'failing', said: `${CUT} 4 times in a row` })
+  expect(classifyBeat(aborted(0), IDLE_BEAT)).toEqual({ kind: 'retry', label: 'aborted' }) // cut by Claude Code, not by us
+  expect(classifyBeat(failed({ status: 429, error: 'rate_limit' }), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'limited' }) // answered before the cut
 })
 
 test('classifyBeat: out of reach after the first turn, a new model\'s cache written, a lapsed cache not served', () => {

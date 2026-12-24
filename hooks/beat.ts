@@ -16,10 +16,12 @@ import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
 
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
-// a beat's one request is answered well within this, a one-period reply: a fork that took longer was tried again by Claude
-// Code itself, which on an API key waits out a 429's retry-after, up to ten times (found live: 3m 34s for four tries)
-export const SLOW_FORK = MIN
-const BY_HOST = "after Claude Code's own retries"
+// a beat's one-period reply comes well within this. Past it the fork is cut: Claude Code may be trying the request again
+// itself (on an API key it waits out a 429's retry-after, up to ten times: found live, four tries in 3m 34s), and then
+// the try that read the cache is unknown and its tries add to ours. Cut, it's a failed try of ours, retried as one
+export const FORK_DEADLINE = MIN
+/** What a beat cut at FORK_DEADLINE says of itself. */
+export const CUT = 'no answer within a minute'
 
 /**
  * The conversation's messages; null where they can't be read: in the process ← left behind (the agents view's host),
@@ -243,19 +245,18 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const ccBefore = rt.promptCache?.expiresAt // Claude Code's own expiry before it: one that moves after was moved by the beat
   rt.beating = true
   // tagged, so a request log or a proxy tells a beat from the user's own messages, and the model too
-  const forking = $.model.fork({ prompt: rt.busy ? ASK_MID_TURN : ASK })
+  const cut = new AbortController()
+  const deadline = $.clock.after(FORK_DEADLINE, () => cut.abort())
+  const forking = $.model.fork({ prompt: rt.busy ? ASK_MID_TURN : ASK }, { signal: cut.signal })
   const r = await forking.finally(() => {
+    deadline.cancel()
     rt.beating = false
     release()
   })
-  const answeredAt = await $.clock.now()
-  // Claude Code tried the request again itself: the one that read the cache went out well after the beat began, no
-  // earlier than SLOW_FORK before the answer. Counted from the beat's start, the next beat would come due at once
-  const isRetriedByHost = answeredAt - sentAt > SLOW_FORK
-  const readFrom = isRetriedByHost ? answeredAt - SLOW_FORK : sentAt
   const rest = 'usage' in r ? { input: r.usage.input_tokens, output: r.usage.output_tokens } : { input: 0, output: 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
+    isCut: cut.signal.aborted,
   })
   // answered (a paused session's by /cachebeat now): no limit holds beats back
   if (action.kind !== 'stale' && (r.isAnswered || r.reason === 'empty-reply')) {
@@ -289,11 +290,10 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       // before the cache lapses, beats wait, as for a limit: the account isn't at fault, so this never stops beating.
       // The tries count every failure in a row, so the line says the retries failed, not that each was a 429
       if (rt.retries + 1 > MAX_RETRIES) return holdForLimit($, `${said}, after ${MAX_RETRIES} retries`, null)
-      return retryBeat($, 'rate-limited', warmedAt, end, () => holdForLimit($, `${said}, and the cache lapses before another try`, null),
-        isRetriedByHost ? () => holdForLimit($, `${said}, ${BY_HOST}`, null) : null)
+      return retryBeat($, 'rate-limited', warmedAt, end, () => holdForLimit($, `${said}, and the cache lapses before another try`, null))
     }
     case 'read-then-failed':
-      warmFrom(readFrom)
+      warmFrom(sentAt)
       await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false, rest))
       await schedule($)
       return `${action.label} after the cache was read; it counts as kept warm`
@@ -302,16 +302,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       if (action.kind === 'failing') rt.retries++
       await pause($, action.kind === 'refused' ? REFUSED : FAILING, action.said)
       return `beats wait for your next message: ${action.said}`
-    case 'retry': {
-      // an overloaded or failing API answers at once: one that took this long was tried again by Claude Code. A request
-      // with no answer (cut off, timed out) may have been one long wait, and is tried again as before
-      const isSpent = isRetriedByHost && (action.label === 'overloaded' || action.label === 'server_error')
-      return retryBeat($, action.label, warmedAt, end, null, isSpent ? async () => {
-        const said = `${action.label}, ${BY_HOST}`
-        await pause($, FAILING, said)
-        return `beats wait for your next message: ${said}`
-      } : null)
-    }
+    case 'retry': return retryBeat($, action.label, warmedAt, end, null)
     case 'out-of-reach':
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // paid for, though no beat of the count
       await pause($, OUT_OF_REACH, OUT_OF_REACH)
@@ -320,7 +311,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'new-model': {
       // the first beat on a new model writes its cache, as the next turn would have: kept warm from here
       rt.s.warmModel = model
-      warmFrom(readFrom)
+      warmFrom(sentAt)
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // it paid for the write, though it is no beat of the count
       const warmed = `♥ warmed the new model's cache · ${tokens(action.wrote)} written`
       tell($, warmed)
@@ -330,7 +321,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'not-served': {
       const { got, wrote } = action
       // stamped before any await: the claim is released, and a beat entering meanwhile must count from this one
-      warmFrom(readFrom)
+      warmFrom(sentAt)
       await countDay($, beatAdd(model, ttlBefore, got, wrote, false, rest)) // what it cost, though no beat of the count
       // the evidence read again: the lifetime may have moved since the beat was timed (credits, a setting, Claude Code's
       // report), and Claude Code may have examined this miss
@@ -366,7 +357,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       const { got, wrote } = action
       rt.s.missed = 0
       rt.isFaultSaid = false
-      warmFrom(readFrom)
+      warmFrom(sentAt)
       // what the conversation's cache holds: a fork that tried a tool asks twice, and its usage counts both reads
       rt.s.lastRead = rt.cached > 0 ? Math.min(got, rt.cached) : got
       rt.s.lastWrote = wrote
@@ -387,12 +378,9 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
 /**
  * A beat failed in a way that may clear by itself: tried again a minute on, or sooner if the cache would lapse first.
  * `warmedAt` is when the cache was last read as the beat began; `end` stops beating, or says why no beat was sent;
- * `lapses`, when given, is what happens instead when no try is left before the cache lapses; `spent`, when given, what
- * happens instead of a try of ours: Claude Code already tried the request again itself, as often as it would, and more
- * tries from here would multiply its own.
+ * `lapses`, when given, is what happens instead when no try is left before the cache lapses.
  */
-async function retryBeat($: EngineInterface, label: string, warmedAt: number | null, end: (why: string) => Promise<string>,
-  lapses: (() => Promise<string>) | null, spent: (() => Promise<string>) | null) {
+async function retryBeat($: EngineInterface, label: string, warmedAt: number | null, end: (why: string) => Promise<string>, lapses: (() => Promise<string>) | null) {
   if (rt.s.enabled) rt.retries++
   rt.lastFailure = label
   // a request sent meanwhile warmed the cache: no retry, the next beat counts from it. That request's own schedule() may
@@ -400,7 +388,6 @@ async function retryBeat($: EngineInterface, label: string, warmedAt: number | n
   const isWarmedSince = rt.s.lastWarm !== warmedAt
   if (rt.s.enabled && !rt.stepping) {
     if (isWarmedSince) await schedule($)
-    else if (spent) return spent()
     else if (await scheduleRetry($) === 'lapses') {
       if (lapses) return lapses()
       // no try is left before the cache lapses: the API's failure is why, said as such
@@ -427,6 +414,7 @@ export type BeatContext = {
   wasCached: number // tokens the main conversation's last request read or wrote, as it was sent
   isNewModel: boolean // the model is not the one the cache was warmed on
   since: number // ms since the cache was last read, as the beat began
+  isCut?: boolean // cut at FORK_DEADLINE by cachebeat itself, not by Claude Code
 }
 
 /** What to do about a beat's answer: what `classifyBeat` makes of it. */
@@ -452,7 +440,7 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
   if (c.isStale) return { kind: 'stale', got: 'usage' in r ? r.usage.cache_read_input_tokens : 0, wrote: 'usage' in r ? r.usage.cache_creation_input_tokens : 0 }
   if (!r.isAnswered && r.reason !== 'empty-reply') {
     if (r.reason === 'nothing-to-fork') return { kind: 'stop', why: 'nothing to keep warm' }
-    const kind = r.reason === 'api-error' ? r.error : r.reason
+    const kind = r.reason === 'api-error' ? r.error : r.reason === 'aborted' && c.isCut ? CUT : r.reason
     // a fork whose first request was served read the cache before the failure: warm from it, and a retry would pay again
     const read = r.usage.cache_read_input_tokens
     if (read > MISSED) return { kind: 'read-then-failed', label: kind, read, wrote: r.usage.cache_creation_input_tokens }
@@ -470,7 +458,7 @@ export function classifyBeat(r: Fork, c: BeatContext): BeatAction {
     }
     // a few tries, as Claude Code makes: past them the API isn't coming back soon, and the next turn starts beats again
     if (c.isEnabled && c.retries + 1 > MAX_RETRIES) return { kind: 'failing', said: `${kind} ${MAX_RETRIES + 1} times in a row` }
-    return { kind: 'retry', label: 'error' in r ? r.error : r.reason }
+    return { kind: 'retry', label: kind }
   }
   const { cache_read_input_tokens: got, cache_creation_input_tokens: wrote } = r.usage
   // after a conversation's first turn, a beat reading well short of what that turn cached, and writing the rest:
