@@ -535,7 +535,7 @@ test('a rate-limited beat Claude Code tried again itself for over a minute waits
   await clock.settle()
   await clock.advance(5 * RETRY)
   expect(forks).toEqual([IDLE])
-  expect(logs).toEqual(["beats wait for your next message: the API rate-limited the beat, after Claude Code's own retries"])
+  expect(logs).toEqual(["beats wait for your next message: the API rate-limited the beat, after more than a minute of tries"])
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
   // after the next message a 429 answered at once is ours to retry
   await $.turn.complete(turn)
@@ -555,7 +555,7 @@ test('an overloaded beat Claude Code tried again itself for over a minute waits 
   await clock.settle()
   await clock.advance(2 * RETRY)
   expect(forks).toEqual([IDLE])
-  expect(logs).toEqual(["beats wait for your next message: overloaded, after Claude Code's own retries"])
+  expect(logs).toEqual(["beats wait for your next message: overloaded, after more than a minute of tries"])
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: FAILING })
 })
 
@@ -576,7 +576,7 @@ for (const [what, reply, isSpent] of [
     await clock.settle()
     await clock.advance(2 * RETRY)
     expect(forks.length).toBe(isSpent ? 1 : 2)
-    expect(logs.some(l => l.includes("after Claude Code's own retries"))).toBe(isSpent)
+    expect(logs.some(l => l.includes("after more than a minute of tries"))).toBe(isSpent)
   })
 }
 
