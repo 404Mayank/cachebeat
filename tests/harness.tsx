@@ -55,11 +55,13 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   // Registered before mock.clock's hooks, which sit beneath it, and as `clock.*`: a second `clock.now` would be a repeat
   let skew = 0
   let held: Promise<void> | null = null // the next `clock.now` answers once this resolves: a step's check left waiting
+  let heldAfter = 0 // reads of the time let through before `held` applies
   let afters = 0 // the waits asked for since the start: one chain of steps asks one a minute
   on('clock.*', async (_$, e, next) => {
     if (next.event === 'clock.after') afters++
     const r = await next(e)
-    if (next.event === 'clock.now' && held) {
+    if (next.event === 'clock.now' && held && heldAfter > 0) heldAfter--
+    else if (next.event === 'clock.now' && held) {
       const until = held
       held = null
       await until
@@ -264,7 +266,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
     clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
-    store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>) => (held = until), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
+    store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>, after = 0) => ((heldAfter = after), (held = until)), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     files, fsReads, stats, lists, carriedWrites, writeFile: (path: string, text: string) => files.set(path, text), removeFile: (path: string) => files.delete(path),
     appendTo: (id: string, row: unknown) => files.set(transcriptOf(id), `${files.get(transcriptOf(id)) ?? ''}${JSON.stringify(row)}\n`),
     rewind: (n: number) => (chat = chat.slice(0, -n)), talk: (text: string) => (chat = [...chat, said('user', text), said('assistant', 'ok')]),

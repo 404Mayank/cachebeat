@@ -261,7 +261,7 @@ test("a beat finishing after a newer one has entered leaves that one's claim alo
   const world: World = {
     settings: { interval: 3 },
     during: async n => {
-      if (n === 1) t.holdNow(new Promise<void>(r => (release = r))) // beat 1's next read of the time, once it is answered, waits
+      if (n === 1) t.holdNow(new Promise<void>(r => (release = r)), 1) // beat 1's second read of the time once answered (the first, when it was answered, is before the claim ends) waits
       if (n === 2) { parked(); await new Promise<void>(() => {}) } // beat 2 is on its way, and stays so
     },
   }
@@ -277,6 +277,28 @@ test("a beat finishing after a newer one has entered leaves that one's claim alo
   await first
   expect(await cmd($, 'now')).toBe('a beat is on its way; the next counts from it') // letting go of beat 2's claim would send a third
   expect(t.forks.length).toBe(2)
+})
+
+test('a beat stamps its warmth before its claim ends: /cachebeat now meanwhile finds it on its way, not a cold cache', async ($: Engine, on: On) => {
+  // found in review of a draft that read the answer's time after letting go of the claim
+  let t!: Awaited<ReturnType<typeof setup>>
+  let open!: () => void
+  const world: World = {
+    env: { FORCE_PROMPT_CACHING_5M: '1' },
+    during: async n => { if (n === 1) t.holdNow(new Promise<void>(r => (open = r))) }, // the time read once it is answered waits
+  }
+  t = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(4 * M - 1_000)
+  void t.clock.advance(1_000)
+  // the beat is answered, and its read of the time waits: a moment of real time lets the engine's hops run
+  await new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 100))
+  expect(t.forks).toEqual([4 * M])
+  expect(await cmd($, 'now')).toBe('a beat is on its way; the next counts from it')
+  open()
+  await t.clock.settle()
+  expect((await stateNow($)).session.paused).toBe(null)
 })
 
 test('a turn whose end was skipped leaves the next turn its own start, if none of its requests are seen', async ($: Engine, on: On) => {
