@@ -1,14 +1,15 @@
 // `/cachebeat` and its words: what each does, and the line it answers with.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
-import type { BeatSettings } from '../types'
+import type { BeatSettings, Mine } from '../types'
 import { cut } from './pane'
-import { AUTO, floored, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
+import { accept, AUTO, floored, fmt, parseDuration, parseMinutes, PERSON_ONLY, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'
 import { label } from './tools'
 import { beatNow } from './beat'
+import { heardFromPerson } from './coldsend'
 import { changeSettings, SettingsError, setSettings, syncSettings } from './config'
 import type { Target } from './config'
 import { openSettings } from './paneController'
@@ -94,14 +95,16 @@ type Reply = { text: string; isError?: boolean }
  * `/cachebeat global …` and `local …`: whether new sessions start on, saved for all folders or this one and applied
  * to this session too, or the interval, which changes only the interval.
  */
-async function scoped($: EngineInterface, to: Target, word: string | undefined): Promise<Reply> {
+async function scoped($: EngineInterface, to: Target, word: string | undefined, isPerson: boolean): Promise<Reply> {
   await syncSettings($)
   const where = to === 'folder' ? here() : 'all folders'
   const session = () => `this session: ${rt.s.enabled ? `on, ${every()}` : 'off'}`
   const usage = to === 'global' ? 'usage: /cachebeat global on|off|<minutes>|auto' : 'usage: /cachebeat local on|off|<minutes>|auto|reset'
   if (to === 'folder' && word === 'reset') {
-    await changeSettings($, { drop: 'all' })
-    return { text: `${where} follows all folders again · ${session()}` }
+    // run by anyone but the person, it leaves what is theirs alone to change
+    const kept = isPerson ? [] : PERSON_ONLY.filter(k => rt.own[k] !== undefined)
+    await changeSettings($, { drop: kept.length ? (Object.keys(rt.own) as (keyof BeatSettings)[]).filter(k => !kept.includes(k as never)) : 'all' })
+    return { text: `${where} follows all folders again${kept.length ? `, except ${listed(rt.own)}` : ''} · ${session()}` }
   }
   // the interval as the menu takes it: 1 to 55 minutes, a unit or none, or auto. Out of range it changes nothing and
   // says why, as the menu does: the setting holds what was typed or nothing
@@ -131,17 +134,76 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined):
   return { text: `${where}: ${isMinutes ? saved : `new sessions start ${word}`}${kept} · this session: ${state}` }
 }
 
-/** `/cachebeat guard on|off`: this session's own Cold guard, over the setting's; bare, how it stands. */
-async function guardCommand($: EngineInterface, word: string | undefined): Promise<Reply> {
-  if (word === 'on' || word === 'off') {
-    rt.s.guard = word === 'on'
-    await save($)
-    return { text: `this session: Cold guard ${word}` }
+/** Sets one of what the person has for this session alone (`Mine`), or with undefined drops it, so the setting applies again. */
+async function setMine($: EngineInterface, key: keyof Mine, value: Value | undefined) {
+  const { [key]: _, ...rest } = rt.s.mine
+  rt.s.mine = value === undefined ? rest : { ...rest, [key]: value }
+  await save($)
+}
+
+/** One of those as it applies here, and where from: `don't send (this folder)`. */
+function mineText(key: keyof Mine) {
+  const from = rt.s.mine[key] !== undefined ? 'this session' : rt.own[key] !== undefined ? 'this folder' : 'all folders'
+  return `${shown(rowOf(key)!.row, rt.s.mine[key] ?? rt.cfg[key], rt.cfg)} (${from})`
+}
+
+const THEIRS = 'nothing changed: only the user changes this, by typing it or in /cachebeat settings › Limits'
+
+/**
+ * `/cachebeat guard on|off`: this session's own Cold guard, over the setting's, and `guard agents on|off`, that for other
+ * sessions' messages alone; `reset` follows the settings again; bare, how they stand. Run by anyone but the person,
+ * `on` and `off` cover the messages typed here alone, as `set` does.
+ */
+async function guardCommand($: EngineInterface, words: string[], isPerson: boolean): Promise<Reply> {
+  const usage = 'usage: /cachebeat guard on|off|reset · guard agents on|off|reset'
+  const [first, second, ...more] = words
+  const isAgents = first === 'agents'
+  const word = isAgents ? second : first
+  const extra = isAgents ? more.length > 0 : second !== undefined
+  if (word !== undefined && (extra || !['on', 'off', 'reset'].includes(word))) return { text: `didn't understand "${words.join(' ')}" · ${usage}`, isError: true }
+  if (word !== undefined && isAgents) {
+    if (!isPerson) return { text: THEIRS, isError: true }
+    await syncSettings($)
+    await setMine($, 'coldGuardAgents', word === 'reset' ? undefined : word === 'on')
+    return { text: `this session: Cold guard for agent messages ${mineText('coldGuardAgents')}` }
   }
-  if (word !== undefined) return { text: `didn't understand "${word}" · usage: /cachebeat guard on|off`, isError: true }
+  if (word !== undefined) {
+    rt.s.guard = word === 'reset' ? null : word === 'on'
+    if (isPerson) await setMine($, 'coldGuard', rt.s.guard ?? undefined)
+    else await save($)
+    if (word === 'reset') await syncSettings($)
+    return { text: `this session: Cold guard ${word === 'reset' ? `as the settings say, ${rt.cfg.coldGuard ? 'on' : 'off'}` : word}` }
+  }
   await syncSettings($)
   const from = rt.s.guard !== null ? 'this session' : rt.own.coldGuard !== undefined ? 'this folder' : 'all folders'
-  return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · usage: /cachebeat guard on|off` }
+  return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · agent messages ${mineText('coldGuardAgents')} · ${usage}` }
+}
+
+/** `/cachebeat sending`'s words for what an agent's message to a cold session does. */
+const SENDS = { ask: 'ask', decide: 'decide', never: 'never', always: 'send' } as const
+const NO_ANSWERS = { drop: 'drop', decide: 'decide', send: 'send' } as const
+
+/** `/cachebeat sending …`: what this session does when an agent here messages a cold session, over the settings. The person's alone. */
+async function sendingCommand($: EngineInterface, words: string[], isPerson: boolean): Promise<Reply> {
+  const usage = 'usage: /cachebeat sending ask|decide|never|always|reset · sending wait 5m|reset · sending unanswered drop|decide|send|reset'
+  await syncSettings($)
+  const stands = () => {
+    const at = `Sending to a cold session: ${mineText('coldSend')}`
+    return (rt.s.mine.coldSend ?? rt.cfg.coldSend) !== 'ask' ? at : `${at} · wait for me ${mineText('coldSendWait')} · if I don't answer ${mineText('coldSendUnanswered')}`
+  }
+  if (!words.length) return { text: `${stands()} · ${usage}` }
+  if (!isPerson) return { text: THEIRS, isError: true }
+  const [first, ...rest] = words
+  const word = rest.join('')
+  if (first === 'reset' && !rest.length) for (const key of ['coldSend', 'coldSendWait', 'coldSendUnanswered'] as const) await setMine($, key, undefined)
+  else if (first === 'wait' && word) {
+    const wait = word === 'reset' ? undefined : accept('coldSendWait', word)
+    if (word !== 'reset' && wait === undefined) return { text: `nothing changed: wait takes 1 to 15 minutes, like 5m, not "${rest.join(' ')}"`, isError: true }
+    await setMine($, 'coldSendWait', wait)
+  } else if (first === 'unanswered' && (word === 'reset' || Object.hasOwn(NO_ANSWERS, word))) await setMine($, 'coldSendUnanswered', word === 'reset' ? undefined : word)
+  else if (!rest.length && Object.hasOwn(SENDS, first!)) await setMine($, 'coldSend', SENDS[first as keyof typeof SENDS])
+  else return { text: `didn't understand "${words.join(' ')}" · ${usage}`, isError: true }
+  return { text: `this session: ${stands()}` }
 }
 
 const OPENED = 'settings opened'
@@ -155,6 +217,7 @@ export const HELP = [
   '  until 5pm           keep it warm until then (5pm, 5:30pm, 17:30)',
   '  now                 beat right away',
   '  guard on | off      the cold guard, for this session',
+  '  sending ask | never when an agent here messages a cold session (or decide)',
   '  global on | off     new sessions start on or off, in all folders',
   '  global 30           beat after 30 minutes idle, in all folders (or auto)',
   '  local …             the same for this folder alone; local reset drops it',
@@ -166,11 +229,12 @@ export const HELP = [
 const CLOCKS = 'takes 5pm, 5:30pm, 5:30 pm or 17:30'
 
 /** What a command with words does, before its echo. */
-async function answer($: EngineInterface, words: string[]): Promise<Reply> {
+async function answer($: EngineInterface, words: string[], isPerson: boolean): Promise<Reply> {
   if (words[0] === 'help') return { text: HELP }
   if (words[0] === 'now') return { text: await beatNow($) }
-  if (words[0] === 'guard') return guardCommand($, words.slice(1).join(' ') || undefined)
-  if (words[0] === 'global' || words[0] === 'local') return scoped($, words[0] === 'local' ? 'folder' : 'global', words.slice(1).join(' ') || undefined)
+  if (words[0] === 'guard') return guardCommand($, words.slice(1), isPerson)
+  if (words[0] === 'sending') return sendingCommand($, words.slice(1), isPerson)
+  if (words[0] === 'global' || words[0] === 'local') return scoped($, words[0] === 'local' ? 'folder' : 'global', words.slice(1).join(' ') || undefined, isPerson)
   if (words[0] === 'off') return { text: `this session: ${rt.s.enabled ? await stop($) : 'already off'}` }
   if (words[0] === 'until') {
     const asked = words.slice(1).join(' ')
@@ -209,6 +273,9 @@ export function commandHooks(on: On) {
 
   on('command.run', { command: 'cachebeat' }, async ($, e) => {
     await readTtl($) // what `auto` comes to, for the answer
+    // typed at this terminal, or sent from the person's own Remote Control client: a plugin can run a command too
+    const isPerson = e.origin.kind === 'composer' || e.origin.kind === 'bridge'
+    if (isPerson) heardFromPerson()
     const words = e.args.trim().toLowerCase().split(/\s+/).filter(Boolean)
     if (words[0] === 'settings' || words[0] === 'config') {
       await openSettings($)
@@ -222,7 +289,7 @@ export function commandHooks(on: On) {
     if (words.length && !(words[0] === 'status' && words.length === 1)) {
       // the transcript shows the command without its words (`❯ /cachebeat`): an answer starts with what it understood
       // a save the store refused is said in the transcript already: the answer says it too, rather than nothing
-      const r = await answer($, words).catch((err: unknown) => {
+      const r = await answer($, words, isPerson).catch((err: unknown) => {
         if (err instanceof SettingsError) return { text: err.message, isError: true }
         throw err
       })

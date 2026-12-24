@@ -1,14 +1,14 @@
 // The tools Claude calls to read and change cachebeat: their specs, drawn from the pane's rows so a
 // range is written once, and the reading of a `set` call's input.
 import type { ToolSpec } from 'claude-code'
-import type { BeatSettings, Section } from '../types'
+import type { BeatSettings, PersonOnly, Section } from '../types'
 import type { Reader, Value } from './settings'
-import { AUTO, DEFAULTS, HEX_KEYS, accept, isObject, minutesText, parseDuration, rowOf, shown } from './settings'
+import { AUTO, DEFAULTS, HEX_KEYS, PERSON_ONLY, accept, isObject, minutesText, parseDuration, rowOf, shown } from './settings'
 import { parseClock } from './text'
 import type { ClockTime } from './text'
 
-/** Each setting, for the model; the unit and range are added from its reader. */
-const ABOUT: Record<keyof BeatSettings, string> = {
+/** Each setting `set` takes, for the model; the unit and range are added from its reader. The person's alone are not among them. */
+const ABOUT: Record<Exclude<keyof BeatSettings, PersonOnly>, string> = {
   defaultOn: 'New sessions start beating; open sessions keep theirs.',
   interval:
     `Minutes idle before a beat; auto beats at ${AUTO['1h']} on a one-hour cache and ${AUTO['5m']} on a five-minute one, reading which the session has (state's cache.ttl).`,
@@ -49,7 +49,7 @@ const ABOUT: Record<keyof BeatSettings, string> = {
   coolHint: 'While beating is off, on a chat of coldGuardTokens or more, says once a session in the turn line (or as notices says, with the turn line off) when the cache goes cold in a few minutes, and how to keep it warm.',
 }
 
-const KEYS = Object.keys(ABOUT) as (keyof BeatSettings)[]
+const KEYS = Object.keys(ABOUT) as (keyof typeof ABOUT)[]
 const range = (r: Reader) => `${r.min}–${r.max} ${r.unit}`
 const names = (values: readonly Value[]) => values.filter(v => typeof v === 'string')
 
@@ -65,7 +65,7 @@ function kinds(key: keyof BeatSettings): Record<string, unknown>[] {
 }
 
 /** A setting's schema: what it takes, or null to reset it. */
-function field(key: keyof BeatSettings): Record<string, unknown> {
+function field(key: keyof typeof ABOUT): Record<string, unknown> {
   const r = HEX_KEYS.includes(key) ? undefined : rowOf(key)!.row.custom?.parse
   return { anyOf: [...kinds(key), { type: 'null' }], description: r ? `${ABOUT[key]} (${range(r)})` : ABOUT[key] }
 }
@@ -172,6 +172,10 @@ export type SetChange = {
   folder?: { own: Partial<BeatSettings>; drop: (keyof BeatSettings)[] } | null
 }
 
+const isPersons = (k: string) => (PERSON_ONLY as readonly string[]).includes(k)
+/** The refusal of a setting only the person changes: where they do. */
+const theirs = (key: string) => `${key} is the user's alone to change, in /cachebeat settings › Limits`
+
 const SESSION_KEYS = ['enabled', 'keepAliveMinutes', 'keepAliveUntil', 'coldGuard']
 
 /** The command's words for the two scopes, taken as the tool's own: `global` is `settings`, `local` is `folder`. */
@@ -229,7 +233,7 @@ export function parseSet(given: { session?: unknown; settings?: unknown; folder?
   }
   for (const [k, v] of Object.entries(settings)) {
     if (!Object.hasOwn(ABOUT, k)) {
-      bad.push(`settings has no ${k}`)
+      bad.push(isPersons(k) ? theirs(`settings.${k}`) : `settings has no ${k}`)
       continue
     }
     const key = k as keyof BeatSettings
@@ -242,7 +246,7 @@ export function parseSet(given: { session?: unknown; settings?: unknown; folder?
     const folder: NonNullable<SetChange['folder']> = { own: {}, drop: [] }
     for (const [k, v] of Object.entries(input.folder)) {
       if (!Object.hasOwn(ABOUT, k)) {
-        bad.push(`folder has no ${k}`)
+        bad.push(isPersons(k) ? theirs(`folder.${k}`) : `folder has no ${k}`)
         continue
       }
       const key = k as keyof BeatSettings

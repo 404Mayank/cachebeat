@@ -85,13 +85,25 @@ export type Target = 'global' | 'folder'
 /** The settings as they apply here: this folder's own over those for all folders. */
 const merged = (): BeatSettings => ({ ...rt.global, ...rt.own })
 
+/** The settings for all folders and the ones `root` has of its own, as the store has them now. */
+async function storedFor($: EngineInterface, root: string) {
+  const global = normalize(await $.store.get('settings'))
+  const folders = await $.store.get('folders')
+  return { global, own: normalizeOwn(isObject(folders) ? folders[root] : undefined) }
+}
+
+/** The settings as they apply in `root`: what a session there goes by at its next message. */
+export async function settingsIn($: EngineInterface, root: string): Promise<BeatSettings> {
+  const { global, own } = await storedFor($, root)
+  return { ...global, ...own }
+}
+
 /** This session's folder, the settings for all folders and the folder's own, from the store: another session may have changed them. */
 export async function load($: EngineInterface) {
   rt.root = await $.session.root()
-  const stored = await $.store.get('settings')
-  rt.global = normalize(stored)
-  const folders = await $.store.get('folders')
-  rt.own = normalizeOwn(isObject(folders) ? folders[rt.root] : undefined)
+  const { global, own } = await storedFor($, rt.root)
+  rt.global = global
+  rt.own = own
   rt.cfg = merged()
 }
 

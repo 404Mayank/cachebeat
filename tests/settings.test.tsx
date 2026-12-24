@@ -95,7 +95,7 @@ test('a setting\'s number reads one way, as it is typed: shown in the list, fill
 })
 
 test('every custom value is one Enter from coming back: its field reads back as the same value', async ($: Engine, on: On) => {
-  const values: Record<string, number> = { interval: 35, stopAfterHours: 10.5, stopAtUsage: 85, skipSmallTokens: 35_500, coldGuardTokens: 35_500, coldGuardUnanswered: 7, heartSpeed: 65, lineSpeed: 65 }
+  const values: Record<string, number> = { interval: 35, stopAfterHours: 10.5, stopAtUsage: 85, skipSmallTokens: 35_500, coldGuardTokens: 35_500, coldGuardUnanswered: 7, coldSendWait: 7, heartSpeed: 65, lineSpeed: 65 }
   const rows = TABS.flatMap(tab => tab.rows.filter(r => r.custom).map(r => [tab.id, r.key] as const))
   expect(rows.map(([, key]) => key).sort()).toEqual(Object.keys(values).sort()) // a new row with a typed value joins this list
   const { store } = await setup($, on, { settings: { ...values, skipSmall: true, coldGuard: true } })

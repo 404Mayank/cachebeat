@@ -21,6 +21,7 @@ export type Saved = {
   compactions: number // the main conversation's compactions cachebeat has seen; /clear and /resume start the count again
   lastCompactAt: number | null // when the latest was
   guard: boolean | null // this session's own Cold guard, over the setting's; null follows the setting
+  mine: Mine // what the person set for this session alone about messages between sessions, over the settings'
   stats: Days // this conversation's counts, by day, for the Stats page
   seenTtl: Ttl | null // the cache lifetime the main conversation's last response showed; kept in its record, for a new process before its first response
   turnAt: number | null // when the main conversation's last request was sent; kept in its record, for a new process to count the cache from
@@ -29,6 +30,15 @@ export type Saved = {
   // cache's last read is the latest in their records too (moved.ts); empty once a turn has run here
   leftFrom: string[]
 }
+
+/** The settings of messages between sessions: the person's alone to change, never a tool call's or an agent's command. */
+export type PersonOnly = 'coldGuardAgents' | 'coldSend' | 'coldSendWait' | 'coldSendUnanswered'
+
+/**
+ * What the person set for one session alone, over the settings: those, and the Cold guard as they switched it themselves
+ * (`guard` holds the last switch, Claude's `set` included, and is what the person's own messages go by).
+ */
+export type Mine = Partial<Pick<BeatSettings, PersonOnly | 'coldGuard'>>
 
 /**
  * What a conversation carries with it, kept in its transcript: the session that wrote it, and that session's state, so the
@@ -41,6 +51,7 @@ export type Carried = {
   keepUntil: number | null
   beats: number
   guard: boolean | null
+  mine?: Mine
   warm: number | null // the cache's last read
   turnAt: number | null // when the last request was sent
   ttl: Ttl | null
@@ -62,6 +73,7 @@ export type Day = {
   cold: number // messages sent on a cold cache: answered Send, sent unanswered, or from where nobody is asked
   coldTokens: number // and the tokens they cached again
   held: number // messages the cold guard asked about, whatever the answer
+  blocked: number // messages from this session's agents to a cold session, not delivered
   common: boolean // some figure was weighed by the common ratios: a model the price table lacks
 }
 /** Days by local date, `2026-11-23`: at most the last 30. */
@@ -96,6 +108,10 @@ export type BeatSettings = {
   coldGuardTokens: number // the smallest chat it asks about
   coldGuardUnanswered: 'drop' | number // a question left unanswered: the message isn't sent, or is after this many minutes
   coldGuardModel: boolean // the guard asks after /model too, while the new model has no cache of the chat
+  coldGuardAgents: boolean // other sessions' messages into this one are checked too, by the session that sends them
+  coldSend: 'ask' | 'decide' | 'never' | 'send' // an agent here messages a cold session: ask the person, let the agent decide, never send, or send
+  coldSendWait: number // minutes that question stays open, the message held
+  coldSendUnanswered: 'drop' | 'decide' | 'send' // and what becomes of the message when no one answers it
   // the heart under the prompt
   heartPlacement: 'tail' | 'line'
   variant: string
@@ -138,10 +154,10 @@ declare module 'claude-code' {
     mcp__cachebeat__state: { only?: readonly Section[] } // the sections to read; none named: all of them
     mcp__cachebeat__set: {
       session?: { enabled?: boolean; keepAliveMinutes?: number | null; keepAliveUntil?: string; coldGuard?: boolean | null }
-      settings?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // null resets to the default
-      folder?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
-      global?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
-      local?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // and for folder
+      settings?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } // null resets to the default
+      folder?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
+      global?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
+      local?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } | null // and for folder
     }
   }
   interface PluginState {

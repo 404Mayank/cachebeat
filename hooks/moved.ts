@@ -71,6 +71,23 @@ export async function transcriptEnd($: EngineInterface, path: string) {
 }
 
 /**
+ * Claude Code's files of its running sessions (`sessions/<pid>.json`), parsed; null for one that can't be read. Only
+ * these: the `.key` files beside them are no plugin's to read. `config` is Claude Code's folder. Rejects with no such folder.
+ */
+export async function sessionFiles($: EngineInterface, config: string): Promise<unknown[]> {
+  const files: unknown[] = []
+  for (const entry of await $.fs.list(`${config}sessions`)) {
+    if (entry.kind !== 'file' || !/^\d{1,10}\.json$/.test(entry.name)) continue
+    try {
+      files.push(JSON.parse(await $.fs.read(`${config}sessions${config.at(-1)}${entry.name}`)))
+    } catch {
+      files.push(null)
+    }
+  }
+  return files
+}
+
+/**
  * Whether the session `id` was closed: its job removed from the agents view (`jobs/<its first 8>/state.json` says
  * `stopped`) and no running process holds it (none of `sessions/<pid>.json` names it: `claude --resume` of it holds it
  * again). `config` is Claude Code's folder, which holds `projects`. Read only when beating for it, and only these files:
@@ -80,11 +97,8 @@ export async function transcriptEnd($: EngineInterface, path: string) {
 async function isClosed($: EngineInterface, config: string, id: string) {
   const sep = config.at(-1)
   try {
-    for (const entry of await $.fs.list(`${config}sessions`)) {
-      if (entry.kind !== 'file' || !/^\d{1,10}\.json$/.test(entry.name)) continue
-      const live: unknown = JSON.parse(await $.fs.read(`${config}sessions${sep}${entry.name}`))
-      if (isObject(live) && live.sessionId === id) return false
-    }
+    const running = await sessionFiles($, config)
+    if (running.some(live => live === null || (isObject(live) && live.sessionId === id))) return false
     const job: unknown = JSON.parse(await $.fs.read(`${config}jobs${sep}${id.slice(0, 8)}${sep}state.json`))
     return isObject(job) && job.sessionId === id && job.state === 'stopped'
   } catch {
@@ -104,12 +118,9 @@ export async function leftBehindGone($: EngineInterface) {
     const own = await transcriptOf($)
     const config = own && configOf(own.dir)
     if (!config) return false
-    const live = new Set<string>()
-    for (const entry of await $.fs.list(`${config}sessions`)) {
-      if (entry.kind !== 'file' || !/^\d{1,10}\.json$/.test(entry.name)) continue
-      const file: unknown = JSON.parse(await $.fs.read(`${config}sessions${config.at(-1)}${entry.name}`))
-      if (isObject(file) && typeof file.sessionId === 'string') live.add(file.sessionId)
-    }
+    const files = await sessionFiles($, config)
+    if (files.includes(null)) return false
+    const live = new Set(files.map(file => (isObject(file) ? file.sessionId : undefined)))
     return live.has(await $.session.id()) && !rt.s.leftFrom.some(id => live.has(id))
   } catch {
     return false
@@ -117,10 +128,10 @@ export async function leftBehindGone($: EngineInterface) {
 }
 
 /** Claude Code's folder from a transcript's (`<config>/projects/<project>/`), with its separator; null if laid out otherwise. */
-const configOf = (dir: string) => /^(.+[\\/])projects[\\/][^\\/]+[\\/]$/.exec(dir)?.[1] ?? null
+export const configOf = (dir: string) => /^(.+[\\/])projects[\\/][^\\/]+[\\/]$/.exec(dir)?.[1] ?? null
 
 /** This session's transcript file, and the folder its siblings share; null in a session that keeps none here. */
-async function transcriptOf($: EngineInterface) {
+export async function transcriptOf($: EngineInterface) {
   try {
     const { transcriptPath } = await $.session.info()
     const cut = Math.max(transcriptPath.lastIndexOf('/'), transcriptPath.lastIndexOf('\\'))
@@ -138,7 +149,7 @@ export function carriedOf(x: unknown): Carried | null {
   if (!isObject(x) || x.v !== 1 || typeof x.id !== 'string' || !ID.test(x.id)) return null
   if (typeof x.enabled !== 'boolean' || typeof x.beats !== 'number' || typeof x.turns !== 'number') return null
   if (!isTime(x.keepUntil) || !isTime(x.warm) || !isTime(x.turnAt) || !isTime(x.real) || !isTime(x.asked) || !isTtl(x.ttl)) return null
-  if (!(x.guard === null || typeof x.guard === 'boolean')) return null
+  if (!(x.guard === null || typeof x.guard === 'boolean') || !(x.mine === undefined || isObject(x.mine))) return null
   if (!(x.paused === null || (typeof x.paused === 'string' && x.paused.length <= 200))) return null
   if (!(x.model === null || (typeof x.model === 'string' && x.model.length <= 200))) return null
   return x as Carried

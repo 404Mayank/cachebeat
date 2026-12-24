@@ -22,7 +22,7 @@ export type Asking = { text: string; close: ((reason: string) => void) | null; a
 export const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
   missed: 0, paused: null, warmModel: null, tail: null, asked: null, turns: 0, compactions: 0, lastCompactAt: null,
-  guard: null, stats: {}, seenTtl: null, turnAt: null, heldSince: null, leftFrom: [],
+  guard: null, mine: {}, stats: {}, seenTtl: null, turnAt: null, heldSince: null, leftFrom: [],
 }
 
 /** A saved state as this version reads it: the keys it has, so one a past version saved (the per-session `idle`) is dropped. */
@@ -112,7 +112,22 @@ export type Runtime = {
   isStarted: boolean
   fullReads: Set<string> // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
   asking: Asking | null
+  // messages between sessions (peers.ts, coldsend.ts)
+  peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
+  isInteractive: boolean // someone can be at this session: not, a question no one was shown is no dismissal
+  heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
+  coldAsks: ColdAsk[] // the questions open about messages to cold sessions, the one on show first: Claude Code shows one at a time
+  coldNo: Map<string, string> // the sessions the person chose not to send to, by id, with what they typed: until they write here again
+  coldTurn: 'send' | 'drop' | null // their answer for the rest of this turn
+  isColdUnanswered: boolean // such a question ran out: later ones go the same way unasked, until they write here again
+  woken: Map<string, number> // the cold sessions a message was delivered to, by id, and when: their caches are being read
 }
+
+/** A question about a message to the cold session `to`: its wait runs from `arm`, called once it's the one on show. */
+export type ColdAsk = Asking & { to: string; arm: () => void }
+
+/** What a record adds for other sessions to judge this one's cache by, beside when it was last read. */
+export type PeerFacts = { ttl: Ttl | 'unknown'; expiresAt: number | null; isModelNew: boolean; tokens: number | null }
 
 /** The state a module starts with when it loads. */
 export const newRuntime = (): Runtime => ({
@@ -127,6 +142,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
+  peer: null, isInteractive: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()
@@ -144,9 +160,12 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo', 'peer', 'heardFrom', 'coldNo', 'coldTurn', 'isColdUnanswered'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
+
+/** Why a cold guard's question closed as /clear or /resume took its conversation away. */
+export const LEFT_BEHIND = 'the conversation changed: cachebeat dropped the message'
 
 export const MODEL_CHANGED = 'the model changed'
 export const COLD = 'the cache went cold'

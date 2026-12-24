@@ -1,4 +1,4 @@
-import type { BeatSettings, Look, Ttl } from '../types'
+import type { BeatSettings, Look, Mine, PersonOnly, Ttl } from '../types'
 import { STATUS_HEARTS, VARIANTS } from './animations'
 
 /** The chat size, in tokens, under which beating can be skipped and the cold guard doesn't ask: cheap to cache again. */
@@ -16,6 +16,10 @@ export const DEFAULTS: BeatSettings = {
   coldGuardTokens: SMALL_CHAT,
   coldGuardUnanswered: 'drop',
   coldGuardModel: true,
+  coldGuardAgents: true,
+  coldSend: 'ask',
+  coldSendWait: 2,
+  coldSendUnanswered: 'drop',
   heartPlacement: 'tail',
   variant: 'classic',
   showCount: true,
@@ -280,6 +284,8 @@ export type Tab = { id: string; title: string; rows: readonly Row[]; preview?: P
 export const shown = (row: Row, v: Value, s: BeatSettings) => (row.fmt ? row.fmt(v, s) : String(v))
 
 const onOff = (v: Value) => (v ? 'on' : 'off')
+const COLD_SEND: Record<BeatSettings['coldSend'], string> = { ask: 'ask me', decide: 'agent decides', never: 'never send', send: 'always send' }
+const COLD_UNANSWERED: Record<BeatSettings['coldSendUnanswered'], string> = { drop: "don't send", decide: 'agent decides', send: 'send' }
 const ALERTS = ['none', 'log', 'toast', 'both']
 const alert = (v: Value) => (v === 'both' ? 'log + toast' : `${v}`)
 
@@ -355,23 +361,41 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuard', label: 'Cold guard', values: [true, false], fmt: onOff,
-        help: 'Asks before sending a message to a session whose cache has gone cold, and says how many tokens sending it caches again.',
+        help: "Asks before your message, or another session's, goes to a session whose cache has gone cold, and says how many tokens sending it caches again.",
       },
       {
         key: 'coldGuardTokens', label: '  chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
         fmt: v => parseTokens.text(Number(v)),
-        help: 'The smallest chat the guard asks about: a smaller one is cheap to cache again.',
+        help: "The smallest chat the guard protects, from your messages and other sessions'. A smaller one is cheap to cache again, so messages to it just go.",
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
       },
       {
         key: 'coldGuardUnanswered', label: '  if unanswered', values: ['drop', 2, 5, 10], show: s => s.coldGuard,
         fmt: v => (v === 'drop' ? "don't send" : parseWait.text(Number(v))),
-        help: "A question left unanswered: don't send the message (it closes after 5m, so other incoming messages wait at most 5m), or send it after this long.",
+        help: "Only for messages you type: a question left unanswered doesn't send the message (it closes after 5m, so other incoming messages wait at most 5m), or sends it after this long.",
         custom: { placeholder: 'e.g. 3m', parse: parseWait },
       },
       {
         key: 'coldGuardModel', label: '  after /model', name: 'Cold guard after /model', values: [true, false], show: s => s.coldGuard, fmt: onOff,
         help: 'Asks too after /model, while the new model has no cache of this chat: its first message caches it all again.',
+      },
+      {
+        key: 'coldGuardAgents', label: '  agent messages', name: 'Cold guard for agent messages', values: [true, false], show: s => s.coldGuard, fmt: onOff,
+        help: "Whether messages from other sessions' agents into this one are checked while its cache is cold. Off, they just go; your own messages are still asked about.",
+      },
+      {
+        key: 'coldSend', label: 'Sending to a cold session', values: ['ask', 'decide', 'never', 'send'], fmt: v => COLD_SEND[v as BeatSettings['coldSend']],
+        help: "When an agent here messages another session whose cache has gone cold: ask you first, let the agent decide, never send, or always send. A reply to a session that just messaged this one always goes.",
+      },
+      {
+        key: 'coldSendWait', label: '  wait for me', name: 'Sending to a cold session: wait for me', values: [1, 2, 5, 10], show: s => s.coldSend === 'ask', fmt: v => parseWait.text(Number(v)),
+        help: "How long that question stays open. The agent waits with it, so on a five-minute cache it closes after 4m at most, before the agent's own cache goes cold.",
+        custom: { placeholder: 'e.g. 3m', parse: parseWait },
+      },
+      {
+        key: 'coldSendUnanswered', label: "  if I don't answer", name: "Sending to a cold session: if I don't answer", values: ['drop', 'decide', 'send'], show: s => s.coldSend === 'ask',
+        fmt: v => COLD_UNANSWERED[v as BeatSettings['coldSendUnanswered']],
+        help: "What happens when no one answers. After one unanswered question, later messages to cold sessions go the same way without asking, until you write in this session again: send can let several through while you're away.",
       },
       {
         key: 'stopAtUsage', label: 'Stop at usage', values: [80, 90, 100], fmt: v => parsePercent.text(Number(v)),
@@ -457,6 +481,16 @@ export const tabBeside = (focus: string, by: number) => PAGES[(PAGES.findIndex(p
 export const rowOf = (key: keyof BeatSettings) => {
   for (const tab of TABS) for (const row of tab.rows) if (row.key === key) return { tab, row }
   return undefined
+}
+
+/** The settings only the person changes: in the menu, or a `/cachebeat` they typed. `set` refuses them. */
+export const PERSON_ONLY: readonly PersonOnly[] = ['coldGuardAgents', 'coldSend', 'coldSendWait', 'coldSendUnanswered']
+const MINE: readonly (keyof Mine)[] = ['coldGuard', ...PERSON_ONLY]
+
+/** What the person set for one session alone, from a record or a transcript: those of its keys the menu would take. */
+export function mineOf(stored: unknown): Mine {
+  const own = normalizeOwn(stored)
+  return Object.fromEntries(Object.entries(own).filter(([k]) => (MINE as readonly string[]).includes(k)))
 }
 
 /** A row Enter flips in place: two choices and no typed value. Any other opens its list. */

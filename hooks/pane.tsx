@@ -1,5 +1,5 @@
 import type { Elements, RenderElement } from 'claude-code'
-import type { BeatSettings, PanePage } from '../types'
+import type { BeatSettings, Mine, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
 import type { Preview, Row, Span, Value } from './settings'
 import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
@@ -26,6 +26,7 @@ export type Actions = {
   resetRow: (key: keyof BeatSettings) => void // one setting back to its default; one of this folder's own dropped
   dropKeep: () => void // this session's keep-alive time dropped: it beats with no time limit
   dropGuard: () => void // this session's own Cold guard dropped: it follows the setting
+  dropMine: (key: keyof Mine) => void // one of the other settings the person has for this session alone dropped, likewise
   toggleFolder: () => void // menu changes save for this folder alone, or all folders
 }
 /** What the pane draws from, besides the settings. */
@@ -39,6 +40,7 @@ export type View = {
   isOn: boolean // this session beats
   keepUntil: string | null // when this session's keep-alive time is up, as the clock reads it (/cachebeat 2h); null: no time limit
   guard: boolean | null // this session's own Cold guard (/cachebeat guard on|off), over the setting; null: none
+  mine: Mine // what else the person set for this session alone (/cachebeat guard agents, sending), over the settings
   autoMinutes: number // what `auto` beats at for this session's cache
   autoContinue: number | null // Claude Code's question auto-continue, in ms; null: it doesn't auto-continue
   isTerminal: boolean // the terminal's keys walk the pane; a desktop's Tab and clicks move its own focus
@@ -79,9 +81,10 @@ const KEEPS: [number, string][] = [[30, '30m'], [60, '1h'], [120, '2h'], [240, '
  * ` ›` of a row that opens a list) kept at its end. A cell is left for the focus mark.
  */
 export function fit(label: string, value: string, more: string, columns: number) {
-  const room = columns - 1 - LABEL - more.length
+  const start = label.length < LABEL ? label.padEnd(LABEL) : `${label}  ` // a label past its column keeps two cells from its value
+  const room = columns - 1 - start.length - more.length
   const shownValue = value.length <= room ? value : room <= 1 ? '…' : `${value.slice(0, room - 1)}…`
-  return `${label.padEnd(LABEL)}${shownValue}${more}`
+  return `${start}${shownValue}${more}`
 }
 
 /** Rows a text takes at `columns` cells, wrapped. */
@@ -190,11 +193,11 @@ function preview(els: Els, s: BeatSettings, kind: Preview, tick: number) {
 }
 
 /**
- * The line under `if unanswered` when Claude Code's auto-continue closes the question before its send-after wait.
- * None under don't send: the message is dropped either way.
+ * The line under `if unanswered`, and under `wait for me`, when Claude Code's auto-continue closes the question before
+ * its wait. None under don't send: a typed message is dropped either way.
  */
-const cutShort = (s: BeatSettings, v: View) => {
-  const wait = s.coldGuardUnanswered
+const cutShort = (r: Row, s: BeatSettings, v: View) => {
+  const wait = r.key === 'coldGuardUnanswered' ? s.coldGuardUnanswered : r.key === 'coldSendWait' ? v.mine.coldSendWait ?? s.coldSendWait : 'drop'
   if (wait === 'drop' || v.autoContinue === null || v.autoContinue >= wait * 60_000) return ''
   const after = secondsText(v.autoContinue)
   return `${' '.repeat(LABEL)}cut to ${after} by Claude Code's auto-continue`
@@ -347,7 +350,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     return { tree, ring }
   }
   // the cold guard's own rows follow the guard in effect: this session's own while it has one
-  const rows = tab.rows.filter(r => !r.show || r.show(v.guard === null ? s : { ...s, coldGuard: v.guard }))
+  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: v.guard ?? s.coldGuard }))
   // the tab's own ring: the tab bar above it is a level of its own, reached by Esc
   if (tab.id === 'beating') ring.push('session')
   ring.push('folder')
@@ -373,6 +376,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   const back = v.focus === 'session' && v.keepUntil !== null ? { label: 'drop the time limit', run: act.dropKeep }
     : !focusedRow ? undefined
     : focusedRow.key === 'coldGuard' && v.guard !== null ? { label: 'follow the setting in this session', run: act.dropGuard }
+    : v.mine[focusedRow.key as keyof Mine] !== undefined ? { label: 'follow the setting in this session', run: () => act.dropMine(focusedRow.key as keyof Mine) }
     : v.editsFolder ? (isOwn(focusedRow) ? { label: `back to ${shown(focusedRow, v.allFolders[focusedRow.key], s)} (all folders)`, run: () => act.resetRow(focusedRow.key) } : undefined)
     : s[focusedRow.key] !== DEFAULTS[focusedRow.key] ? { label: `back to ${shown(focusedRow, DEFAULTS[focusedRow.key], s)}`, run: () => act.resetRow(focusedRow.key) }
     : undefined
@@ -380,6 +384,8 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   const valueOf = (r: Row) => {
     // this session's own Cold guard is what applies here: the row shows it, and the setting's value once it's dropped
     if (r.key === 'coldGuard' && v.guard !== null) return `${shown(r, v.guard, s)} · this session only`
+    const mine = r.key === 'coldGuard' ? undefined : v.mine[r.key as keyof Mine]
+    if (mine !== undefined) return `${shown(r, mine, s)} · this session only`
     const mark = !isOwn(r) ? '' : v.editsFolder ? ' · this folder' : ` · here: ${shown(r, v.own[r.key]!, s)}`
     return shown(r, s[r.key], s) + (r.key === 'interval' ? intervalTail(s, v) : '') + mark
   }
@@ -387,7 +393,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   const row = (label: string, value: string, more = '') => fit(label, value, more, v.columns)
   // the help of a focused row this session's own Cold guard holds says what the settings say
   const guardNote = focusedRow?.key === 'coldGuard' && v.guard !== null ? ` The settings say ${shown(focusedRow, s.coldGuard, s)}.` : ''
-  const height = barRows(v.columns) + 1 + (tab.id === 'beating' ? 1 : 0) + 1 + rows.length + rows.filter(r => hexOf(r)).length + (cutShort(s, v) ? 1 : 0)
+  const height = barRows(v.columns) + 1 + (tab.id === 'beating' ? 1 : 0) + 1 + rows.length + rows.filter(r => hexOf(r)).length + rows.filter(r => cutShort(r, s, v)).length
     + (tab.preview ? 3 : 0) + 1 + (tab.id === 'beating' || back ? 1 : 0) + (help ? rowsOf(help + guardNote, v.columns) : 0) + (v.notice ? 1 : 0) + 1
   const tree = (
     <Box flexDirection="column">
@@ -408,7 +414,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
           >
             {row(r.label, valueOf(r), isFlip(r) ? '' : ' ›')}
           </Button>
-          {r.key === 'coldGuardUnanswered' && cutShort(s, v) && <Text dimColor>{cutShort(s, v)}</Text>}
+          {cutShort(r, s, v) && <Text dimColor>{cutShort(r, s, v)}</Text>}
           {hexOf(r) && (
             <Input
               key={hexOf(r)!}

@@ -2,11 +2,11 @@
 // read and the Stats days, so a resume picks up as it was left and the Stats page adds up every session.
 import { atom, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
-import type { Carried, Days, Saved, Ttl } from '../types'
+import type { Carried, Days, Mine, Saved, Ttl } from '../types'
 import { TTL_MS, viewOf } from './cache'
-import { floored, isObject } from './settings'
+import { floored, isObject, mineOf } from './settings'
 import { fresh, MIN, MISSED, MOVED, RESUMED, rt } from './runtime'
-import type { ResumeHint } from './runtime'
+import type { PeerFacts, ResumeHint } from './runtime'
 import { addTo, daysOf, factsFrom, keptAdd } from './stats'
 import type { Split, StatsFacts } from './stats'
 import { fireAndForget, tell } from './alerts'
@@ -35,7 +35,7 @@ export async function save($: EngineInterface) {
 async function carry($: EngineInterface) {
   if (rt.conv === null) return
   const value: Carried = {
-    v: 1, id: rt.conv, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, guard: rt.s.guard, warm: rt.s.lastWarm,
+    v: 1, id: rt.conv, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, guard: rt.s.guard, ...(Object.keys(rt.s.mine).length ? { mine: rt.s.mine } : {}), warm: rt.s.lastWarm,
     turnAt: rt.s.turnAt, ttl: rt.s.seenTtl, turns: rt.s.turns, real: rt.s.lastReal, asked: rt.s.asked, paused: rt.s.paused, model: rt.s.warmModel,
   }
   const key = JSON.stringify(value)
@@ -54,16 +54,30 @@ export type Kept = {
   // until its first turn, the sessions a move brought the conversation here from, whose beats keep its cache warm: a
   // resume of it, or a later move on, reads them too (A → B, B resumed, → C: A beats for C)
   leftFrom?: string[]
+  mine?: Mine // what the person set for this session alone about messages between sessions
+  peer?: Peer // what a session about to message this one judges its cache by (peers.ts); absent before 0.13.0
 }
+
+/** `PeerFacts` as last worked out, whether a turn of the main conversation runs, when the cache was last read, and the session's folder. */
+type Peer = PeerFacts & { busy: boolean; lastWarm: number | null; root: string }
+
+/** What this session's record tells the others now; undefined until it is first worked out, between turns. */
+const peerNow = (): Peer | undefined => (rt.peer ? { ...rt.peer, busy: rt.busy, lastWarm: rt.s.lastWarm, root: rt.root } : undefined)
+
+const isTime = (x: unknown) => x === null || (typeof x === 'number' && Number.isFinite(x))
+/** A record's `peer`, if it reads as this version writes it. */
+const peerOf = (x: unknown): Peer | undefined =>
+  isObject(x) && typeof x.busy === 'boolean' && isTime(x.lastWarm) && isTime(x.expiresAt) && isTime(x.tokens) && typeof x.isModelNew === 'boolean'
+    && typeof x.root === 'string' && (x.ttl === 'unknown' || chosen(x.ttl) !== undefined) ? x as Peer : undefined
 
 const DAY = 24 * 60 * MIN
 const OTHERS_EVERY = 10 * MIN // how long the Stats page keeps what it read of the other sessions' records
 const KEEP_DAYS = 30 // a record not written for this long is dropped
-const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom])
+const keyOf = () => JSON.stringify([rt.conv, rt.s.enabled, rt.s.keepUntil, rt.s.beats, rt.s.guard, rt.s.stats, rt.s.seenTtl, rt.s.turnAt, rt.s.leftFrom, rt.s.mine, peerNow()])
 /** The most sessions a conversation is followed back through: each move adds one. */
 const LEFT_FROM = 8
 /** A record's `leftFrom`, if it reads as session ids. */
-const leftOf = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, LEFT_FROM) : [])
+export const leftOf = (x: unknown) => (Array.isArray(x) ? x.filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)).slice(0, LEFT_FROM) : [])
 
 /** The record stored under a key, if it is one this version reads. */
 const keptOf = (x: unknown): Kept | null =>
@@ -90,7 +104,8 @@ export async function keepRecord($: EngineInterface) {
   const record = {
     enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, beats: rt.s.beats, warm: rt.s.lastWarm, guard: rt.s.guard, stats: rt.s.stats,
     ...(rt.s.seenTtl ? { ttl: rt.s.seenTtl } : {}), ...(rt.s.turnAt !== null ? { turnAt: rt.s.turnAt } : {}), // once a request was seen
-    ...(rt.s.leftFrom.length ? { leftFrom: rt.s.leftFrom } : {}),
+    ...(rt.s.leftFrom.length ? { leftFrom: rt.s.leftFrom } : {}), ...(Object.keys(rt.s.mine).length ? { mine: rt.s.mine } : {}),
+    ...(rt.peer ? { peer: peerNow() } : {}),
   }
   // in order: two saves close together would otherwise race, and the earlier could land last
   const writing = rt.keeping.then(async () => storeSet($, key, { v: 1, at: await $.clock.now(), ...record }))
@@ -152,7 +167,7 @@ export async function restoreConversation($: EngineInterface, id: string | null,
   const wasOn = rt.s.enabled // the conversation left behind, on /resume
   rt.s = {
     ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl, heldSince: rt.s.heldSince,
-    ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
+    ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, mine: kept.mine ?? {}, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
   }
   if (kept?.warm != null) warmFrom(kept.warm)
   // its last request, as the process before saw it: the resume hint counts from its answer, later than the cache does
@@ -172,7 +187,7 @@ export async function restoreConversation($: EngineInterface, id: string | null,
 /** The record kept under `id`, if this version reads it and it is under 30 days old: one not yet pruned is as good as gone. */
 export async function recordOf($: EngineInterface, id: string): Promise<Kept | null> {
   const stored = keptOf(await $.store.get(`session:${id}`))
-  return stored && await $.clock.now() - stored.at <= KEEP_DAYS * DAY ? stored : null
+  return stored && await $.clock.now() - stored.at <= KEEP_DAYS * DAY ? { ...stored, mine: mineOf(stored.mine), peer: peerOf(stored.peer) } : null
 }
 
 /**
@@ -189,7 +204,7 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
   const fromRecord = prior === from.id ? priorRecord : await recordOf($, from.id)
   const record = priorRecord ?? fromRecord
   const was = record
-    ? { enabled: record.enabled, keepUntil: record.keepUntil, beats: record.beats, guard: record.guard ?? null, warm: record.warm ?? null, turnAt: record.turnAt ?? null, ttl: record.ttl ?? null }
+    ? { enabled: record.enabled, keepUntil: record.keepUntil, beats: record.beats, guard: record.guard ?? null, mine: record.mine, warm: record.warm ?? null, turnAt: record.turnAt ?? null, ttl: record.ttl ?? null }
     : from
   const now = await $.clock.now()
   const isOver = was.keepUntil !== null && was.keepUntil <= now
@@ -198,7 +213,7 @@ export async function takeOver($: EngineInterface, id: string, from: Carried, pr
   const isTurn = rt.busy
   rt.s = {
     ...fresh, heldSince: rt.s.heldSince, enabled: was.enabled && !isOver, keepUntil: isOver ? null : was.keepUntil, beats: was.beats,
-    guard: was.guard, seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked,
+    guard: was.guard, mine: mineOf(was.mine), seenTtl: was.ttl ?? rt.s.seenTtl, turns: from.turns, lastReal: from.real, asked: from.asked,
     paused: isTurn ? null : from.paused ?? MOVED, warmModel: from.model,
   }
   if (was.warm !== null) warmFrom(was.warm)
