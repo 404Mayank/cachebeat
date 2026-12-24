@@ -16,6 +16,10 @@ import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
 
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
+// a beat's one request is answered well within this, a one-period reply: a fork that took longer was tried again by Claude
+// Code itself, which on an API key waits out a 429's retry-after, up to ten times (found live: 3m 34s for four tries)
+export const SLOW_FORK = MIN
+const BY_HOST = "after Claude Code's own retries"
 
 /**
  * The conversation's messages; null where they can't be read: in the process ← left behind (the agents view's host),
@@ -134,25 +138,34 @@ export function fullWindow(limits: readonly SessionRateLimit[], percent: number,
 const usedUpText = (l: SessionRateLimit, now: number) =>
   `${usageName(l.kind)} usage limit reached${l.resetsAt === undefined ? '' : `, resets ${clockText(resetOf(l), now)}`}`
 
+/** A used-up limit as told: its kind and when it resets (Infinity when not reported). */
+export type LimitSaid = { kind: string; resetsAt: number }
+
 /**
- * Which limit is used up, by its kind and the minute it resets: the text names the reset by the clock, and gains a weekday
- * once the reset is on another day than now, so after midnight the same limit would read as another. To the minute, as the
- * text was: a reset reported a few seconds apart from one response to the next is the same limit.
+ * Which limit is used up, by its kind and reset: the text names the reset by the clock, and gains a weekday once the
+ * reset is on another day than now, so after midnight the same limit would read as another.
  */
-export const limitKey = (l: SessionRateLimit) => `${l.kind}@${Math.floor(resetOf(l) / MIN)}`
+export const limitOf = (l: SessionRateLimit): LimitSaid => ({ kind: l.kind, resetsAt: resetOf(l) })
+
+/**
+ * Whether two used-up limits are the same: the same kind, resetting within a minute of each other. A reset reported a
+ * few seconds apart from one response to the next is the same limit, also across a minute's turn on the clock.
+ */
+export const isSameLimit = (a: LimitSaid, b: LimitSaid) =>
+  a.kind === b.kind && (a.resetsAt === b.resetsAt || Math.abs(a.resetsAt - b.resetsAt) < MIN)
 
 /** What the API says of a beat it rate-limited with no usage window used up. */
 const RATE_LIMITED = 'the API rate-limited the beat'
 
 /**
  * A limit is used up: beats wait for the next message the API answers. On usage credits every message is answered, and
- * the next beat finds the limit still used up: said once, until a beat is answered, `key` telling the same limit from
- * another. With no key (the API rate-limited beats with no limit used up) it's said each time: only a run of refused
+ * the next beat finds the limit still used up: said once, until a beat is answered, `limit` telling the same limit from
+ * another. With no limit (the API rate-limited beats with none used up) it's said each time: only a run of refused
  * tries brings it, not each message. A pause for another reason outlasts the limit's.
  */
-async function holdForLimit($: EngineInterface, said: string, key: string | null) {
-  if (rt.s.paused === null && key !== null && rt.limitSaid === key) rt.s.paused = LIMITED
-  rt.limitSaid = key
+async function holdForLimit($: EngineInterface, said: string, limit: LimitSaid | null) {
+  if (rt.s.paused === null && limit !== null && rt.limitSaid !== null && isSameLimit(rt.limitSaid, limit)) rt.s.paused = LIMITED
+  rt.limitSaid = limit
   if (rt.s.paused === null || rt.s.paused === LIMITED) await pause($, LIMITED, said)
   return `beats wait for your next message: ${said}`
 }
@@ -197,7 +210,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   const { rateLimits } = await $.session.usage()
   // a limit used up comes back at its reset, whatever the cutoff: beats wait. Short of that, the cutoff the user chose stops them
   const used = fullWindow(rateLimits, 100, now)
-  if (used) return rt.s.enabled ? holdForLimit($, usedUpText(used, now), limitKey(used)) : `${usedUpText(used, now)}; no beat sent`
+  if (used) return rt.s.enabled ? holdForLimit($, usedUpText(used, now), limitOf(used)) : `${usedUpText(used, now)}; no beat sent`
   const past = fullWindow(rateLimits, rt.cfg.stopAtUsage, now)
   if (past) return end(`${usageName(past.kind)} usage at ${past.percentUsed}%, past ${rt.cfg.stopAtUsage}%`)
   if (await smallContext($)) {
@@ -235,6 +248,11 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     rt.beating = false
     release()
   })
+  const answeredAt = await $.clock.now()
+  // Claude Code tried the request again itself: the one that read the cache went out well after the beat began, no
+  // earlier than SLOW_FORK before the answer. Counted from the beat's start, the next beat would come due at once
+  const isRetriedByHost = answeredAt - sentAt > SLOW_FORK
+  const readFrom = isRetriedByHost ? answeredAt - SLOW_FORK : sentAt
   const rest = 'usage' in r ? { input: r.usage.input_tokens, output: r.usage.output_tokens } : { input: 0, output: 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
@@ -263,7 +281,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
         await schedule($)
         return `${said}; a request since keeps it warm`
       }
-      if (usedNow) return holdForLimit($, said, limitKey(usedNow))
+      if (usedNow) return holdForLimit($, said, limitOf(usedNow))
       // a beat asked for by hand while beats wait (/cachebeat now): no retry would come, so the pause stays as it was
       if (rt.s.paused !== null) return holdForLimit($, said, null)
       // no window used up: an account without usage windows (an API key), or a 429 that clears by itself, as when many
@@ -271,10 +289,11 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       // before the cache lapses, beats wait, as for a limit: the account isn't at fault, so this never stops beating.
       // The tries count every failure in a row, so the line says the retries failed, not that each was a 429
       if (rt.retries + 1 > MAX_RETRIES) return holdForLimit($, `${said}, after ${MAX_RETRIES} retries`, null)
-      return retryBeat($, 'rate-limited', warmedAt, end, () => holdForLimit($, `${said}, and the cache lapses before another try`, null))
+      return retryBeat($, 'rate-limited', warmedAt, end, () => holdForLimit($, `${said}, and the cache lapses before another try`, null),
+        isRetriedByHost ? () => holdForLimit($, `${said}, ${BY_HOST}`, null) : null)
     }
     case 'read-then-failed':
-      warmFrom(sentAt)
+      warmFrom(readFrom)
       await countDay($, beatAdd(model, lifetime(), action.read, action.wrote, false, rest))
       await schedule($)
       return `${action.label} after the cache was read; it counts as kept warm`
@@ -283,7 +302,16 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       if (action.kind === 'failing') rt.retries++
       await pause($, action.kind === 'refused' ? REFUSED : FAILING, action.said)
       return `beats wait for your next message: ${action.said}`
-    case 'retry': return retryBeat($, action.label, warmedAt, end, null)
+    case 'retry': {
+      // an overloaded or failing API answers at once: one that took this long was tried again by Claude Code. A request
+      // with no answer (cut off, timed out) may have been one long wait, and is tried again as before
+      const isSpent = isRetriedByHost && (action.label === 'overloaded' || action.label === 'server_error')
+      return retryBeat($, action.label, warmedAt, end, null, isSpent ? async () => {
+        const said = `${action.label}, ${BY_HOST}`
+        await pause($, FAILING, said)
+        return `beats wait for your next message: ${said}`
+      } : null)
+    }
     case 'out-of-reach':
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // paid for, though no beat of the count
       await pause($, OUT_OF_REACH, OUT_OF_REACH)
@@ -292,7 +320,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'new-model': {
       // the first beat on a new model writes its cache, as the next turn would have: kept warm from here
       rt.s.warmModel = model
-      warmFrom(sentAt)
+      warmFrom(readFrom)
       await countDay($, beatAdd(model, lifetime(), action.got, action.wrote, false, rest)) // it paid for the write, though it is no beat of the count
       const warmed = `♥ warmed the new model's cache · ${tokens(action.wrote)} written`
       tell($, warmed)
@@ -302,7 +330,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
     case 'not-served': {
       const { got, wrote } = action
       // stamped before any await: the claim is released, and a beat entering meanwhile must count from this one
-      warmFrom(sentAt)
+      warmFrom(readFrom)
       await countDay($, beatAdd(model, ttlBefore, got, wrote, false, rest)) // what it cost, though no beat of the count
       // the evidence read again: the lifetime may have moved since the beat was timed (credits, a setting, Claude Code's
       // report), and Claude Code may have examined this miss
@@ -338,7 +366,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       const { got, wrote } = action
       rt.s.missed = 0
       rt.isFaultSaid = false
-      warmFrom(sentAt)
+      warmFrom(readFrom)
       // what the conversation's cache holds: a fork that tried a tool asks twice, and its usage counts both reads
       rt.s.lastRead = rt.cached > 0 ? Math.min(got, rt.cached) : got
       rt.s.lastWrote = wrote
@@ -359,9 +387,12 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
 /**
  * A beat failed in a way that may clear by itself: tried again a minute on, or sooner if the cache would lapse first.
  * `warmedAt` is when the cache was last read as the beat began; `end` stops beating, or says why no beat was sent;
- * `lapses`, when given, is what happens instead when no try is left before the cache lapses.
+ * `lapses`, when given, is what happens instead when no try is left before the cache lapses; `spent`, when given, what
+ * happens instead of a try of ours: Claude Code already tried the request again itself, as often as it would, and more
+ * tries from here would multiply its own.
  */
-async function retryBeat($: EngineInterface, label: string, warmedAt: number | null, end: (why: string) => Promise<string>, lapses: (() => Promise<string>) | null) {
+async function retryBeat($: EngineInterface, label: string, warmedAt: number | null, end: (why: string) => Promise<string>,
+  lapses: (() => Promise<string>) | null, spent: (() => Promise<string>) | null) {
   if (rt.s.enabled) rt.retries++
   rt.lastFailure = label
   // a request sent meanwhile warmed the cache: no retry, the next beat counts from it. That request's own schedule() may
@@ -369,6 +400,7 @@ async function retryBeat($: EngineInterface, label: string, warmedAt: number | n
   const isWarmedSince = rt.s.lastWarm !== warmedAt
   if (rt.s.enabled && !rt.stepping) {
     if (isWarmedSince) await schedule($)
+    else if (spent) return spent()
     else if (await scheduleRetry($) === 'lapses') {
       if (lapses) return lapses()
       // no try is left before the cache lapses: the API's failure is why, said as such

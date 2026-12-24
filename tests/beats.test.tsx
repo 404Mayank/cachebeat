@@ -2,8 +2,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { fullWindow, limitKey } from '../hooks/beat'
-import { LIMITED, ON_NEW_CONVERSATION, reset, rt } from '../hooks/runtime'
+import { fullWindow, isSameLimit, limitOf, SLOW_FORK } from '../hooks/beat'
+import { FAILING, LIMITED, ON_NEW_CONVERSATION, reset, rt } from '../hooks/runtime'
 import { DEADLINE, IDLE, RETRY } from '../hooks/scheduler'
 import { DEFAULTS } from '../hooks/settings'
 import { clockText } from '../hooks/text'
@@ -439,6 +439,99 @@ test('on a five-minute cache a rate-limited beat is tried while the cache lasts,
   expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
 })
 
+/** A world whose first beat is held on its way until `release()`, as Claude Code holds a fork while it tries again. */
+function held(world: World) {
+  const h = { release: () => {} }
+  world.during = n => (n === 1 ? new Promise<void>(r => (h.release = r)) : Promise.resolve())
+  return h
+}
+
+test('a rate-limited beat Claude Code already tried again itself (an API key waits out retry-after) waits at once: no tries of our own on top', async ($: Engine, on: On) => {
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, fork: [LIMIT, LIMIT, ok] }
+  const h = held(world)
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  await clock.advance(3.5 * M) // found live: four tries, 70 s apart
+  h.release()
+  await clock.settle()
+  await clock.advance(5 * RETRY)
+  expect(forks).toEqual([IDLE])
+  expect(logs).toEqual(["beats wait for your next message: the API rate-limited the beat, after Claude Code's own retries"])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: LIMITED })
+  // after the next message, a 429 answered at once is ours to retry again
+  await $.turn.complete(turn)
+  await clock.advance(IDLE + RETRY)
+  expect(forks).toEqual([IDLE, IDLE + 3.5 * M + 5 * RETRY + IDLE, IDLE + 3.5 * M + 5 * RETRY + IDLE + RETRY])
+})
+
+test('an overloaded beat Claude Code already tried again itself waits at once', async ($: Engine, on: On) => {
+  const OVERLOADED = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
+  const world: World = { promptCache: { ttl: '1h' }, fork: [OVERLOADED, OVERLOADED, ok] }
+  const h = held(world)
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  await clock.advance(2 * M)
+  h.release()
+  await clock.settle()
+  await clock.advance(5 * RETRY)
+  expect(forks).toEqual([IDLE])
+  expect(logs).toEqual(["beats wait for your next message: overloaded, after Claude Code's own retries"])
+  expect((await stateNow($)).session).toMatchObject({ enabled: true, paused: FAILING })
+})
+
+test('a slow failure while a request since warmed the cache leaves the next beat to that request, as a quick one does', async ($: Engine, on: On) => {
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, fork: [LIMIT, ok], settings: { interval: 20 } }
+  const h = held(world)
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(20 * M) // the beat is held
+  await clock.advance(M)
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await $.turn.complete(turn) // answered at 21m: warm from it
+  await clock.advance(2 * M)
+  h.release()
+  await clock.settle()
+  expect(logs.filter(l => l.startsWith('beats wait'))).toEqual([])
+  await clock.advance(20 * M)
+  expect(forks).toEqual([20 * M, 41 * M])
+})
+
+test('a beat Claude Code answered only after trying again itself counts from its last try: the next beat is not sent at once', async ($: Engine, on: On) => {
+  // found live: a fork answered after 3m 34s, and a second beat went 21 ms later, counted from when the first began
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, settings: { interval: 3 } }
+  const h = held(world)
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M)
+  await clock.advance(213_000)
+  h.release()
+  await clock.settle()
+  await clock.advance(1_000)
+  expect(forks).toEqual([3 * M]) // not a second at 3m + 213 s
+  await clock.advance(3 * M)
+  expect(forks).toEqual([3 * M, 3 * M + 213_000 - SLOW_FORK + 3 * M])
+})
+
+test('a beat answered within SLOW_FORK counts from when it was sent, however long its answer took', async ($: Engine, on: On) => {
+  const world: World = { isSubscription: false, promptCache: { ttl: '1h' }, settings: { interval: 3 } }
+  const h = held(world)
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(3 * M)
+  await clock.advance(SLOW_FORK)
+  h.release()
+  await clock.settle()
+  await clock.advance(2 * M)
+  expect(forks).toEqual([3 * M, 6 * M]) // the beat counted from 3m comes due as it's answered: sent at once
+})
+
 test('failed tries of another kind count toward the rate-limited beat\'s retries, and the line says retries, not 429s', async ($: Engine, on: On) => {
   const OVERLOADED = { isAnswered: false, reason: 'api-error', status: 529, error: 'overloaded', usage: usage(0, 0) }
   const { clock, forks, logs } = await setup($, on, { fork: [OVERLOADED, OVERLOADED, OVERLOADED, LIMIT, ok] })
@@ -626,10 +719,35 @@ test('on usage credits a used-up limit is said once though the reset it names lo
 
 test('a used-up limit is told by its kind and reset, not by the words that name it', () => {
   const five = { kind: 'five_hour', percentUsed: 100, resetsAt: at(60 * M) }
-  expect(limitKey(five)).toBe(limitKey({ ...five, resetsAt: new Date(60 * M).toISOString().replace('.000Z', 'Z') }))
-  expect(limitKey(five)).not.toBe(limitKey({ ...five, kind: 'seven_day' }))
-  expect(limitKey(five)).toBe(limitKey({ ...five, resetsAt: at(60 * M + 2_000) })) // a few seconds apart: the same limit
-  expect(limitKey(five)).not.toBe(limitKey({ ...five, resetsAt: at(61 * M) }))
+  const same = (a: typeof five, b: typeof five) => isSameLimit(limitOf(a), limitOf(b))
+  expect(same(five, { ...five, resetsAt: new Date(60 * M).toISOString().replace('.000Z', 'Z') })).toBe(true)
+  expect(same(five, { ...five, kind: 'seven_day' })).toBe(false)
+  expect(same(five, { ...five, resetsAt: at(60 * M + 2_000) })).toBe(true) // a few seconds apart: the same limit
+  expect(same({ ...five, resetsAt: at(60 * M - 5_000) }, { ...five, resetsAt: at(60 * M + 10_000) })).toBe(true) // across a minute's turn too
+  expect(same(five, { ...five, resetsAt: at(61 * M) })).toBe(false)
+  expect(same(five, { ...five, resetsAt: at(59 * M) })).toBe(false)
+  const { resetsAt: _, ...unreported } = five
+  expect(same(unreported as typeof five, unreported as typeof five)).toBe(true)
+  expect(same(unreported as typeof five, five)).toBe(false)
+})
+
+test('on usage credits a used-up limit whose reset moves a few seconds, across a minute, is not said again', async ($: Engine, on: On) => {
+  // found live: a reset 15 seconds later, crossing a minute, read as another limit and was said again, a minute later
+  const world: World = { percentUsed: 100, resetsAt: at(20 * IDLE - 5_000), promptCache: { ttl: '1h' }, settings: { stopAtUsage: 100 } }
+  const { clock, forks, logs } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  world.resetsAt = at(20 * IDLE + 10_000)
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect((await stateNow($)).session.paused).toBe(LIMITED)
+  expect(forks).toEqual([])
+  expect(logs).toEqual([`beats wait for your next message: five-hour usage limit reached, resets ${clockText(20 * IDLE - 5_000, IDLE)}`])
+  world.resetsAt = at(21 * IDLE) // another limit: said
+  await $.turn.complete(turn)
+  await clock.advance(IDLE)
+  expect(logs).toHaveLength(2)
 })
 
 test('on usage credits a used-up limit is said once, not after every message, and again once beats have gone through', async ($: Engine, on: On) => {
