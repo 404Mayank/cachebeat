@@ -143,6 +143,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   })
   const forks: number[] = []
   const logs: string[] = []
+  const refLogs: string[] = [] // apart: any world whose ListAgents isn't stubbed says this, 2.5 minutes on
   const toasts: string[] = []
   const replies = world.fork ?? []
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
@@ -160,7 +161,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     const isText = as !== undefined
     return { turnId: e.turnId, index: e.index, answer: isText ? 'Hi!' : '', toolUses: [], stopReason: isText ? 'end_turn' : 'tool_use', usage: { ...(reads.shift() ?? usage(90_000, 0)), model: OPUS } } as never
   })
-  on('ui.log', (_$, e) => (logs.push(e.text), { value: undefined }) as never)
+  on('ui.log', (_$, e) => ((e.text.startsWith("no ref of this session's own") ? refLogs : logs).push(e.text), { value: undefined }) as never)
   on('ui.toast', (_$, e) => (toasts.push(e.text), { value: undefined }) as never)
   let isUsageBroken = false // session.usage throws: the cold guard's reading of the cache fails
   on('session.usage', () => {
@@ -277,7 +278,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), unbind: () => (isUnbound = true), fixUsage: () => (isUsageBroken = false),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),
-    clock, forks, prompts, logs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
+    clock, forks, prompts, logs, refLogs, toasts, tails, opened, gets, fillStore: (what: 'records' | 'all' | null = 'records') => (full = what), refuseOnce: (key: string) => refusing.add(key), refuseKey: (key: string, isRefused = true) => (isRefused ? refused.add(key) : refused.delete(key)),
     elsewhere: (key: string, value: unknown) => (store.set(key, value), bump(key)), // another session's write
     store, specs, reads, lengths, answersAs, sleep: (ms: number) => (skew += ms), holdNow: (until: Promise<void>, after = 0) => ((heldAfter = after), (held = until)), afters: () => afters, switchTo: (m: string) => (model = m), moveTo: (r: string) => (root = r),
     files, fsReads, stats, lists, carriedWrites, writeFile: (path: string, text: string) => files.set(path, text), removeFile: (path: string) => files.delete(path),

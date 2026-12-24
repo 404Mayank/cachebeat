@@ -23,7 +23,7 @@ const runs = (pid: number, id: string, name: string, more: Record<string, unknow
 const record = (peer: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({ ...on2, enabled: false, warm: -134 * M, peer: { ...PEER, ...peer }, ...more })
 
 type Ui = { press: (at: { key: string }) => Promise<unknown> }
-type Peers = World & { peer?: Record<string, unknown>; record?: Record<string, unknown>; live?: Record<string, unknown>; agents?: unknown[]; whenListed?: () => Promise<void> | undefined; onListing?: (t: { removeFile: (path: string) => void }) => void }
+type Peers = World & { peer?: Record<string, unknown>; record?: Record<string, unknown>; live?: Record<string, unknown>; agents?: unknown[]; rows?: unknown[]; whenListed?: () => Promise<void> | undefined; onListing?: (t: { removeFile: (path: string) => void }) => void }
 
 /** This session, and `api-worker` running beside it on a cold cache; `went` collects what reached a session. */
 const peers = async ($: Engine, on: On, world: Peers = {}) => {
@@ -40,7 +40,7 @@ const peers = async ($: Engine, on: On, world: Peers = {}) => {
   on('tool.call', { tool: 'ListAgents' }, () => {
     listings.push(1)
     world.onListing?.(t)
-    return { result: 'listed' } as never
+    return { result: world.rows ? { listing: '', sections: [{ kind: 'peers', total: world.rows.length, rows: world.rows }] } : 'listed' } as never
   })
   t = await setup($, on, {
     ...world,
@@ -676,6 +676,137 @@ test('a session told apart by its ref is asked about with it, and files to it ar
   expect(asked[0]).toContain('to "api-worker [a1]", whose prompt cache went cold')
   expect(await file($, { to: 'api-worker [a1]' })).toBe(REFUSED.replaceAll('"api-worker"', '"api-worker [a1]"'))
   expect(asked).toHaveLength(1)
+})
+
+// ---- a ref no session has recorded (an older cachebeat there), on a name several share: it could be for any of them
+
+const row = (name: string, ref: string, type = 'interactive') => ({ name, ref, type, status: 'idle' })
+/** `api-worker`, 184k tokens, and `web`, 90k, a session by its name: both cold, with refs Claude Code lists and no one recorded. */
+const unknowns = (more: Peers = {}): Peers => ({
+  rows: [row('api-worker', 'a1'), row('API-worker', 'b2', 'bg')], ...more, files: { ...runs(8, 'web', 'API-worker'), ...more.files },
+  stored: { 'session:web': record({ tokens: 90_000 }), ...more.stored },
+})
+const A1 = { to: 'api-worker [a1]' }
+const guessed = (reason: string) => reason.replaceAll('"api-worker"', '"api-worker [a1]"')
+  .replace("that session's prompt cache went cold and", "cachebeat can't tell which of 2 sessions it is for, each had a cold prompt cache, and").replace('184k tokens', '90k to 184k tokens')
+
+test('with an unknown ref and every session of the name cold, never send blocks it and the question says what is known', async ($: Engine, on: On) => {
+  const { answers, asked, went, listings } = await peers($, on, unknowns())
+  answers.push(DONT)
+  expect((await send($, 'hi', A1)).reason).toBe(guessed(REFUSED))
+  expect(asked).toEqual(['cachebeat: Claude wants to send a message to "api-worker [a1]", which could be for any of 2 sessions, each with a cold prompt cache. Sending it re-caches about 90k to 184k tokens. It starts: "hi". If you don\'t answer within 2m, it isn\'t sent. Send it?'])
+  expect(listings).toHaveLength(1)
+  await cmd($, 'sending never')
+  expect((await send($, 'hi', A1)).reason).toBe(guessed(NEVER))
+  expect(await file($, A1)).toBe(guessed(NEVER))
+  await cmd($, 'sending decide')
+  expect((await send($, 'hi', A1)).reason).toBe(guessed(`${OPENING} ${DECIDE}`))
+  expect(went).toEqual([])
+  expect(await send($, `${MARK} hi`, A1)).toEqual({ isDelivered: true })
+})
+
+test('always send says a message with an unknown ref woke one of several, and sizes that read alike are said once', async ($: Engine, on: On) => {
+  const { logs } = await peers($, on, unknowns({ settings: { coldSend: 'send' }, stored: { 'session:web': record({ tokens: 184_300 }) } }))
+  expect(await send($, 'hi', A1)).toEqual({ isDelivered: true })
+  expect(logs).toEqual(['sent to "api-worker [a1]" on a cold cache, with always send: one of 2 sessions, about 184k tokens cached again there'])
+})
+
+for (const [name, world, to] of [
+  ['one of them is warm', { stored: { 'session:web': record({}, { warm: -10 * M }) } }],
+  ['one of them has no cachebeat', { stored: { 'session:web': undefined } }],
+  ['one of them has a chat under the size', { stored: { 'session:web': record({ tokens: 9_000 }) } }],
+  ['a turn runs in one of them', { stored: { 'session:web': record({ busy: true }) }, files: runs(8, 'web', 'api-worker', { status: 'busy' }) }],
+  ['one of them has its guard off', { stored: { 'session:web': record({}, { mine: { coldGuardAgents: false } }) } }],
+  ["one of them is this session's conversation in another terminal", { files: { ...runs(5, 's1', 'api-worker'), ...runs(6, 's1', 'api-worker') }, stored: { 'session:s1': record() } }],
+  ['the ref is of one in the cloud', { rows: [row('api-worker', 'a1', 'cloud'), row('api-worker', 'b2')] }],
+  ['the ref is of one on another computer', { rows: [row('api-worker', 'a1', 'remote_control')] }],
+  ['the ref is of one of a kind not known here', { rows: [row('api-worker', 'a1', 'new')] }],
+  ['the ref is of one of another name', { rows: [row('ops', 'a1'), row('api-worker', 'b2')] }],
+  ['the ref is not listed', { rows: [row('api-worker', 'c3')] }],
+  ['the ref is in capitals, which Claude Code delivers to no one', {}, 'api-worker [A1]'],
+  ['the list reads otherwise', { rows: undefined }],
+  ['no ref is given', {}, 'api-worker'],
+  ['it is open in two terminals, and the ref of one in the cloud', { files: runs(8, 'api', 'api-worker'), rows: [row('api-worker', 'a1', 'cloud')] }],
+] as [string, Peers, string?][]) {
+  test(`with an unknown ref on a shared name, a message just goes: ${name}`, async ($: Engine, on: On) => {
+    const { went } = await peers($, on, unknowns({ settings: { coldSend: 'never' }, ...world }))
+    expect(await send($, 'hi', { to: to ?? 'api-worker [a1]' })).toEqual({ isDelivered: true })
+    expect(went).toHaveLength(1)
+  })
+}
+
+test('with an unknown ref, one conversation open in two terminals is the one meant', async ($: Engine, on: On) => {
+  await peers($, on, unknowns({ settings: { coldSend: 'never' }, files: runs(8, 'api', 'api-worker') }))
+  expect((await send($, 'hi', A1)).reason).toBe(NEVER.replaceAll('"api-worker"', '"api-worker [a1]"'))
+})
+
+test("one conversation open in two terminals takes one answer, by a ref not known or by its address, but not for the ref of one in the cloud", async ($: Engine, on: On) => {
+  const { answers, asked, store } = await peers($, on, unknowns({ files: runs(8, 'api', 'api-worker'), rows: [row('api-worker', 'a1'), row('api-worker', 'b2'), row('api-worker', 'c3', 'cloud')] }))
+  answers.push(DONT)
+  await send($, 'hi', { to: 'uds:/tmp/cc-socks/7.sock' })
+  store.set('session:api', record({}, { warm: 0 }))
+  for (const ref of ['a1', 'b2']) expect((await send($, 'hi', { to: `api-worker [${ref}]` })).isDelivered).toBe(false)
+  expect(await send($, 'hi', { to: 'api-worker [c3]' })).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(1)
+})
+
+test('a question about any of several closes, and its message goes, once one of them is woken', async ($: Engine, on: On) => {
+  const { nextQuestion, hideNext, reply, went } = await peers($, on, unknowns({ agents: [{ id: 'a1', name: 'one' }, { id: 'a2', name: 'two' }] }))
+  const shown = nextQuestion()
+  const first = send($, 'one', { to: 'uds:/tmp/cc-socks/8.sock', agentId: 'a1' })
+  await shown
+  const behind = nextQuestion()
+  hideNext()
+  const second = send($, 'two', { ...A1, agentId: 'a2' })
+  await behind
+  reply(SEND, 0)
+  expect([await first, await second]).toEqual([{ isDelivered: true }, { isDelivered: true }])
+  expect(went).toHaveLength(2)
+})
+
+test("each of several is judged by its own files: one killed mid-turn is not kept busy by another's", async ($: Engine, on: On) => {
+  await peers($, on, unknowns({ settings: { coldSend: 'never' }, peer: { busy: true }, files: runs(8, 'web', 'api-worker', { status: 'busy' }) }))
+  expect((await send($, 'hi', A1)).isDelivered).toBe(false)
+})
+
+test("Don't send holds for the ref it was said of, one of them warm since or not, and for no other", async ($: Engine, on: On) => {
+  const { answers, asked, store } = await peers($, on, unknowns())
+  answers.push(DONT, SEND)
+  await send($, 'hi', A1)
+  expect(await send($, 'hi', { to: 'api-worker [b2]' })).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(2)
+  store.set('session:web', record({}, { warm: 0 }))
+  expect((await send($, 'hi', A1)).reason).toBe(guessed(REFUSED))
+})
+
+test('one refused by its address and warm since counts as warm where a ref could mean it', async ($: Engine, on: On) => {
+  const { answers, store } = await peers($, on, unknowns())
+  answers.push(DONT)
+  expect((await send($, 'hi', { to: 'uds:/tmp/cc-socks/7.sock' })).isDelivered).toBe(false)
+  store.set('session:api', record({}, { warm: 0 }))
+  expect(await send($, 'hi', A1)).toEqual({ isDelivered: true })
+})
+
+test('one woken by an unknown ref takes more for five minutes, then is asked about again; so does any that ref could mean', async ($: Engine, on: On) => {
+  const { answers, asked, clock } = await peers($, on, unknowns())
+  answers.push(SEND, SEND, SEND)
+  await send($, 'hi', A1)
+  await send($, 'more', A1)
+  expect(asked).toHaveLength(1)
+  await clock.advance(5 * M)
+  expect(await send($, 'hi', A1)).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(2)
+  await clock.advance(5 * M)
+  await send($, 'hi', { to: 'uds:/tmp/cc-socks/8.sock' })
+  expect(asked).toHaveLength(3)
+  expect(await send($, 'hi', A1)).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(3)
+})
+
+test('a reply to one an unknown ref could mean just goes', async ($: Engine, on: On) => {
+  await peers($, on, unknowns({ settings: { coldSend: 'never' } }))
+  await $.prompt.submit({ text: '<cross-session-message from="uds:/tmp/cc-socks/8.sock" from-name="api-worker">\nhi', origin: { kind: 'peer' }, turnId: 't1' } as never)
+  expect(await send($, 'yes', A1)).toEqual({ isDelivered: true })
 })
 
 test("this session's own name, borne by one other, means that one; by two others, neither", async ($: Engine, on: On) => {

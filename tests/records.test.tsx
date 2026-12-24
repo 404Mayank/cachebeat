@@ -231,12 +231,48 @@ test("a resume hint that names another conversation than the one restored takes 
   expect(store.get(REF)).toMatchObject({ id: 's2' })
 })
 
-test('a session whose ref a list does not say asks again, three times at most', async ($: Engine, on: On) => {
+test('a session whose ref a list does not say asks again by itself, 30 seconds and two minutes on, then says it goes without', async ($: Engine, on: On) => {
   const asked = lists(on, null, null, null, '2d6352')
-  const { store } = await setup($, on)
+  const { store, clock, refLogs } = await setup($, on)
   for (let i = 0; i < 5; i++) await $.turn.complete(turn)
-  expect([asked.length, store.has(REF)]).toEqual([3, false])
+  expect(asked).toHaveLength(1)
+  await clock.advance(30_000 - 1)
+  expect(asked).toHaveLength(1)
+  await clock.advance(1)
+  expect(asked).toHaveLength(2)
+  await clock.advance(2 * M - 1)
+  expect([asked.length, refLogs]).toEqual([2, []])
+  await clock.advance(1)
+  expect(refLogs).toEqual(["no ref of this session's own after 3 tries, so others can't tell it from one of its name: the list doesn't say it"])
+  await clock.advance(10 * M)
+  await $.turn.complete(turn)
+  expect([asked.length, store.has(REF), refLogs.length]).toEqual([3, false, 1])
 })
+
+test('a ref learned at a second try is kept, and asked for no more', async ($: Engine, on: On) => {
+  const asked = lists(on, null, '2d6352')
+  const { store, clock, refLogs } = await setup($, on)
+  await $.turn.complete(turn)
+  await clock.advance(30_000)
+  expect(store.get(REF)).toMatchObject({ id: 's1' })
+  await clock.advance(10 * M)
+  await $.turn.complete(turn)
+  expect([asked.length, refLogs]).toEqual([2, []])
+})
+
+for (const [name, answer, why] of [
+  ['refused by a hook', () => ({ deny: 'not here' }), 'not here'],
+  ['failing', () => { throw new Error('no list') }, 'no implementation for tool.call'], // how the kit says a call threw
+] as const) {
+  test(`going without its ref, a session says why: the list ${name}`, async ($: Engine, on: On) => {
+    on('tool.call', { tool: 'ListAgents' }, answer as never)
+    const { clock, refLogs } = await setup($, on)
+    await $.turn.complete(turn)
+    await clock.advance(3 * M)
+    expect(refLogs).toHaveLength(1)
+    expect(refLogs[0]).toContain(why)
+  })
+}
 
 test('a ref the store refused is written at the next save', async ($: Engine, on: On) => {
   lists(on, '2d6352')
