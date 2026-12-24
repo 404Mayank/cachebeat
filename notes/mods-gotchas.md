@@ -690,6 +690,11 @@ How `/cachebeat 2h` came out, and what differs from the plan. Nothing here was r
 - **A subagent's question shows in the main conversation's terminal**, with nothing on it to say whose it is: the question's own words must.
 - **A `finally` runs before the registration's `.catch`:** what the `.catch` needs to know (that the cache was found cold) must be cleared on the paths that decided, not in the `finally`.
 - **The receiver sees `<cross-session-message from="uds:…" from-name="…" …>`** at `prompt.submit`, `origin.kind` `peer`. The address is what a reply is matched by.
+- **`from` in the envelope is percent-encoded** outside letters, digits and `:_/.-` (`/tmp/t+m@x` reads `/tmp/t%2Bm%40x`), where `messagingSocketPath` is raw. Compare decoded (`plain`).
+- **A message that arrives as a turn ends** raises `session.receive` at once, but `prompt.submit` only when it is read, after that turn's `turn.complete`: `heardFrom` holds it for the right turn.
+- **`status: busy` in a session's file isn't "a turn runs":** it stays busy while a background agent works and the main conversation is idle, so its cache can be cold. That's why the record keeps `busy` too.
+- **SendFile** is in the declarations (to a session's name or address, files, an optional message) but wasn't offered to the model in these sessions. Guarded through `tool.call`; only the kit has run it.
+- **Under `claude -p`, `$.ui.ask` rejects before any `tool.call` hook** hears of AskUserQuestion, so `close` is still null. The kit can't show that: check it live.
 - **The stand-in API** (`fakeapi.py`, scripted answers by `RUN <name>`, simple prefix-cache figures) made every mode testable with no model and no usage. It isn't kept in the repo.
 
 ## Reviews and validation
