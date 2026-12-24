@@ -1,4 +1,4 @@
-import type { BeatSettings, Look, Mine, PersonOnly, Ttl } from '../types'
+import type { BeatSettings, Between, GuardKey, Look, Mine, Ttl } from '../types'
 import { STATUS_HEARTS, VARIANTS } from './animations'
 
 /** The chat size, in tokens, under which beating can be skipped and the cold guard doesn't ask: cheap to cache again. */
@@ -364,7 +364,7 @@ export const TABS: readonly Tab[] = [
         help: "Asks before your message, or another session's, goes to a session whose cache has gone cold, and says how many tokens sending it caches again.",
       },
       {
-        key: 'coldGuardTokens', label: '  chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
+        key: 'coldGuardTokens', label: '  chats from', name: 'Cold guard for chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
         fmt: v => parseTokens.text(Number(v)),
         help: "The smallest chat the guard protects, from your messages and other sessions'. A smaller one is cheap to cache again, so messages to it just go.",
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
@@ -381,7 +381,7 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuardAgents', label: '  agent messages', name: 'Cold guard for agent messages', values: [true, false], show: s => s.coldGuard, fmt: onOff,
-        help: "Whether messages from other sessions' agents into this one are checked while its cache is cold. Off, they just go; your own are still asked about. Only you can turn this off: Claude turning Cold guard off doesn't.",
+        help: "Whether messages from other sessions' agents into this one are checked while its cache is cold. Off, they just go; your own are still asked about. Claude turning Cold guard off leaves this as it is.",
       },
       {
         key: 'coldSend', label: 'Sending to a cold session', values: ['ask', 'decide', 'never', 'send'], fmt: v => COLD_SEND[v as BeatSettings['coldSend']],
@@ -483,31 +483,22 @@ export const rowOf = (key: keyof BeatSettings) => {
   return undefined
 }
 
-/** The settings only the person changes: in the menu, or a `/cachebeat` they typed. `set` refuses them. */
-export const PERSON_ONLY: readonly PersonOnly[] = ['coldGuardAgents', 'coldSend', 'coldSendWait', 'coldSendUnanswered']
-/** A folder's own settings that anyone but the person may drop: the person's alone stay. */
-export const droppable = (own: Partial<BeatSettings>) => (Object.keys(own) as (keyof BeatSettings)[]).filter(k => !(PERSON_ONLY as readonly string[]).includes(k))
-const MINE: readonly (keyof Mine)[] = ['coldGuard', ...PERSON_ONLY]
+/** The settings of messages between sessions, which a session can also have for itself. */
+export const BETWEEN: readonly Between[] = ['coldGuardAgents', 'coldSend', 'coldSendWait', 'coldSendUnanswered']
+/** The settings that guard on those messages goes by: Claude loosens one only with the person's Allow (loosen.ts). */
+export const GUARD_KEYS: readonly GuardKey[] = [...BETWEEN, 'coldGuardTokens', 'coldGuardModel']
+const MINE: readonly (keyof Mine)[] = ['coldGuard', ...BETWEEN]
 
-/** The settings Claude may change that also decide which agents' messages other sessions check before waking a cold session. */
-export const AGENT_KEYS = ['coldGuard', 'coldGuardTokens', 'coldGuardModel'] as const
-export type AgentGuard = Pick<BeatSettings, (typeof AGENT_KEYS)[number]>
-/** What the person had where Claude changed one of those: for all folders, and in a folder, null where it had none of its own. */
-export type Theirs = { all: Partial<AgentGuard>; folder: { [K in keyof AgentGuard]?: AgentGuard[K] | null } }
+/** What the person had of Cold guard where Claude changed it: for all folders, and in a folder, null where it had none of its own. */
+export type Theirs = { all?: boolean; folder?: boolean | null }
 
-/** Those settings as agents' messages are checked by: the stricter of what the person had and what stands now, so a change Claude made can only tighten them. */
-export function agentGuard(global: BeatSettings, own: Partial<BeatSettings>, theirs: Theirs): AgentGuard {
-  const now = { ...global, ...own }
-  const before = { ...global, ...theirs.all }
-  const had = <K extends keyof AgentGuard>(k: K) => ((k in theirs.folder ? theirs.folder[k] : own[k]) ?? before[k]) as AgentGuard[K]
-  return {
-    coldGuard: now.coldGuard || had('coldGuard'),
-    coldGuardTokens: Math.min(now.coldGuardTokens, had('coldGuardTokens')),
-    coldGuardModel: now.coldGuardModel || had('coldGuardModel'),
-  }
+/** Cold guard as agents' messages are checked by it: on where the person had it on, so Claude turning it off covers what is typed alone. */
+export function agentGuard(global: BeatSettings, own: Partial<BeatSettings>, theirs: Theirs): boolean {
+  const had = (theirs.folder === undefined ? own.coldGuard : theirs.folder) ?? theirs.all ?? global.coldGuard
+  return had || (own.coldGuard ?? global.coldGuard)
 }
 
-/** What the person set for one session alone, from a record or a transcript: those of its keys the menu would take. */
+/** What is set for one session alone, from a record or a transcript: those of its keys the menu would take. */
 export function mineOf(stored: unknown): Mine {
   const own = normalizeOwn(stored)
   return Object.fromEntries(Object.entries(own).filter(([k]) => (MINE as readonly string[]).includes(k)))

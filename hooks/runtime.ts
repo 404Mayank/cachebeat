@@ -36,7 +36,7 @@ export type Runtime = {
   global: BeatSettings // the settings for all folders
   root: string // this session's folder: where it started, or where /cd or a worktree move took it
   own: Partial<BeatSettings> // the settings this folder has of its own
-  theirs: Theirs // what the person had, there, of the guard's settings Claude changed
+  theirs: Theirs // the person's Cold guard, there, where Claude changed it
   /**
    * The custom value each setting last took, in its own store key: a preset or a reset leaves it in the
    * setting's list, one Enter from coming back.
@@ -119,15 +119,17 @@ export type Runtime = {
   peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
   hasSurface: boolean // something here draws, so a question is heard as it shows; a run of the SDK's has nothing
   heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
-  coldAsks: ColdAsk[] // the questions open about messages to cold sessions: Claude Code shows one at a time
+  held: HeldAsk[] // the questions open about messages to cold sessions and settings: Claude Code shows one at a time
   coldNo: Map<string, Refused> // the sessions the person chose not to send to, by id: until they write here again
   coldTurn: 'send' | 'drop' | null // their answer for the rest of this turn
   isColdUnanswered: boolean // such a question ran out: later ones go the same way unasked, until they write here again
+  loosenNo: Map<string, string> // the changes to the guard the person didn't allow, by the card's words, and what they typed: until they write here again
+  isLoosenUnanswered: boolean // such a card ran out: later ones aren't shown until then
   woken: Map<string, number> // the cold sessions a message was delivered to, by id, and when: their caches are being read
 }
 
-/** A question about a message to the cold session `to`. */
-export type ColdAsk = Asking & { to: string; isShown: boolean }
+/** A question about a message to the cold session `to`, or, with none, about a setting Claude would loosen (loosen.ts). */
+export type HeldAsk = Asking & { to: string | null; isShown: boolean }
 
 /** What the person refused to send to: that session as it was found then, and what they typed on the question. */
 export type Refused = { note: string; r: Receiver }
@@ -138,7 +140,7 @@ export type PeerFacts = { ttl: Ttl | 'unknown'; expiresAt: number | null; isMode
 /** The state a module starts with when it loads. */
 export const newRuntime = (): Runtime => ({
   s: { ...fresh },
-  cfg: DEFAULTS, global: DEFAULTS, root: '', own: {}, theirs: { all: {}, folder: {} }, customs: {},
+  cfg: DEFAULTS, global: DEFAULTS, root: '', own: {}, theirs: {}, customs: {},
   editsFolder: false, paneTicker: undefined, paneTick: 0, paneEvery: 0, isPaneOpen: false, ring: [], notice: '', isResetArmed: false,
   paneSurface: 'terminal', autoContinue: null,
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
@@ -148,7 +150,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
-  isUsageLate: false, peer: null, hasSurface: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
+  isUsageLate: false, peer: null, hasSurface: true, heardFrom: new Set(), held: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, loosenNo: new Map(), isLoosenUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()
@@ -166,7 +168,7 @@ export function reset(keys: readonly (keyof Runtime)[]) {
 export const ON_START = ['isStatusOnBand', 'paneSurface', 'isPaneOpen', 'others', 'isStoreFull'] as const satisfies readonly (keyof Runtime)[]
 
 /** What another conversation (/clear, /resume) begins afresh, beside `s`: Claude's copy of the state went with it, and nothing of it is cached yet. */
-export const ON_NEW_CONVERSATION = ['isUsageLate', 'fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo', 'peer', 'heardFrom', 'coldNo', 'coldTurn', 'isColdUnanswered'] as const satisfies readonly (keyof Runtime)[]
+export const ON_NEW_CONVERSATION = ['isUsageLate', 'fullReads', 'cached', 'resent', 'beatsSince', 'promptCache', 'retries', 'retryAt', 'lateAnswerAt', 'lastFailure', 'limitSaid', 'parked', 'handedTo', 'peer', 'heardFrom', 'coldNo', 'coldTurn', 'isColdUnanswered', 'loosenNo', 'isLoosenUnanswered'] as const satisfies readonly (keyof Runtime)[]
 
 export const MIN = 60_000
 

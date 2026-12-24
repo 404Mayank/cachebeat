@@ -4,7 +4,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { IDLE } from '../hooks/scheduler'
 import { clockText } from '../hooks/text'
-import { accept, DEFAULTS, parseMinutes, PERSON_ONLY } from '../hooks/settings'
+import { accept, DEFAULTS, parseMinutes } from '../hooks/settings'
 import { SET, STATE } from '../hooks/tools'
 import { call, cmd, draw, FRESH, FRESH_CACHE, FRESH_CONTEXT, H, HOME, keysOf, LIMITS, M, props, said, set, setup, stateNow, stored, TOOL, toolRow, turn, usage } from './harness'
 import type { Args, World } from './harness'
@@ -20,7 +20,7 @@ test('both tools register, every setting in the schema with the pane\'s ranges',
   expect(specs).toEqual([STATE, SET])
   expect([STATE.name, SET.name]).toEqual(['state', 'set']) // the names TOOL spells out
   const settings = props(props(SET.inputSchema).settings)
-  expect(Object.keys(settings).sort()).toEqual(Object.keys(DEFAULTS).filter(k => !(PERSON_ONLY as readonly string[]).includes(k)).sort()) // what only the person changes is left out
+  expect(Object.keys(settings).sort()).toEqual(Object.keys(DEFAULTS).sort())
   expect((settings.interval as Args).anyOf).toEqual([{ enum: ['auto'] }, { type: 'number', minimum: parseMinutes.min, maximum: parseMinutes.max }, { type: 'null' }])
   expect((settings.heartSpeed as Args).anyOf).toEqual([{ enum: ['slow', 'normal', 'fast'] }, { type: 'number', minimum: 20, maximum: 500 }, { type: 'null' }])
 })

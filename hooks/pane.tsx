@@ -1,8 +1,8 @@
 import type { Elements, RenderElement } from 'claude-code'
 import type { BeatSettings, Mine, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
-import type { AgentGuard, Preview, Row, Span, Value } from './settings'
-import { AGENT_KEYS, DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
+import type { Preview, Row, Span, Value } from './settings'
+import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
 import { STATUS_NOTE, statusRows } from './status'
 import type { StatusFacts } from './status'
 import { statsLines } from './stats'
@@ -48,7 +48,7 @@ export type View = {
   customs: Partial<Record<keyof BeatSettings, Value>> // the custom value each setting last took, kept past a preset
   own: Partial<BeatSettings> // the settings this folder has of its own
   path: string // this folder, cut to fit
-  agents: AgentGuard // the guard's settings as agents' messages go by them, where the menu saves: Claude's changes don't loosen those
+  agents: boolean // Cold guard as agents' messages go by it, where the menu saves: Claude turning it off doesn't reach them
   editsFolder: boolean // the menu shows and saves this folder's own settings; else all folders'
   allFolders: BeatSettings // the settings for all folders, which a folder's own setting goes back to
   isFocused: boolean // the pane holds the keyboard; else typing went to the prompt, and the keys don't reach it
@@ -76,7 +76,7 @@ const BUTTON_HELP: Record<string, string> = {
 export const STATUS_ACTIONS = ['act:toggle', 'keep:30', 'keep:60', 'keep:120', 'keep:240', 'beatNow']
 const KEEPS: [number, string][] = [[30, '30m'], [60, '1h'], [120, '2h'], [240, '4h']]
 
-/** Beside a guard setting Claude loosened: agents' messages keep to what the person had. */
+/** Beside Cold guard turned off by Claude: agents' messages keep to what the person had. */
 const TYPED = ' for your messages'
 
 /**
@@ -353,8 +353,10 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     return { tree, ring }
   }
   // the cold guard's own rows follow the guard in effect: this session's own while it has one
-  const isAgentsOn = v.mine.coldGuard ?? v.agents.coldGuard
-  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: (r.key === 'coldGuardAgents' && isAgentsOn) || (v.guard ?? s.coldGuard) }))
+  const isAgentsOn = v.mine.coldGuard ?? v.agents
+  const isTypedOn = v.guard ?? s.coldGuard
+  // with it off for what is typed alone, those that agents' messages go by still count
+  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: isTypedOn || (isAgentsOn && r.key !== 'coldGuardUnanswered') }))
   // the tab's own ring: the tab bar above it is a level of its own, reached by Esc
   if (tab.id === 'beating') ring.push('session')
   ring.push('folder')
@@ -393,8 +395,7 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     const mine = r.key === 'coldGuard' ? undefined : v.mine[r.key as keyof Mine]
     if (mine !== undefined) return `${shown(r, mine, s)} · this session only`
     const mark = !isOwn(r) ? '' : v.editsFolder ? ' · this folder' : ` · here: ${shown(r, v.own[r.key]!, s)}`
-    const agents = !isAgentsHeld || (AGENT_KEYS as readonly string[]).every(k => k !== r.key) || v.agents[r.key as keyof AgentGuard] === s[r.key] ? ''
-      : r.key === 'coldGuardTokens' ? ` · agent messages from ${shown(r, v.agents.coldGuardTokens, s)}` : TYPED
+    const agents = r.key === 'coldGuard' && !s.coldGuard && isAgentsHeld ? TYPED : ''
     return shown(r, s[r.key], s) + agents + (r.key === 'interval' ? intervalTail(s, v) : '') + mark
   }
 

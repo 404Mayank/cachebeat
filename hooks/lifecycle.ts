@@ -33,7 +33,7 @@ async function anotherConversation($: EngineInterface) {
   rt.convs++
   rt.asking?.close?.(LEFT_BEHIND) // a question about the conversation left behind: its message is dropped
   rt.asking = null
-  for (const ask of rt.coldAsks) ask.close?.(LEFT_BEHIND)
+  for (const ask of rt.held) ask.close?.(LEFT_BEHIND)
   rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, mine: rt.s.mine, seenTtl: rt.s.seenTtl, heldSince: await $.clock.now() }
   reset(ON_NEW_CONVERSATION) // Claude's copy of the state went with the conversation, and nothing of it is cached yet
   await syncSettings($)

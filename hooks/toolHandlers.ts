@@ -1,16 +1,18 @@
 // The tools Claude calls, as this session answers them: `state` reads cachebeat and the context, `set` changes it.
 // Their specs and the reading of their input are tools.ts's; the Status page draws from the same figures.
 import type { EngineInterface, On } from 'claude-code'
-import type { BeatSettings, Section } from '../types'
+import type { BeatSettings, Mine, Section } from '../types'
 import type { CacheView } from './cache'
-import { AGENT_KEYS, changed, DEFAULTS, droppable, fmt } from './settings'
+import { BETWEEN, changed, DEFAULTS, fmt } from './settings'
 import { ratiosOf } from './prices'
 import { MIN, RESUMED, rt } from './runtime'
 import type { StatusFacts } from './status'
 import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
 import type { SetChange } from './tools'
-import { agentsAt, changeSettings, isAgentGuarded, SettingsError, syncSettings } from './config'
+import { agentsAt, changeSettings, isAgentGuarded, setMine, SettingsError, syncSettings } from './config'
+import { askLoosen, itemsOf, layers, lessOf, looserOf, nameOf, onlyOf } from './loosen'
+import type { Item } from './loosen'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'
 import { idle, readTtl } from './ttl'
@@ -37,7 +39,7 @@ async function sessionOf($: EngineInterface, now: number) {
     beats: rt.s.beats, lastBeatReadTokens: rt.s.lastRead, lastBeatWrittenTokens: rt.s.lastWrote, nextBeat, skipping: rt.s.small,
     paused: rt.isCloud && rt.s.paused === RESUMED ? PAUSED_WITH : rt.s.paused,
     coldGuard: rt.s.guard ?? rt.cfg.coldGuard, coldGuardFrom: rt.s.guard === null ? 'settings' : 'session',
-    coldGuardAgentMessages: isAgentGuarded(), coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
+    coldGuardAgentMessages: isAgentGuarded(), ...(BETWEEN.some(k => k in rt.s.mine) ? { own: Object.fromEntries(BETWEEN.filter(k => k in rt.s.mine).map(k => [k, rt.s.mine[k]])) } : {}), coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
   }
 }
 
@@ -119,25 +121,27 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   }
 }
 
-/** `set`'s word where Claude loosens the guard: agents' messages keep to what the person set. */
-const AGENTS_STAY = "This covers the messages the user types. Other sessions' agents' messages are still checked as the user had it, and only the user can change that: agent messages in /cachebeat settings › Limits, or /cachebeat guard agents off for one session."
+/** `set`'s word where Claude turns Cold guard off: what that leaves on. */
+const AGENTS_STAY = "Turning the cold guard off covers the messages the user types. Other sessions' agents' messages are still checked: coldGuardAgents is the setting for those."
 
-type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings> }
+type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings>; mine: Mine }
 
 /**
  * `set`'s answer: the fields the call changed (this session's own switch and keep-alive time, not what follows
  * from the settings; its own patches, not what another session saved meanwhile), this session's state,
- * and the settings it changed, for all folders and this one.
+ * and the settings it changed, for all folders and this one. `held`: the part not made, and `why`.
  */
-async function answerSet($: EngineInterface, before: Before, change: SetChange) {
+async function answerSet($: EngineInterface, before: Before, change: SetChange, held: readonly Item[], why: string | null) {
   const settings = Object.entries(change.patch).filter(([k, v]) => before.settings[k as keyof BeatSettings] !== v)
   const set = Object.entries(change.folder?.own ?? {}).filter(([k, v]) => before.own[k as keyof BeatSettings] !== v)
-  const drop = change.folder === null ? droppable(before.own) : change.folder?.drop ?? []
+  const drop = change.folder?.drop ?? []
   const dropped = drop.filter(k => k in before.own)
+  const mine = Object.entries(change.mine ?? {}).filter(([k, v]) => before.mine[k as keyof Mine] !== v)
   const changed = [
     ...(before.enabled !== rt.s.enabled ? ['session.enabled'] : []),
     ...(change.keepAliveMinutes !== undefined && before.keepUntil !== rt.s.keepUntil ? ['session.keepAliveMinutes'] : []),
     ...(before.guard !== rt.s.guard ? ['session.coldGuard'] : []),
+    ...mine.map(([k]) => `session.${k}`),
     ...settings.map(([k]) => `settings.${k}`),
     ...[...set.map(([k]) => k), ...dropped].map(k => `folder.${k}`),
   ]
@@ -146,12 +150,27 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange) 
   await readTtl($) // the interval it answers is what `auto` comes to
   // saved for all folders, and not what this folder follows: it has its own, whether the call changed the saved value or not
   const shadowed = Object.keys(change.patch).filter(k => k in rt.own)
-  // the call loosened the guard: what that doesn't reach, for Claude to say
-  const isLooserHere = change.coldGuard === false || AGENT_KEYS.some(k => (k in change.patch || k in (change.folder?.own ?? {}) || drop.includes(k)) && agentsAt('folder')[k] !== rt.cfg[k])
-  const all = agentsAt('global')
-  const isLooserElsewhere = rt.global.coldGuardAgents && all.coldGuard && AGENT_KEYS.some(k => k in change.patch && all[k] !== rt.global[k])
-  const note = (isLooserHere && isAgentGuarded()) || isLooserElsewhere ? { note: AGENTS_STAY } : {}
-  return { changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed, ...note }
+  const isOffHere = change.coldGuard === false || (!rt.cfg.coldGuard && ('coldGuard' in change.patch || 'coldGuard' in (change.folder?.own ?? {}) || drop.includes('coldGuard')))
+  const isOffElsewhere = change.patch.coldGuard === false && agentsAt('global') && rt.global.coldGuardAgents
+  const notes = [...((isOffHere && isAgentGuarded()) || isOffElsewhere ? [AGENTS_STAY] : []), ...(why ? [why] : [])]
+  return {
+    changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed,
+    ...(held.length ? { notChanged: held.map(nameOf) } : {}), ...(notes.length ? { note: notes.join(' ') } : {}),
+  }
+}
+
+/** Saves what `change` sets for all folders, this folder and this session; resolves the refusal of a store that didn't take it. */
+async function saveChange($: EngineInterface, change: SetChange): Promise<SettingsError | null> {
+  const isAll = Object.keys(change.patch).length > 0
+  const { own = {}, drop = [] } = change.folder ?? {}
+  try {
+    if (isAll || Object.keys(own).length || drop.length) await changeSettings($, { ...(isAll ? { global: change.patch } : {}), ...(Object.keys(own).length || drop.length ? { own, drop } : {}) }, false)
+  } catch (err) {
+    if (!(err instanceof SettingsError)) throw err
+    return err
+  }
+  for (const [k, v] of Object.entries(change.mine ?? {})) await setMine($, k as keyof Mine, v)
+  return null
 }
 
 const json = (x: unknown) => JSON.stringify(x)
@@ -169,26 +188,21 @@ export function toolHooks(on: On) {
     return { result: json(isFirst && only.length ? { whole: 'your first read in this conversation', ...answer } : answer) }
   })
 
-  on('tool.call', { tool: 'mcp__cachebeat__set' }, async ($, e) => {
+  on('tool.call', { tool: 'mcp__cachebeat__set' }, async ($, e, next) => {
     if (e.agentId) return { deny: 'Only the main conversation changes cachebeat.' }
-    const change = parseSet(e) // whole: a setting misplaced beside session, settings and folder is refused by name
-    if ('error' in change) return { deny: change.error }
+    const asked = parseSet(e) // whole: a setting misplaced beside session, settings and folder is refused by name
+    if ('error' in asked) return { deny: asked.error }
     await syncSettings($)
-    const before: Before = { enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, settings: rt.global, own: rt.own }
-    const hasPatch = Object.keys(change.patch).length > 0
-    if (hasPatch || change.folder !== undefined) {
-      try {
-        await changeSettings($, {
-          global: hasPatch ? change.patch : undefined,
-          own: change.folder?.own, drop: change.folder === null ? droppable(rt.own) : change.folder?.drop,
-        }, false)
-      } catch (err) {
-        // said to the person already; Claude is told what was saved, and that nothing of this session changed
-        if (!(err instanceof SettingsError)) throw err
-        if (!err.saved) return { deny: `cachebeat ${err.message}. Nothing was changed.` }
-        await syncSettings($) // the part that was saved takes effect: drawn, and the next beat timed by it
-        return { deny: `cachebeat ${err.message}. Saved ${err.saved}. Nothing else was changed.` }
-      }
+    const before: Before = { enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, settings: rt.global, own: rt.own, mine: rt.s.mine }
+    const change: SetChange = asked.folder === null ? { ...asked, folder: { own: {}, drop: Object.keys(rt.own) as (keyof BeatSettings)[] } } : asked
+    // what would loosen the guard on agents' messages waits for the person's Allow; the rest is made at once
+    const looser = looserOf(await layers($), itemsOf(change))
+    const failed = await saveChange($, lessOf(change, looser))
+    if (failed) {
+      // said to the person already; Claude is told what was saved, and that nothing of this session changed
+      if (!failed.saved) return { deny: `cachebeat ${failed.message}. Nothing was changed.` }
+      await syncSettings($) // the part that was saved takes effect: drawn, and the next beat timed by it
+      return { deny: `cachebeat ${failed.message}. Saved ${failed.saved}. Nothing else was changed.` }
     }
     const now = await $.clock.now()
     if (change.enabled !== undefined) rt.s.enabled = change.enabled
@@ -196,6 +210,17 @@ export function toolHooks(on: On) {
     if (change.coldGuard !== undefined) rt.s.guard = change.coldGuard
     // always: setSettings reschedules only while on, and this is what cancels a beat when turned off
     await schedule($)
-    return { result: json(await answerSet($, before, change)) }
+    if (!looser.length) return { result: json(await answerSet($, before, change, [], null)) }
+    let why = await askLoosen($, looser, next.signal)
+    let held = looser
+    if (why === null) {
+      const unsaved = await saveChange($, onlyOf(looser))
+      const now = await layers($)
+      held = unsaved ? looser.filter(i => (now[i.scope] as Record<string, unknown>)[i.key] !== i.value) : []
+      if (unsaved) why = `The user allowed this change, but cachebeat ${unsaved.message}.`
+    }
+    const answer = await answerSet($, before, lessOf(change, held), held, why)
+    // all it asked for was held back: a refusal, plain in the transcript too
+    return why !== null && !answer.changed.length ? { deny: `Nothing was changed. ${why}` } : { result: json(answer) }
   })
 }

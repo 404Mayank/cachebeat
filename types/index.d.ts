@@ -21,7 +21,7 @@ export type Saved = {
   compactions: number // the main conversation's compactions cachebeat has seen; /clear and /resume start the count again
   lastCompactAt: number | null // when the latest was
   guard: boolean | null // this session's own Cold guard, over the setting's; null follows the setting
-  mine: Mine // what the person set for this session alone about messages between sessions, over the settings'
+  mine: Mine // what is set for this session alone about messages between sessions, over the settings'
   stats: Days // this conversation's counts, by day, for the Stats page
   seenTtl: Ttl | null // the cache lifetime the main conversation's last response showed; kept in its record, for a new process before its first response
   turnAt: number | null // when the main conversation's last request was sent; kept in its record, for a new process to count the cache from
@@ -31,14 +31,16 @@ export type Saved = {
   leftFrom: string[]
 }
 
-/** The settings of messages between sessions: the person's alone to change, never a tool call's or an agent's command. */
-export type PersonOnly = 'coldGuardAgents' | 'coldSend' | 'coldSendWait' | 'coldSendUnanswered'
+/** The settings of messages between sessions, which a session can also have for itself. */
+export type Between = 'coldGuardAgents' | 'coldSend' | 'coldSendWait' | 'coldSendUnanswered'
+/** The settings the guard on those messages goes by, which Claude loosens only with the person's Allow (loosen.ts); `coldGuard`, too, is kept as they had it. */
+export type GuardKey = Between | 'coldGuardTokens' | 'coldGuardModel'
 
 /**
- * What the person set for one session alone, over the settings: those, and the Cold guard as they switched it themselves
+ * What is set for one session alone, over the settings: those, and the Cold guard as the person switched it themselves
  * (`guard` holds the last switch, Claude's `set` included, and is what the person's own messages go by).
  */
-export type Mine = Partial<Pick<BeatSettings, PersonOnly | 'coldGuard'>>
+export type Mine = Partial<Pick<BeatSettings, Between | 'coldGuard'>>
 
 /**
  * What a conversation carries with it, kept in its transcript: the session that wrote it, and that session's state, so the
@@ -153,11 +155,11 @@ declare module 'claude-code' {
   interface McpToolInputs {
     mcp__cachebeat__state: { only?: readonly Section[] } // the sections to read; none named: all of them
     mcp__cachebeat__set: {
-      session?: { enabled?: boolean; keepAliveMinutes?: number | null; keepAliveUntil?: string; coldGuard?: boolean | null }
-      settings?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } // null resets to the default
-      folder?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
-      global?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
-      local?: { [K in Exclude<keyof BeatSettings, PersonOnly>]?: BeatSettings[K] | null } | null // and for folder
+      session?: { enabled?: boolean; keepAliveMinutes?: number | null; keepAliveUntil?: string; coldGuard?: boolean | null } & { [K in Between]?: BeatSettings[K] | null }
+      settings?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // null resets to the default
+      folder?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // null follows all folders; the whole null drops every one
+      global?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } // another name for settings, as /cachebeat says it
+      local?: { [K in keyof BeatSettings]?: BeatSettings[K] | null } | null // and for folder
     }
   }
   interface PluginState {

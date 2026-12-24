@@ -105,7 +105,7 @@ async function askCold($: EngineInterface, text: string, options: string[], wait
   try {
     await countDay($, { held: 1 })
     await save($)
-    if (!rt.coldAsks.length) arm() // else behind a question about an agent's message: from when it's drawn, or that one closes
+    if (!rt.held.length) arm() // else behind a question about an agent's message: from when it's drawn, or that one closes
     let answer: string | null = null
     let closed: Closed = null
     let afkAfter: number | null = null
@@ -179,7 +179,7 @@ export function guardHooks(on: On) {
     const now = await $.clock.now()
     const at = clockText(now + (wait === 'drop' ? DROP_AFTER : wait * MIN), now)
     // behind a question about an agent's message, its wait begins later: no clock time then
-    const when = rt.coldAsks.length ? `after ${wait === 'drop' ? DROP_AFTER / MIN : wait}m` : `at ${at}`
+    const when = rt.held.length ? `after ${wait === 'drop' ? DROP_AFTER / MIN : wait}m` : `at ${at}`
     const unanswered = wait === 'drop' ? `Unanswered, it isn't sent, and this closes ${when}.` : `Unanswered, it's sent ${when}.`
     const said = `cachebeat: ${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message ${cost(size)}. ${unanswered} Send it?`
     // with beating off, one answer sends and keeps this session's cache warm from here
@@ -216,7 +216,7 @@ export function guardHooks(on: On) {
   // Claude Code's auto-continue closes it with no answers and its time set; the ask then rejects, and whoever asked reads the time here
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
     const text = e.questions[0]?.question
-    const open = [rt.asking, ...rt.coldAsks].find(ask => ask && ask.text === text && ask.close === null)
+    const open = [rt.asking, ...rt.held].find(ask => ask && ask.text === text && ask.close === null)
     if (!open) return next(e)
     const closed = new Promise<{ deny: string }>(resolve => {
       open.close = reason => resolve({ deny: reason })
@@ -232,7 +232,7 @@ export function guardHooks(on: On) {
   // a question's wait runs from when it is drawn: it can stand behind another of Claude Code's dialogs, one at a time, unseen
   on('ui.render', { component: 'AskUserQuestion' }, (_$, e, next) => {
     const text = (e.props.questions[0] as { question?: unknown } | undefined)?.question
-    for (const ask of [rt.asking, ...rt.coldAsks]) if (ask?.text === text) ask?.arm()
+    for (const ask of [rt.asking, ...rt.held]) if (ask?.text === text) ask?.arm()
     return next(e)
   })
 

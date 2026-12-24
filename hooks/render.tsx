@@ -2,13 +2,14 @@
 // turn's closing row, the heart on the hint row, and the desktop's band above the prompt.
 import { atom, read } from 'claude-code'
 import type { EngineInterface, On, RenderElement } from 'claude-code'
-import type { BeatSettings, Folder, Pulse } from '../types'
+import type { BeatSettings, Folder, GuardKey, Pulse } from '../types'
 import { cells, loopIndex, narrowAt, slotText, slotWidths, statusFrame, variant } from './animations'
 import { cut, paint } from './pane'
 import { DEFAULTS, glyphs, isLit, lookOf, spans } from './settings'
 import type { Span } from './settings'
 import { FIRST_TURN, rt } from './runtime'
-import { parseSet, readSummary, summary } from './tools'
+import { itemsOf, lessOf, nameOf, notMade } from './loosen'
+import { label, parseSet, readSummary, summary } from './tools'
 import { PATH } from './text'
 import { animate, animateLine } from './view'
 
@@ -118,7 +119,13 @@ export function renderHooks(on: On) {
     if (e.props.isErrored || 'error' in change) return next(e)
     const { Box, Text } = $.ui.resolve(e)
     const { root: path } = await read($, folderAtom)
-    return <Box marginTop={1}><Text dimColor>{`cachebeat · ${summary(change, await read($, settingsAtom), cut(path, PATH))}`}</Text></Box>
+    // what would loosen the guard may be waiting for the person's Allow, or have been turned down: the row says only what was made
+    const looser = itemsOf(change)
+    if (e.props.isRunning && (looser.length || change.folder === null)) return <Box marginTop={1}><Text dimColor>cachebeat · changing settings</Text></Box>
+    const names = notMade(e.props.output)
+    const held = looser.filter(i => names.includes(nameOf(i)))
+    const rest = names.length ? ` · not changed: ${names.map(name => label(name.replace(/^.*\./, '') as GuardKey)).join(', ')}` : ''
+    return <Box marginTop={1}><Text dimColor>{`cachebeat · ${summary(lessOf(change, held), await read($, settingsAtom), cut(path, PATH))}${rest}`}</Text></Box>
   })
 
   on('ui.render', { component: 'ToolResult', props: { tool: 'mcp__cachebeat__state' } }, async ($, e, next) => {
