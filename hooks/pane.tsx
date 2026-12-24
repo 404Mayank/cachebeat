@@ -354,9 +354,10 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
   }
   // the cold guard's own rows follow the guard in effect: this session's own while it has one
   const isAgentsOn = v.mine.coldGuard ?? v.agents
+  const isAgentsHeld = isAgentsOn && { ...s, ...v.mine }.coldGuardAgents
   const isTypedOn = v.guard ?? s.coldGuard
   // with it off for what is typed alone, those that agents' messages go by still count
-  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: isTypedOn || (isAgentsOn && r.key !== 'coldGuardUnanswered') }))
+  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: isTypedOn || (r.key === 'coldGuardAgents' ? isAgentsOn : isAgentsHeld && r.key !== 'coldGuardUnanswered') }))
   // the tab's own ring: the tab bar above it is a level of its own, reached by Esc
   if (tab.id === 'beating') ring.push('session')
   ring.push('folder')
@@ -386,7 +387,6 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     : v.editsFolder ? (isOwn(focusedRow) ? { label: `back to ${shown(focusedRow, v.allFolders[focusedRow.key], s)} (all folders)`, run: () => act.resetRow(focusedRow.key) } : undefined)
     : s[focusedRow.key] !== DEFAULTS[focusedRow.key] ? { label: `back to ${shown(focusedRow, DEFAULTS[focusedRow.key], s)}`, run: () => act.resetRow(focusedRow.key) }
     : undefined
-  const isAgentsHeld = isAgentsOn && { ...s, ...v.mine }.coldGuardAgents
   // a row's value, and where it comes from when not the settings on show: this folder's
   const valueOf = (r: Row) => {
     // this session's own Cold guard is what applies here: the row shows it, and the setting's value once it's dropped

@@ -8,7 +8,7 @@ import type { Theirs, Value } from './settings'
 import { rt } from './runtime'
 import type { Runtime } from './runtime'
 import { fault } from './alerts'
-import { pruneRecords, save } from './records'
+import { pruneRecords, recordOf, save } from './records'
 import { schedule } from './scheduler'
 import { idle } from './ttl'
 import { refreshLine, restartClocks } from './view'
@@ -76,7 +76,7 @@ function whatOf(change: Change) {
   const keys = [...new Set([...Object.keys({ ...change.global, ...change.own }), ...(Array.isArray(change.drop) ? change.drop : [])])]
   if (change.drop === 'all' && !Object.keys(change.own ?? {}).length) return "this folder's settings"
   if (!keys.length || keys.length > 3) return 'the settings'
-  return keys.map(k => rowOf(k as keyof BeatSettings)?.row.label ?? k).join(', ')
+  return keys.map(k => rowOf(k as keyof BeatSettings)?.row.label.trim() ?? k).join(', ')
 }
 
 /** Where a change is saved: the settings for all folders, or this folder's own. */
@@ -98,11 +98,23 @@ export async function agentSettingsIn($: EngineInterface, root: string): Promise
   return { ...global, ...own, coldGuard: agentGuard(global, own, theirs) }
 }
 
-/** What each folder but this one has of its own. */
-export async function otherFolders($: EngineInterface): Promise<Partial<BeatSettings>[]> {
-  const folders = await $.store.get('folders')
-  return Object.entries(isObject(folders) ? folders : {}).filter(([root]) => root !== rt.root).map(([, own]) => normalizeOwn(own))
+/** Where else a change made here reaches: each other folder with settings of its own, and each other session with some for itself, `isHere` in this folder. */
+export async function elsewhere($: EngineInterface): Promise<Elsewhere[]> {
+  const stored = await $.store.get('folders')
+  const folders = isObject(stored) ? stored : {}
+  const at = Object.entries(folders).filter(([root]) => root !== rt.root).map(([, own]): Elsewhere => ({ isHere: false, own: normalizeOwn(own), mine: {} }))
+  for (const key of await $.store.keys()) {
+    if (!key.startsWith('session:') || key === `session:${rt.conv}`) continue
+    const kept = await recordOf($, key.slice('session:'.length))
+    if (!kept?.mine || !Object.keys(kept.mine).length) continue
+    const root = kept.peer?.root
+    at.push({ isHere: root === rt.root, own: normalizeOwn(root === undefined ? undefined : folders[root]), mine: kept.mine })
+  }
+  return at
 }
+
+/** A place a change here reaches: the settings of its folder's own, and of a session's. */
+export type Elsewhere = { isHere: boolean; own: Partial<BeatSettings>; mine: Mine }
 
 /** The store key of the person's own Cold guard, kept where Claude changed it: `{ all, folders: { path } }`, null in a folder that had none. */
 const THEIRS = 'guardTheirs'

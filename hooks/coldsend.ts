@@ -217,7 +217,7 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
         judged.delete(keyOf(m))
         return send()
       }
-      if (!isAlways()) judged.set(keyOf(m), r)
+      judged.set(keyOf(m), r)
       decision = await decide($, m.shown, r, m.isMarked, m.agentId, signal)
     }
     if ('why' in decision) {

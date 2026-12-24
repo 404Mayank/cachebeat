@@ -6,7 +6,8 @@ import type { EngineInterface } from 'claude-code'
 import type { BeatSettings, GuardKey, Mine } from '../types'
 import { HELD_5M, holdQuestion, passOn } from './asks'
 import { oneLine } from './coldsend'
-import { otherFolders, syncSettings } from './config'
+import { elsewhere, syncSettings } from './config'
+import type { Elsewhere } from './config'
 import { MIN, rt } from './runtime'
 import { cut } from './pane'
 import { GUARD_KEYS, fmt, isObject, rowOf, shown } from './settings'
@@ -25,19 +26,20 @@ const WAIT = 5 * MIN
 type Scope = 'settings' | 'folder' | 'session'
 /** One setting of the guard as a call changes it in one scope; no value: it follows the scope beneath again. */
 export type Item = { scope: Scope; key: GuardKey; value: Value | undefined }
-/** The settings of each scope, and of the folders besides this one: a change for all folders reaches those too. */
-export type Layers = { settings: BeatSettings; folder: Partial<BeatSettings>; session: Mine; others: readonly Partial<BeatSettings>[] }
+/** The settings of each scope, and of the other folders and sessions that have some of their own: a change reaches those too. */
+export type Layers = { settings: BeatSettings; folder: Partial<BeatSettings>; session: Mine; others: readonly Elsewhere[] }
 
 const SENDS = ['never', 'ask', 'decide', 'send']
 const NO_ANSWERS = ['drop', 'decide', 'send']
+const SILENCE: readonly string[] = ['coldSend', 'coldSendWait', 'coldSendUnanswered']
 
 /** Whether `key` going from `was` to `is`, whole settings each, loosens the guard on agents' messages. */
 function isLooser(key: GuardKey, was: BeatSettings, is: BeatSettings) {
   if (key === 'coldGuardTokens') return is.coldGuardTokens > was.coldGuardTokens
   if (key === 'coldGuardModel' || key === 'coldGuardAgents') return was[key] && !is[key]
   if (key === 'coldSendUnanswered') return NO_ANSWERS.indexOf(is[key]) > NO_ANSWERS.indexOf(was[key])
-  // less time to answer in, where no answer lets the message go
-  if (key === 'coldSendWait') return is.coldSendWait < was.coldSendWait && is.coldSendUnanswered !== 'drop'
+  // less time to answer in, whatever no answer does now: a later change of that alone wouldn't say how little there is
+  if (key === 'coldSendWait') return is.coldSendWait < was.coldSendWait
   // from the agent's judgment to a question that sends when it runs out: looser while nobody is there
   return SENDS.indexOf(is.coldSend) > SENDS.indexOf(was.coldSend) || (was.coldSend === 'decide' && is.coldSend === 'ask' && is.coldSendUnanswered === 'send')
 }
@@ -60,7 +62,7 @@ const places = ({ settings, folder, session, others }: Layers): { s: BeatSetting
   { s: settings, by: ['settings'] },
   { s: { ...settings, ...folder }, by: ['folder', 'settings'] },
   { s: { ...settings, ...folder, ...session }, by: ['session', 'folder', 'settings'] },
-  ...others.map(own => ({ s: { ...settings, ...own }, by: ['settings'] as Scope[] })),
+  ...others.map(o => ({ s: { ...settings, ...(o.isHere ? folder : o.own), ...o.mine }, by: (o.isHere ? ['folder', 'settings'] : ['settings']) as Scope[] })),
 ]
 
 /**
@@ -110,7 +112,7 @@ export function onlyOf(items: readonly Item[]): SetChange {
 
 /** The settings now, a scope each. */
 export async function layers($: EngineInterface): Promise<Layers> {
-  return { settings: rt.global, folder: rt.own, session: rt.s.mine, others: await otherFolders($) }
+  return { settings: rt.global, folder: rt.own, session: rt.s.mine, others: await elsewhere($) }
 }
 
 /** An item by its name in the call: `settings.coldSend`. */
@@ -133,11 +135,17 @@ export function notMade(output: unknown): string[] {
 export function question(at: Layers, items: readonly Item[], wait: number) {
   const after = changedBy(at, items)
   const where = { settings: 'for all folders', folder: `for this folder, ${cut(rt.root, PATH)}`, session: 'for this session' }
+  const whole = (scope: Scope): BeatSettings => ({ ...after.settings, ...(scope === 'settings' ? {} : after.folder), ...(scope === 'session' ? after.session : {}) })
   const each = items.map(({ scope, key, value }) => {
-    const s = { ...after.settings, ...(scope === 'settings' ? {} : after.folder), ...(scope === 'session' ? after.session : {}) }
+    const s = whole(scope)
     return `"${label(key)}" to "${shown(rowOf(key)!.row, s[key], s)}" ${where[scope]}${value === undefined ? ', as set outside it' : ''}`
   })
-  return `cachebeat: Claude wants to set ${each.length < 2 ? each[0] : `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}`}. This loosens the guard on agents' messages to cold sessions. Unanswered within ${fmt(wait)}, it isn't changed. Allow it?`
+  // both kinds of message go by these two
+  const isBoth = items.some(i => i.key === 'coldGuardTokens' || i.key === 'coldGuardModel')
+  // what silence does, where it lets a message go: the card's change may only show there
+  const silent = items.filter(i => SILENCE.includes(i.key)).map(i => whole(i.scope)).filter(s => s.coldSend === 'ask' && s.coldSendUnanswered !== 'drop')
+    .map(s => ` When you don't answer about a message within ${fmt(s.coldSendWait * MIN)}, ${s.coldSendUnanswered === 'send' ? "it's sent" : 'the agent decides'}.`)
+  return `cachebeat: Claude wants to set ${each.length < 2 ? each[0] : `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}`}. This loosens the guard on ${isBoth ? 'your messages and ' : ''}agents' messages to cold sessions.${[...new Set(silent)].join('')} Unanswered within ${fmt(wait)}, it isn't changed. Allow it?`
 }
 
 /** Why a change wasn't made. */
@@ -148,7 +156,7 @@ export function notChanged(items: readonly Item[], why: Refusal, note = '') {
   const names = items.map(nameOf)
   const stays = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} stay as they were.` : `${names[0]} stays as it was.`
   const how = {
-    refused: `The user was asked to allow this change and chose not to${note ? `, and wrote: "${oneLine(note, 500)}"` : ''}.`,
+    refused: note ? `The user was asked to allow this change, didn't press Allow, and wrote: "${oneLine(note, 500)}".` : 'The user was asked to allow this change and chose not to.',
     unanswered: "The user was asked to allow this change and didn't answer.",
     earlier: "The user didn't answer when asked to allow an earlier change, so wasn't asked about this one.",
     nobody: 'This change needs the user to allow it, and there was no one to ask in this session.',
@@ -157,9 +165,12 @@ export function notChanged(items: readonly Item[], why: Refusal, note = '') {
   }[why]
   const next = why === 'refused' ? "Don't make this change another way."
     : why === 'moved' ? 'Read `settings` again before you ask for it again.'
-    : "Tell the user it wasn't changed, and that they can change it in /cachebeat settings › Limits. Don't try again unless they ask."
+    : `Tell the user it wasn't changed, and that they can change it ${items.every(i => i.scope === 'session') ? 'by typing /cachebeat sending or /cachebeat guard agents' : 'in /cachebeat settings › Limits'}. Don't try again unless they ask.`
   return `${how} ${stays} ${next}`
 }
+
+/** What each end of the card without an answer comes to: none is an Allow. */
+export const WHY = { esc: 'refused', unanswered: 'unanswered', unseen: 'unseen', nobody: 'nobody', settled: 'earlier', left: 'unanswered' } as const satisfies Record<string, Refusal>
 
 /** Asks the person to allow `items`; null once they do, or why not, as Claude reads it. */
 export async function askLoosen($: EngineInterface, items: readonly Item[], signal: AbortSignal): Promise<string | null> {
@@ -183,8 +194,7 @@ export async function askLoosen($: EngineInterface, items: readonly Item[], sign
     }
     if (came.none === 'esc') rt.loosenNo.set(text, '')
     if (came.none === 'unanswered') rt.isLoosenUnanswered = true
-    if (came.none === 'esc' || came.none === 'settled') return settled()!
-    return notChanged(items, came.none === 'left' ? 'unanswered' : came.none)
+    return (came.none === 'settled' && settled()) || notChanged(items, WHY[came.none])
   } finally {
     // a second card behind this one, where no one answered; the same change asked for twice, where they said no
     passOn(ask => ask.to === null && (rt.isLoosenUnanswered || rt.loosenNo.has(ask.text)))

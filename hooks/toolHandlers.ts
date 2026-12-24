@@ -11,7 +11,7 @@ import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
 import type { SetChange } from './tools'
 import { agentsAt, changeSettings, isAgentGuarded, setMine, SettingsError, syncSettings } from './config'
-import { askLoosen, itemsOf, layers, lessOf, looserOf, nameOf, onlyOf } from './loosen'
+import { askLoosen, itemsOf, layers, lessOf, looserOf, nameOf, notChanged, onlyOf } from './loosen'
 import type { Item } from './loosen'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'
@@ -20,6 +20,10 @@ import { cacheNow } from './warmth'
 
 /** What the tools answer: this session's beating, the settings as they apply here, and this folder's own. */
 const wholeMinutes = (ms: number | null) => (ms === null ? null : Math.floor(ms / MIN))
+
+/** What this session has for itself of the settings of agents' messages. */
+const ownBetween = () => Object.fromEntries(BETWEEN.filter(k => k in rt.s.mine).map(k => [k, rt.s.mine[k]]))
+const isOwn = (k: string) => k in ownBetween()
 
 /** This session's beating. */
 async function sessionOf($: EngineInterface, now: number) {
@@ -39,7 +43,7 @@ async function sessionOf($: EngineInterface, now: number) {
     beats: rt.s.beats, lastBeatReadTokens: rt.s.lastRead, lastBeatWrittenTokens: rt.s.lastWrote, nextBeat, skipping: rt.s.small,
     paused: rt.isCloud && rt.s.paused === RESUMED ? PAUSED_WITH : rt.s.paused,
     coldGuard: rt.s.guard ?? rt.cfg.coldGuard, coldGuardFrom: rt.s.guard === null ? 'settings' : 'session',
-    coldGuardAgentMessages: isAgentGuarded(), ...(BETWEEN.some(k => k in rt.s.mine) ? { own: Object.fromEntries(BETWEEN.filter(k => k in rt.s.mine).map(k => [k, rt.s.mine[k]])) } : {}), coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
+    coldGuardAgentMessages: isAgentGuarded(), ...(Object.keys(ownBetween()).length ? { own: ownBetween() } : {}), coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
   }
 }
 
@@ -83,7 +87,7 @@ async function stateOf($: EngineInterface, only: readonly Section[] = [], isSuba
     ...(wants('cache') ? { cache: await cacheOf($) } : {}),
     ...(wants('context') ? { context: await contextOf($, now, isSubagent) } : {}),
     ...(wants('settings') ? {
-      settings: rt.cfg, folder: { path: rt.root, own: rt.own },
+      settings: { ...rt.cfg, ...ownBetween() }, folder: { path: rt.root, own: rt.own },
       ...(Object.keys(rt.own).length ? { allFolders: rt.global } : {}), defaults,
     } : {}),
   }
@@ -138,9 +142,9 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange, 
   const dropped = drop.filter(k => k in before.own)
   const mine = Object.entries(change.mine ?? {}).filter(([k, v]) => before.mine[k as keyof Mine] !== v)
   const changed = [
-    ...(before.enabled !== rt.s.enabled ? ['session.enabled'] : []),
+    ...(change.enabled !== undefined && before.enabled !== rt.s.enabled ? ['session.enabled'] : []),
     ...(change.keepAliveMinutes !== undefined && before.keepUntil !== rt.s.keepUntil ? ['session.keepAliveMinutes'] : []),
-    ...(before.guard !== rt.s.guard ? ['session.coldGuard'] : []),
+    ...(change.coldGuard !== undefined && before.guard !== rt.s.guard ? ['session.coldGuard'] : []),
     ...mine.map(([k]) => `session.${k}`),
     ...settings.map(([k]) => `settings.${k}`),
     ...[...set.map(([k]) => k), ...dropped].map(k => `folder.${k}`),
@@ -148,8 +152,8 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange, 
   const folder = change.folder === undefined ? {} : { folder: { path: rt.root, ...Object.fromEntries([...set, ...dropped.map(k => [k, null])]) } }
   await syncSettings($)
   await readTtl($) // the interval it answers is what `auto` comes to
-  // saved for all folders, and not what this folder follows: it has its own, whether the call changed the saved value or not
-  const shadowed = Object.keys(change.patch).filter(k => k in rt.own)
+  // saved, and not what applies here: this folder or session has its own, whether the call changed the saved value or not
+  const shadowed = [...new Set([...Object.keys(change.patch).filter(k => k in rt.own || isOwn(k)), ...Object.keys(change.folder?.own ?? {}).filter(isOwn)])]
   const isOffHere = change.coldGuard === false || (!rt.cfg.coldGuard && ('coldGuard' in change.patch || 'coldGuard' in (change.folder?.own ?? {}) || drop.includes('coldGuard')))
   const isOffElsewhere = change.patch.coldGuard === false && agentsAt('global') && rt.global.coldGuardAgents
   const notes = [...((isOffHere && isAgentGuarded()) || isOffElsewhere ? [AGENTS_STAY] : []), ...(why ? [why] : [])]
@@ -196,7 +200,8 @@ export function toolHooks(on: On) {
     const before: Before = { enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, settings: rt.global, own: rt.own, mine: rt.s.mine }
     const change: SetChange = asked.folder === null ? { ...asked, folder: { own: {}, drop: Object.keys(rt.own) as (keyof BeatSettings)[] } } : asked
     // what would loosen the guard on agents' messages waits for the person's Allow; the rest is made at once
-    const looser = looserOf(await layers($), itemsOf(change))
+    const items = itemsOf(change)
+    const looser = items.length ? looserOf(await layers($), items) : []
     const failed = await saveChange($, lessOf(change, looser))
     if (failed) {
       // said to the person already; Claude is told what was saved, and that nothing of this session changed
@@ -211,13 +216,14 @@ export function toolHooks(on: On) {
     // always: setSettings reschedules only while on, and this is what cancels a beat when turned off
     await schedule($)
     if (!looser.length) return { result: json(await answerSet($, before, change, [], null)) }
-    let why = await askLoosen($, looser, next.signal)
+    // the rest is made already, so an error from here on is told with it: a card that failed is no Allow
+    let why = await askLoosen($, looser, next.signal).catch(() => notChanged(looser, 'unseen'))
     let held = looser
     if (why === null) {
-      const unsaved = await saveChange($, onlyOf(looser))
-      const now = await layers($)
-      held = unsaved ? looser.filter(i => (now[i.scope] as Record<string, unknown>)[i.key] !== i.value) : []
-      if (unsaved) why = `The user allowed this change, but cachebeat ${unsaved.message}.`
+      const failure = await saveChange($, onlyOf(looser)).catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))))
+      const now = { settings: rt.global, folder: rt.own, session: rt.s.mine }
+      held = failure ? looser.filter(i => (now[i.scope] as Record<string, unknown>)[i.key] !== i.value) : []
+      if (held.length) why = `The user allowed this change, but cachebeat ${failure instanceof SettingsError ? '' : 'failed: '}${failure!.message}.`
     }
     const answer = await answerSet($, before, lessOf(change, held), held, why)
     // all it asked for was held back: a refusal, plain in the transcript too

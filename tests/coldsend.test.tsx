@@ -4,7 +4,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { DONT, DONT_ALL, MARK, SEND, SEND_ALL, notSent, unmarked } from '../hooks/coldsend'
 import type { Why } from '../hooks/coldsend'
-import { ALLOW, DENY, looserOf } from '../hooks/loosen'
+import { ALLOW, DENY, WHY, looserOf, notChanged } from '../hooks/loosen'
 import type { Item, Layers } from '../hooks/loosen'
 import { coldView, isTo, senderOf } from '../hooks/peers'
 import { DEFAULTS } from '../hooks/settings'
@@ -981,16 +981,17 @@ for (const [name, at, items, held] of [
   ['the same, no longer sending', { settings: { coldSend: 'decide', coldSendUnanswered: 'send' } }, [item('settings.coldSend', 'ask'), item('settings.coldSendUnanswered', 'drop')], []],
   ['no answer: decides', {}, [item('session.coldSendUnanswered', 'decide')], ['coldSendUnanswered']],
   ['no answer: from sends to decides', { settings: { coldSendUnanswered: 'send' } }, [item('settings.coldSendUnanswered', 'decide')], []],
-  ['less time, where no answer drops', {}, [item('settings.coldSendWait', 1)], []],
-  ['less time, where no answer sends', { settings: { coldSendUnanswered: 'send' } }, [item('settings.coldSendWait', 1)], ['coldSendWait']],
-  ['more time, where no answer sends', { settings: { coldSendUnanswered: 'send' } }, [item('settings.coldSendWait', 10)], []],
+  ['less time to answer', {}, [item('settings.coldSendWait', 1)], ['coldSendWait']],
+  ['more time to answer', { settings: { coldSendUnanswered: 'send' } }, [item('settings.coldSendWait', 10)], []],
   ['a value under a stricter one', { settings: { coldSend: 'never' } }, [item('session.coldSend', 'decide')], ['coldSend']],
   ["a folder's stricter one dropped", { folder: { coldSend: 'never' } }, [item('folder.coldSend')], ['coldSend']],
   ["a folder's stricter one dropped, under this session's own", { folder: { coldSend: 'never' }, session: { coldSend: 'never' } }, [item('folder.coldSend')], ['coldSend']],
   ["a folder's looser one dropped", { folder: { coldSend: 'send' } }, [item('folder.coldSend')], []],
   ["a session's stricter one dropped", { settings: { coldSend: 'send' }, session: { coldSend: 'ask' } }, [item('session.coldSend')], ['coldSend']],
   ['looser for all folders, though this one has its own', { folder: { coldSend: 'never' } }, [item('settings.coldSend', 'send')], ['coldSend']],
-  ['less time, which another folder that sends unanswered follows', { others: [{ coldSendUnanswered: 'send' }] }, [item('settings.coldSendWait', 1)], ['coldSendWait']],
+  ['decide to ask, where another folder sends unanswered', { settings: { coldSend: 'decide' }, others: [{ isHere: false, own: { coldSendUnanswered: 'send' }, mine: {} }] }, [item('settings.coldSend', 'ask')], ['coldSend']],
+  ['decide to ask, where another session sends unanswered', { settings: { coldSend: 'decide' }, others: [{ isHere: false, own: {}, mine: { coldSendUnanswered: 'send' } }] }, [item('settings.coldSend', 'ask')], ['coldSend']],
+  ['the same, for this folder, another session of it', { settings: { coldSend: 'decide' }, others: [{ isHere: true, own: {}, mine: { coldSendUnanswered: 'send' } }] }, [item('folder.coldSend', 'ask')], ['coldSend']],
   ['the same value again', { settings: { coldSend: 'send' } }, [item('settings.coldSend', 'send'), item('folder.coldSend', 'send')], []],
 ] as [string, { [K in keyof Layers]?: unknown }, Item[], string[]][]) {
   test(`what loosens the guard: ${name}`, () => {
@@ -1027,7 +1028,7 @@ const TELL = "Tell the user it wasn't changed, and that they can change it in /c
 for (const [name, answer, reads] of [
   ["Don't allow", DENY, `${DENIED} ${STAYS()} Don't make this change another way.`],
   ['Esc', { deny: "The user doesn't want to proceed" }, `${DENIED} ${STAYS()} Don't make this change another way.`],
-  ['words typed instead', 'only for this\nfolder', `The user was asked to allow this change and chose not to, and wrote: "only for this folder". ${STAYS()} Don't make this change another way.`],
+  ['words typed instead', 'only for this\nfolder', `The user was asked to allow this change, didn't press Allow, and wrote: "only for this folder". ${STAYS()} Don't make this change another way.`],
   ["Claude Code's auto-continue", { afk: 60_000 }, `The user was asked to allow this change and didn't answer. ${STAYS()} ${TELL}`],
   ["Claude Code's auto-continue with words typed so far", { afk: 60_000, typed: ALLOW }, `The user was asked to allow this change and didn't answer. ${STAYS()} ${TELL}`],
 ] as [string, never, string][]) {
@@ -1106,7 +1107,7 @@ test('several at once are one card, naming each, its value and where; dropped on
   const { store, answers, asked } = await peers($, on, { settings: { coldSend: 'send' }, folders: { [HOME]: { coldSend: 'never', interval: 20 } } })
   answers.push(DENY)
   const r = JSON.parse((await call($, 'set', { session: { coldSendUnanswered: 'send' }, settings: { coldGuardTokens: '100k' }, folder: null })).result as string)
-  expect(asked[0]).toContain(`Claude wants to set "Cold guard for chats from" to "100k" for all folders; "Sending to a cold session" to "always send" for this folder, ${HOME}, as set outside it; and "Sending to a cold session: if I don't answer" to "send" for this session. This`)
+  expect(asked[0]).toContain(`Claude wants to set "Cold guard for chats from" to "100k" for all folders; "Sending to a cold session" to "always send" for this folder, ${HOME}, as set outside it; and "Sending to a cold session: if I don't answer" to "send" for this session. This loosens the guard on your messages and agents' messages to cold sessions. Unanswered within`)
   expect([r.changed, r.notChanged]).toEqual([['folder.interval'], ['settings.coldGuardTokens', 'folder.coldSend', 'session.coldSendUnanswered']])
   expect(r.note).toContain('settings.coldGuardTokens, folder.coldSend and session.coldSendUnanswered stay as they were.')
   expect(store.get('folders')).toEqual({ [HOME]: { coldSend: 'never' } })
@@ -1176,4 +1177,121 @@ test('the transcript row says what was made and what was not', async ($: Engine,
   expect(await drawn({ isRunning: true })).toBe('cachebeat · changing settings')
   expect(await drawn({ output: '{"changed":["settings.skipSmall"],"notChanged":["settings.coldSend"]}' })).toBe('cachebeat · all folders: Skip small chats on · not changed: Sending to a cold session')
   expect(await drawn({ output: '{"changed":[]}' })).toBe('cachebeat · all folders: Sending to a cold session always send, Skip small chats on')
+})
+
+test('the card says what silence does, where it lets a message go', async ($: Engine, on: On) => {
+  const { answers, asked } = await peers($, on, { settings: { coldSend: 'never', coldSendUnanswered: 'decide' } })
+  answers.push(DENY, DENY, DENY)
+  await call($, 'set', { settings: { coldSend: 'ask' } })
+  expect(asked[0]).toContain("messages to cold sessions. When you don't answer about a message within 2m, the agent decides. Unanswered within 5m, it isn't changed.")
+  await call($, 'set', { settings: { coldSend: 'ask', coldSendWait: 1, coldSendUnanswered: 'send' } })
+  expect(asked[1]).toContain("When you don't answer about a message within 1m, it's sent. Unanswered")
+  await call($, 'set', { session: { coldSend: 'decide' } })
+  expect(asked[2]).not.toContain("When you don't answer")
+})
+
+for (const [name, world] of [
+  ['another folder', { folders: { [OTHER]: { coldSendUnanswered: 'send' } } }],
+  ['another session', { record: { mine: { coldSendUnanswered: 'send' } } }],
+] as [string, Peers][]) {
+  test(`a change for all folders that loosens only ${name} needs an Allow too`, async ($: Engine, on: On) => {
+    const { store, answers, asked } = await peers($, on, { ...world, settings: { coldSend: 'decide' } })
+    answers.push(DENY)
+    await call($, 'set', { settings: { coldSend: 'ask' } })
+    expect([asked.length, stored(store).coldSend]).toEqual([1, 'decide'])
+  })
+}
+
+test("a change for this folder that loosens only another session in it needs an Allow too", async ($: Engine, on: On) => {
+  const { store, answers, asked } = await peers($, on, { peer: { root: HOME }, record: { mine: { coldSendUnanswered: 'send' } }, settings: { coldSend: 'decide' } })
+  answers.push(DENY)
+  await call($, 'set', { folder: { coldSend: 'ask' } })
+  expect([asked.length, store.get('folders')]).toEqual([1, undefined])
+})
+
+test('/clear with the card open leaves the setting, and the new conversation is asked afresh', async ($: Engine, on: On) => {
+  const { store, nextQuestion, answers, asked } = await peers($, on)
+  answers.push(DENY)
+  await call($, 'set', { settings: { coldGuardAgents: false } })
+  const shown = nextQuestion()
+  const set = call($, 'set', LOOSEN)
+  await shown
+  await $.session.end({ sessionId: 's1', reason: 'clear' } as never)
+  await $.classic.SessionStart({ source: 'clear', session_id: 's1' } as never)
+  expect((await set).deny).toContain('settings.coldSend stays as it was.')
+  expect(stored(store).coldSend).toBe('ask')
+  answers.push(DENY)
+  await call($, 'set', { settings: { coldGuardAgents: false } })
+  expect(asked).toHaveLength(3)
+})
+
+test('on a five-minute cache the card stays four minutes', async ($: Engine, on: On) => {
+  const { clock, nextQuestion, asked } = await peers($, on, { env: { FORCE_PROMPT_CACHING_5M: '1' } })
+  const shown = nextQuestion()
+  const set = call($, 'set', LOOSEN)
+  await shown
+  expect(asked[0]).toContain("Unanswered within 4m, it isn't changed.")
+  await clock.advance(4 * M)
+  expect((await set).deny).toContain("didn't answer")
+})
+
+test('an Allow the store takes only in part, and an error on the way, are told as they are', async ($: Engine, on: On) => {
+  const { store, answers, refuseKey, holdGet } = await peers($, on)
+  refuseKey('folders')
+  answers.push(ALLOW)
+  const r = JSON.parse((await call($, 'set', { settings: { coldSend: 'decide' }, folder: { coldGuardAgents: false } })).result as string)
+  expect([r.changed, r.notChanged, stored(store).coldSend, store.get('folders')]).toEqual([['settings.coldSend'], ['folder.coldGuardAgents'], 'decide', undefined])
+  expect(r.note).toStartWith("The user allowed this change, but cachebeat couldn't save this folder's agent messages")
+  // the settings can't be read for the card's own words
+  const broken = Promise.reject(new Error('unreadable'))
+  broken.catch(() => undefined)
+  void holdGet('folders', broken, 3)
+  const failed = await call($, 'set', { settings: { coldSend: 'send' } })
+  expect([failed.result, stored(store).coldSend]).toEqual([undefined, 'decide'])
+})
+
+test('only what the call itself changed is told as changed, whatever the person did while the card was open', async ($: Engine, on: On) => {
+  const { nextQuestion, reply } = await peers($, on)
+  const shown = nextQuestion()
+  const set = call($, 'set', LOOSEN)
+  await shown
+  await cmd($, 'on')
+  await cmd($, 'guard off')
+  reply(DENY)
+  expect((await set).deny).toStartWith('Nothing was changed. ')
+})
+
+test("a setting saved that this session has its own of is told, and state gives the session's own", async ($: Engine, on: On) => {
+  await peers($, on)
+  await cmd($, 'sending always')
+  for (const scope of ['settings', 'folder']) {
+    const r = JSON.parse((await call($, 'set', { [scope]: { coldSend: 'never' } })).result as string)
+    expect([r.changed, r.shadowed]).toEqual([[`${scope}.coldSend`], ['coldSend']])
+  }
+  expect((await stateNow($)).settings.coldSend).toBe('send')
+})
+
+test('a change for this session alone that is not allowed names the commands, as the menu has no such scope', async ($: Engine, on: On) => {
+  const { answers } = await peers($, on)
+  answers.push({ afk: 60_000 })
+  expect((await call($, 'set', { session: { coldSend: 'send' } })).deny).toContain("they can change it by typing /cachebeat sending or /cachebeat guard agents. Don't")
+})
+
+for (const [none, reads] of [['nobody', 'there was no one to ask in this session'], ['unseen', "they couldn't be asked"], ['unanswered', "didn't answer"], ['earlier', 'an earlier change'], ['moved', 'no longer fits']] as const) {
+  test(`why a change wasn't made, for Claude: ${none}`, () => expect(notChanged([item('settings.coldSend', 'send')], none)).toContain(reads))
+}
+
+test('each way a card can end without an answer leaves the setting', () => {
+  // `nobody` and `left` show live alone: under claude -p no question comes up, and an aborted turn's isn't read
+  expect(WHY).toEqual({ esc: 'refused', unanswered: 'unanswered', unseen: 'unseen', nobody: 'nobody', settled: 'earlier', left: 'unanswered' })
+})
+
+test('with agent messages off too, the rows only they went by are hidden, and the one that turns them on stays', async ($: Engine, on: On) => {
+  await peers($, on, { settings: { coldGuardAgents: false } })
+  await call($, 'set', { settings: { coldGuard: false } })
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  await ui.press({ key: 'tab:limits' })
+  expect(await Promise.all(['coldGuardTokens', 'coldGuardModel', 'coldGuardAgents'].map(async k => (await ui.find({ key: `row:${k}` })) !== undefined))).toEqual([false, false, true])
+  await ui.unmount()
 })
