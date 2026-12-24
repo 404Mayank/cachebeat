@@ -1,4 +1,4 @@
-# Handoff: 0.12.5 shipped (2026-12-24)
+# Handoff: 0.13.0 built, not shipped (2026-12-24)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -7,6 +7,19 @@
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.13.0 built, waiting for the user's yes (2026-12-24): the cold guard for messages between sessions
+
+- **State:** built on `dev-0.13.0`, with a draft PR from `v0.13.0` into `main`. The user said "don't publish it. Ask me first": no merge, tag or release before that.
+- **What:** `session.send` in the sending session asks (default), leaves it to the agent, never sends or always sends, when the receiver's cache is cold. How it flows is in [architecture.md](architecture.md), "The cold guard between sessions"; what the probes found is in [mods-gotchas.md](mods-gotchas.md), "Messages between sessions". The user settled the design and every agent-facing text ("Yes, build it"). Agent texts are statements, never "I", with session names in double quotes and square brackets only for `[cachebeat]` and `[send cold]`.
+- **Checked:** 674 tests, the new code mutation-checked, `tsc`, and live in tmux on 2.1.358 against a stand-in API: every setting, each answer, both fallbacks and send, Claude Code's auto-continue, `claude -p`, subagents, a question hidden behind the model's own, replies after five minutes (to an idle and to a busy session), a killed receiver. Two Opus reviews; their points are fixed but for those below.
+- **Not checked live:** real models (whether they heed the texts), the desktop app, Remote Control (`ui.render` is what starts a question's wait: where it isn't raised, the question is given up after 10 minutes, unsent), `/resume` within a session.
+- **Open, for the user:**
+  - Claude can still turn **Cold guard** off, raise **chats from** or turn **after /model** off with `set` when asked, and that lets agents' messages through whatever **Sending to a cold session** says. The README and the tool's description say so.
+  - Four agent texts have words the user hasn't seen: a later message after an unanswered question, no one to ask, the question couldn't be shown, and a model change in place of a cold cache.
+  - Scheduled `claude -p` runs now have their messages to cold sessions blocked by default, as no one can answer.
+- **Left, from the reviews:** a receiver whose module reloads mid-turn reads as idle until its turn ends; a `/cd` while idle keeps the old folder's settings for senders until the next turn; a record over 30 days old is ignored, so its session is not guarded.
+- **Not in it, by design:** "send later" (its idea is with the user), an agent waking its own older subagents, senders without cachebeat.
 
 ## 0.12.5 shipped (2026-12-24): two bugs from the live test of 0.12.4
 
