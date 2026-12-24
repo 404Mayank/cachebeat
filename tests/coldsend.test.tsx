@@ -1189,7 +1189,7 @@ for (const [world, change, reads] of [
   [{}, { settings: { coldGuardModel: false } }, `turn off "after /model" under "Cold guard" for all folders. Messages after a model switch would then go without a check, yours and agents'.`],
   [{}, { settings: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for all folders. Other sessions' agents could then wake cold sessions without a check.`],
   [{}, { folder: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for this folder, ${HOME}. Other sessions' agents could then wake cold sessions in this folder without a check.`],
-  [{}, { session: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for this session. Other sessions' agents could then wake this session while its cache is cold without a check.`],
+  [{}, { session: { coldGuardAgents: false } }, `turn off "agent messages" under "Cold guard" for this session. Other sessions' agents could then wake this session without a check while its cache is cold.`],
   [{ settings: { coldGuardAgents: false }, folders: { [HOME]: { coldGuardAgents: true } } }, { folder: { coldGuardAgents: null } }, `turn off "agent messages" under "Cold guard" for this folder, ${HOME}, by dropping this folder's own setting. Other sessions' agents could then wake cold sessions in this folder without a check.`],
   [{ settings: { coldSend: 'never' } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "never send" to "ask me" for all folders. Agents could then wake a cold session when you say so.`],
   [{ settings: { coldSend: 'never', coldSendUnanswered: 'decide' } }, { settings: { coldSend: 'ask' } }, `change "Sending to a cold session" from "never send" to "ask me" for all folders. Agents could then wake a cold session when you say so. When you're asked about a message and don't answer within 2m, the agent decides.`],
@@ -1214,7 +1214,7 @@ test('a card for a session that drops its own, and one that says the same of sil
   await call($, 'set', { session: { coldSend: null } })
   expect(asked[0]).toContain(`Claude wants to change "Sending to a cold session" from "never send" to "always send" for this session by dropping this session's own setting. Agents in this session`)
   await call($, 'set', { session: { coldSend: 'ask', coldSendWait: 1, coldSendUnanswered: 'send' } })
-  expect(asked[1]!.split("don't answer within 1m, it's sent.")).toHaveLength(2)
+  expect(asked[1]!.split("don't answer within 1m, it's sent.")).toEqual([expect.stringContaining('"if I don\'t answer" under'), expect.stringContaining('these stay as they are')])
 })
 
 test("the tool tells the two sizes apart by the menu's names, and the row says Cold guard off covers what is typed", () => {

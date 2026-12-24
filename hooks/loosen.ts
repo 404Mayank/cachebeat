@@ -141,8 +141,8 @@ function effect({ scope, key }: Item, was: BeatSettings, s: BeatSettings): strin
   if (key === 'coldGuardTokens') return [`Messages to a cold chat under ${shown(rowOf(key)!.row, s[key], s)} tokens would then go without a check, yours and agents'.`]
   if (key === 'coldGuardModel') return ["Messages after a model switch would then go without a check, yours and agents'."]
   if (key === 'coldGuardAgents') {
-    const what = { settings: 'cold sessions', folder: 'cold sessions in this folder', session: 'this session while its cache is cold' }[scope]
-    return [`Other sessions' agents could then wake ${what} without a check.`]
+    const what = { settings: 'cold sessions without a check', folder: 'cold sessions in this folder without a check', session: 'this session without a check while its cache is cold' }[scope]
+    return [`Other sessions' agents could then wake ${what}.`]
   }
   if (key !== 'coldSend') return [silence(s)]
   if (s.coldSend === 'send') return [`${agents} could then wake cold sessions without asking you.`]
@@ -164,17 +164,15 @@ export function question(at: Layers, items: readonly Item[], wait: number) {
   const whole = (l: Layers, scope: Scope): BeatSettings => ({ ...l.settings, ...(scope === 'settings' ? {} : l.folder), ...(scope === 'session' ? l.session : {}) })
   const after = changedBy(at, items)
   const where = { settings: 'for all folders', folder: `for this folder, ${cut(rt.root, PATH)}`, session: 'for this session' }
-  const seen = new Set<string>()
-  const each = items.map((i, n) => {
-    const { scope, key, value } = i
+  // two changes that come to the same are told so once, after the second
+  const comes = items.map(i => effect(i, whole(at, i.scope), whole(after, i.scope)))
+  const each = items.map(({ scope, key, value }, n) => {
     const was = whole(at, scope)
     const s = whole(after, scope)
     const what = typeof s[key] === 'boolean' ? `turn off ${menuName(key)}`
-      : was[key] === s[key] ? `set ${menuName(key)} to ${valueText(key, s)}`
       : `change ${menuName(key)} from ${valueText(key, was).replace(/ tokens$/, '')} to ${valueText(key, s)}`
     const dropped = value === undefined ? `${scope === 'folder' ? ',' : ''} by dropping this ${scope}'s own setting` : ''
-    const then = effect(i, was, s).filter(text => !seen.has(text))
-    for (const text of then) seen.add(text)
+    const then = comes[n]!.filter(text => !comes.slice(n + 1).flat().includes(text))
     return [`${n ? 'It also' : 'Claude'} wants to ${what} ${where[scope]}${dropped}.`, ...then].join(' ')
   })
   return `cachebeat: ${each.join(' ')} If you don't answer within ${fmt(wait)}, ${items.length > 1 ? 'these stay as they are' : 'it stays as it is'}. Allow this?`

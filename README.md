@@ -280,7 +280,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 - Once a question goes unanswered, later messages go the same way without asking, until you write here again. So `send` can let several through while you're away.
 - **Always send** asks nothing, and says what each wake cost, as **Notices** says.
 
-**When Claude changes these settings for you,** it can tighten the guard on agents' messages at once, but loosening it takes your **Allow**. A card says what would change and where: for this session, this folder or all folders. Nothing of it is saved before you allow it. If you don't answer within 5 minutes (4 on a five-minute cache), press Esc, or can't be asked (`claude -p`), the setting stays as it was.
+**When Claude changes these settings for you,** it can tighten the guard on agents' messages at once, but loosening it takes your **Allow**. A card says what would change, from what to what, and where: for this session, this folder or all folders. Nothing of it is saved before you allow it. If you don't answer within 5 minutes (4 on a five-minute cache), press Esc, or can't be asked (`claude -p`), the setting stays as it was.
 
 - It asks before it raises **chats from**, turns **after /model** or **agent messages** off, gives agents more freedom under **Sending to a cold session** or **if I don't answer**, shortens **wait for me**, or drops a stricter value of a folder or session.
 - Turning **Cold guard** off asks nothing, since it then covers only the messages you type: agents' messages are still checked, and the menu says `off for your messages`.
