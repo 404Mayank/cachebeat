@@ -16,8 +16,8 @@ import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
 
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
-/** What a failure says once Claude Code had tried the beat again itself for over a minute. */
-const BY_HOST = "after Claude Code's own retries"
+/** What a failure back after more than a minute says: Claude Code had most likely tried it again itself meanwhile. */
+const BY_HOST = 'after more than a minute of tries'
 /** A failure back after longer than this was tried again by Claude Code: an error comes back in seconds. */
 const HOST_RETRIED = MIN
 
