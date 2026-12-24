@@ -197,7 +197,7 @@ export function paneHooks(on: On) {
     const to: Target = rt.editsFolder ? 'folder' : 'global'
     const where = cut(place.root, PATH)
     const view = {
-      page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: rt.s.enabled, keepUntil: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now), guard: rt.s.guard,
+      page, tick, focus, columns: e.props.bodyColumns, status, stats, isOn: rt.s.enabled, keepUntil: rt.s.keepUntil === null ? null : clockText(rt.s.keepUntil, now), guard: rt.s.guard, mine: rt.s.mine,
       autoMinutes: AUTO[rt.ttl], autoContinue: rt.autoContinue, notice: rt.notice, isResetArmed: rt.isResetArmed, isTerminal: e.surface === 'terminal', customs: rt.customs,
       own: place.own, path: where, editsFolder: rt.editsFolder, allFolders: rt.global,
       isFocused: e.props.isFocused, isCovered, bodyRows: e.props.scroll.bodyRows, offset: e.props.scroll.offset,
@@ -223,7 +223,14 @@ export function paneHooks(on: On) {
       },
       dropGuard: () => {
         rt.s.guard = null
+        const { coldGuard: _, ...mine } = rt.s.mine
+        rt.s.mine = mine
         fireAndForget($, save($).then(() => say($, 'Cold guard follows the settings again in this session')), 'drop guard')
+      },
+      dropMine: key => {
+        const { [key]: _, ...mine } = rt.s.mine
+        rt.s.mine = mine
+        fireAndForget($, save($).then(() => say($, `${label(key)} follows the settings again in this session`)), 'drop session setting')
       },
       dropKeep: () => {
         rt.s.keepUntil = null

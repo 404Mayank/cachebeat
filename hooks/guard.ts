@@ -3,11 +3,13 @@ import type { EngineInterface, On } from 'claude-code'
 import { TTL_MS } from './cache'
 import { floored, fmt, parseDuration, plural, secondsText, tokens } from './settings'
 import { sameModel } from './prices'
-import { MIN, rt } from './runtime'
+import { LEFT_BEHIND, MIN, rt } from './runtime'
 import type { Asking } from './runtime'
 import { fireAndForget, tell } from './alerts'
 import { syncSettings } from './config'
+import { heardFromPerson } from './coldsend'
 import { warmedBehind } from './moved'
+import { senderOf } from './peers'
 import { countDay, save } from './records'
 import { clockText, nextClock, parseClock } from './text'
 import { readTtl } from './ttl'
@@ -23,7 +25,6 @@ const ASKED_ORIGINS: readonly string[] = ['composer', 'bridge']
 // why the guard closed its own question: the ask's rejection carries it, so none is taken for the user's Esc
 const TIMED_OUT = 'unanswered: cachebeat sent the message'
 const LEFT_OPEN = 'unanswered too long: cachebeat dropped the message'
-export const LEFT_BEHIND = 'the conversation changed: cachebeat dropped the message'
 
 /**
  * How long a question under `don't send` stays open. Claude Code runs incoming messages through `prompt.submit` one at a
@@ -95,15 +96,16 @@ async function noteColdSend($: EngineInterface, how: string, isSaid = true) {
 
 /** Asks the cold guard's question; resolves the answer, or null when it was dismissed, closed unanswered, or couldn't be asked. */
 async function askCold($: EngineInterface, text: string, options: string[], wait: 'drop' | number) {
-  const open: Asking = { text, close: null, afkMs: null }
-  rt.asking = open
+  // past the wait, the AskUserQuestion hook closes the dialog, and the ask rejects with the timer's own reason
+  // under don't send, a ceiling: the question closes and the message is dropped, so the messages queued behind it go on
   let timer: { cancel: () => void } | undefined
+  const arm = () => (timer ??= $.clock.after(wait === 'drop' ? DROP_AFTER : wait * MIN, () => open.close?.(wait === 'drop' ? LEFT_OPEN : TIMED_OUT)))
+  const open: Asking = { text, close: null, afkMs: null, arm }
+  rt.asking = open
   try {
     await countDay($, { held: 1 })
     await save($)
-    // past the wait, the AskUserQuestion hook closes the dialog, and the ask rejects with the timer's own reason
-    // under don't send, a ceiling: the question closes and the message is dropped, so the messages queued behind it go on
-    timer = $.clock.after(wait === 'drop' ? DROP_AFTER : wait * MIN, () => open.close?.(wait === 'drop' ? LEFT_OPEN : TIMED_OUT))
+    if (!rt.coldAsks.length) arm() // else behind a question about an agent's message: from when it's drawn, or that one closes
     let answer: string | null = null
     let closed: Closed = null
     let afkAfter: number | null = null
@@ -129,6 +131,11 @@ export function guardHooks(on: On) {
   // the cold guard: a message to a session whose cache has gone cold re-caches the whole conversation, so the user is asked
   // first. It fails open (a hook that fails lets the prompt through), except at the question: one not answered Send drops it
   on('prompt.submit', async ($, e, next) => {
+    if (ASKED_ORIGINS.includes(e.origin.kind)) heardFromPerson()
+    // a message from another session, read by the turn it joins or starts: until that turn ends, one back is a reply
+    const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
+    const sender = isPeer ? senderOf(e.text) : null
+    if (sender?.address) rt.heardFrom.add(sender.address)
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || rt.busy) return next(e)
     // back from a stretch in which beats ran, the person's first message hears what they did, in tokens
@@ -158,7 +165,10 @@ export function guardHooks(on: On) {
       : isUnsure ? `The cache was last read ${floored(gap!)} ago, and its lifetime isn't known yet` : `The cache has been cold for ${floored(view.coldFor!)}${missed(view.missCause)}`
     const cost = (size: number) => `${isUnsure ? 'may cache' : 'caches'} ${tokens(size)} tokens again${isUnsure ? ' if the cache has lapsed' : ''}`
     if (!ASKED_ORIGINS.includes(e.origin.kind)) {
-      await noteColdSend($, '')
+      // another session's message is that session's to ask about, before it leaves (coldsend.ts); said here unless the
+      // person has it that such messages just go
+      const isLet = isPeer && !{ ...rt.cfg, ...rt.s.mine }.coldGuardAgents
+      await noteColdSend($, sender?.name ? ` by "${sender.name}"` : '', !isLet)
       return next(e)
     }
     // a second message can't wait on the open question: a hook waiting with no question of its own is cut at 10s and sent
@@ -168,7 +178,9 @@ export function guardHooks(on: On) {
     // the question can't count down as it waits, so it says when it acts by itself, on the clock
     const now = await $.clock.now()
     const at = clockText(now + (wait === 'drop' ? DROP_AFTER : wait * MIN), now)
-    const unanswered = wait === 'drop' ? `Unanswered, it isn't sent, and this closes at ${at}.` : `Unanswered, it's sent at ${at}.`
+    // behind a question about an agent's message, its wait begins later: no clock time then
+    const when = rt.coldAsks.length ? `after ${wait === 'drop' ? DROP_AFTER / MIN : wait}m` : `at ${at}`
+    const unanswered = wait === 'drop' ? `Unanswered, it isn't sent, and this closes ${when}.` : `Unanswered, it's sent ${when}.`
     const said = `cachebeat: ${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message ${cost(size)}. ${unanswered} Send it?`
     // with beating off, one answer sends and keeps this session's cache warm from here
     const options = rt.s.enabled ? [SEND, DONT] : [SEND, KEEP, DONT]
@@ -200,11 +212,12 @@ export function guardHooks(on: On) {
     return next(e)
   })
 
-  // the cold guard's own question: closed unanswered when its wait is up. Every other question, the model's own among them, passes.
-  // Claude Code's auto-continue closes it with no answers and its time set; the ask then rejects, and askCold reads the time here
+  // the cold guard's own questions, about a message typed here or one an agent sends: closed unanswered when its wait is up. Every other question, the model's own among them, passes.
+  // Claude Code's auto-continue closes it with no answers and its time set; the ask then rejects, and whoever asked reads the time here
   on('tool.call', { tool: 'AskUserQuestion' }, async ($, e, next) => {
-    const open = rt.asking
-    if (!open || e.questions[0]?.question !== open.text) return next(e)
+    const text = e.questions[0]?.question
+    const open = [rt.asking, ...rt.coldAsks].find(ask => ask && ask.text === text && ask.close === null)
+    if (!open) return next(e)
     const closed = new Promise<{ deny: string }>(resolve => {
       open.close = reason => resolve({ deny: reason })
     })
@@ -214,6 +227,13 @@ export function guardHooks(on: On) {
       return r
     })
     return Promise.race([shown, closed])
+  })
+
+  // a question's wait runs from when it is drawn: it can stand behind another of Claude Code's dialogs, one at a time, unseen
+  on('ui.render', { component: 'AskUserQuestion' }, (_$, e, next) => {
+    const text = (e.props.questions[0] as { question?: unknown } | undefined)?.question
+    for (const ask of [rt.asking, ...rt.coldAsks]) if (ask?.text === text) ask?.arm()
+    return next(e)
   })
 
   // Claude Code asks at a /model switch of its own when the cache is warm and the switch is the person's: observed only,

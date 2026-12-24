@@ -4,15 +4,15 @@ import { atom, read } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { Saved } from '../types'
 import { secondsText } from './settings'
-import { FIRST_TURN, fresh, MISSED, MODEL_CHANGED, ON_NEW_CONVERSATION, ON_START, reset, restored, RESUMED, rt } from './runtime'
+import { FIRST_TURN, fresh, LEFT_BEHIND, MISSED, MODEL_CHANGED, ON_NEW_CONVERSATION, ON_START, reset, restored, RESUMED, rt } from './runtime'
 import { SET, STATE } from './tools'
 import { fireAndForget, tell } from './alerts'
 import { ASK, ASK_MID_TURN, isRewound, tailOf } from './beat'
 import { load, publish, syncSettings } from './config'
-import { LEFT_BEHIND } from './guard'
 import { countKept, keepAs, keepRecord, pruneRecords, recordOf, restoreConversation, save, sayMoved, sayResumed, seedFromResume, takeHint, takeOver } from './records'
 import type { Carried } from '../types'
 import { carriedFrom, leftBehindGone, movedFrom, unpark } from './moved'
+import { notePeer } from './peers'
 import { pause, resumeIfWarmed, schedule } from './scheduler'
 import { firstOrNext } from './text'
 import { autoContinueMs, isCutShort, readTtl, splitTtl } from './ttl'
@@ -33,7 +33,8 @@ async function anotherConversation($: EngineInterface) {
   rt.convs++
   rt.asking?.close?.(LEFT_BEHIND) // a question about the conversation left behind: its message is dropped
   rt.asking = null
-  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, seenTtl: rt.s.seenTtl, heldSince: await $.clock.now() }
+  for (const ask of rt.coldAsks) ask.close?.(LEFT_BEHIND)
+  rt.s = { ...fresh, enabled: rt.s.enabled, keepUntil: rt.s.keepUntil, guard: rt.s.guard, mine: rt.s.mine, seenTtl: rt.s.seenTtl, heldSince: await $.clock.now() }
   reset(ON_NEW_CONVERSATION) // Claude's copy of the state went with the conversation, and nothing of it is cached yet
   await syncSettings($)
 }
@@ -89,6 +90,7 @@ export function lifecycleHooks(on: On) {
     stopPaneTicker() // a pane left up by the module before a reload has no ticker of this load's
     // the band until it is drawn on a desktop, the pane's surface until it draws, the other sessions' days read afresh
     reset(ON_START)
+    rt.isInteractive = e.isInteractive
     // documented as true on Claude Code's cloud machine, and never set locally
     rt.isCloud = (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
     await load($)
@@ -120,7 +122,7 @@ export function lifecycleHooks(on: On) {
       await $.command.register({
         name: 'cachebeat',
         description: 'Keep the prompt cache warm while idle',
-        argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
+        argumentHint: '[on|off|<time, like 2h>|now|guard …|sending …|stats|global …|local …|settings]',
         immediate: true,
       })
       await $.tool.register(STATE)
@@ -178,7 +180,14 @@ export function lifecycleHooks(on: On) {
         rt.isResumeUnsaid = false
         await restoreConversation($, id)
         seedFromResume(hint)
+        rt.isUsageLate = true // for under a second: its record keeps what it said of its cache until then
+        const { convs } = rt
         await schedule($)
+        $.clock.after(SETTLE, () => {
+          if (rt.convs !== convs) return // another /resume since: its own timer follows
+          rt.isUsageLate = false
+          fireAndForget($, notePeer($).then(() => save($)), 'resume')
+        })
         // the resumed conversation is drawn once this hook settles: a line logged before that is drawn over
         $.clock.after(SETTLE, () => fireAndForget($, sayResumed($), 'resume line', 'transcript'))
       } else if (rt.isRestored) await takeHint($, hint)
@@ -197,6 +206,8 @@ export function lifecycleHooks(on: On) {
         // the switch takes effect once this hook settles: a switch back finds the warmed model then
         $.clock.after(SETTLE, () => fireAndForget($, resumeIfWarmed($), 'model switch', 'transcript'))
       } else if (rt.s.enabled) tell($, "the next beat writes the new model's cache")
+      // its record says what a message from another session would now find: the switch is applied once this hook settles
+      $.clock.after(SETTLE, () => fireAndForget($, notePeer($).then(() => save($)), 'model switch'))
     }
     return r
   })
@@ -240,6 +251,7 @@ export function lifecycleHooks(on: On) {
       unpark(await $.clock.now()) // a message in the session a move left behind: the conversation goes on here too
       rt.s.leftFrom = [] // a turn here: this session's own requests read the cache from now, and its own beats follow
       rt.busy = true
+      rt.coldTurn = null
       rt.turnId = e.turnId
       rt.stepping = true // its first request goes out next
       rt.isFirstStep = true
@@ -306,6 +318,8 @@ export function lifecycleHooks(on: On) {
     // the turn's own end, by its id, even while a beat runs within it; a fork's end, if one is raised, is not it
     if (e.agentId === undefined && (!rt.beating || (rt.busy && e.turnId === rt.turnId))) {
       rt.busy = false
+      rt.coldTurn = null // what the person answered for this turn's messages to cold sessions, and whose it was answering
+      rt.heardFrom.clear()
       rt.stepping = false
       rt.resent = false // after the turn, a beat reaches what its last request cached
       rt.rowPending = true

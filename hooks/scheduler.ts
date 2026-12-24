@@ -9,6 +9,7 @@ import { MIN, MODEL_CHANGED, rt } from './runtime'
 import { announce, fireAndForget, tell } from './alerts'
 import { scheduledBeat } from './beat'
 import { standsDown } from './moved'
+import { notePeer } from './peers'
 import { save } from './records'
 import { clockText } from './text'
 import { idle, readTtl } from './ttl'
@@ -161,6 +162,7 @@ async function scheduleAs($: EngineInterface, call: number): Promise<number | un
     if (!rt.timer) armStep($, call, now)
   }
   setPulse($, p)
+  if (!rt.busy) await notePeer($) // for the record: what a message from another session would find
   await save($)
   await refreshLine($)
   return ms

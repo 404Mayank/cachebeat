@@ -174,7 +174,7 @@ test('a net draws its sign: a plus, a real minus, or a bare zero; a day of beats
 test('the Stats page adds up every session\'s days, by span, and this session\'s own', async ($: Engine, on: On) => {
   const stored = {
     'session:other': { ...on2, stats: {
-      [dayKey(0)]: day({ beats: 4, beatCost: 15_500, kept: 1, avoided: 170_000, held: 2, cold: 1, coldTokens: 184_000 }),
+      [dayKey(0)]: day({ beats: 4, beatCost: 15_500, kept: 1, avoided: 170_000, held: 2, blocked: 1, cold: 1, coldTokens: 184_000 }),
       [dayAgo(0, 3)]: day({ beats: 10, beatCost: 50_000, kept: 2, avoided: 340_000 }),
       [dayAgo(0, 40)]: day({ beats: 99, beatCost: 9_000_000 }), // past thirty days: not counted
     } },
@@ -191,7 +191,7 @@ test('the Stats page adds up every session\'s days, by span, and this session\'s
   expect(columns(texts, 'Kept warm · avoided')).toEqual(['1 · 170k', '3 · 510k', '3 · 510k', '0'])
   expect(columns(texts, 'Net')).toEqual(['+150k', '+440k', '+440k', '−5k']) // this session paid for a beat and had no turn back
   expect(columns(texts, 'Cold sends · re-cached')).toEqual(['1 · 184k', '1 · 184k', '1 · 184k', '0'])
-  expect(columns(texts, 'Guard asked')).toEqual(['2', '2', '2', '0'])
+  expect(columns(texts, 'Guard asked')).toEqual(['2 · 1', '2 · 1', '2 · 1', '0'])
   await ui.unmount()
 })
 

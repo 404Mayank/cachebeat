@@ -3,7 +3,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Section } from '../types'
 import type { CacheView } from './cache'
-import { changed, DEFAULTS, fmt } from './settings'
+import { changed, DEFAULTS, fmt, PERSON_ONLY } from './settings'
 import { ratiosOf } from './prices'
 import { MIN, RESUMED, rt } from './runtime'
 import type { StatusFacts } from './status'
@@ -119,6 +119,9 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   }
 }
 
+/** This folder's own settings that a tool call may drop: the person's alone stay. */
+const droppable = (own: Partial<BeatSettings>) => (Object.keys(own) as (keyof BeatSettings)[]).filter(k => !(PERSON_ONLY as readonly string[]).includes(k))
+
 type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings> }
 
 /**
@@ -129,7 +132,7 @@ type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | nul
 async function answerSet($: EngineInterface, before: Before, change: SetChange) {
   const settings = Object.entries(change.patch).filter(([k, v]) => before.settings[k as keyof BeatSettings] !== v)
   const set = Object.entries(change.folder?.own ?? {}).filter(([k, v]) => before.own[k as keyof BeatSettings] !== v)
-  const drop = change.folder === null ? Object.keys(before.own) : change.folder?.drop ?? []
+  const drop = change.folder === null ? droppable(before.own) : change.folder?.drop ?? []
   const dropped = drop.filter(k => k in before.own)
   const changed = [
     ...(before.enabled !== rt.s.enabled ? ['session.enabled'] : []),
@@ -172,7 +175,7 @@ export function toolHooks(on: On) {
       try {
         await changeSettings($, {
           global: hasPatch ? change.patch : undefined,
-          own: change.folder?.own, drop: change.folder === null ? 'all' : change.folder?.drop,
+          own: change.folder?.own, drop: change.folder === null ? droppable(rt.own) : change.folder?.drop,
         })
       } catch (err) {
         // said to the person already; Claude is told what was saved, and that nothing of this session changed

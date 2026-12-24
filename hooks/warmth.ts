@@ -24,7 +24,7 @@ async function chatSize($: EngineInterface) {
 }
 
 /** The chat's size (see `chatSize`) and Claude Code's figures for its cache, from one reading of the usage. */
-async function usageNow($: EngineInterface) {
+export async function usageNow($: EngineInterface) {
   const usage = await $.session.usage({ breakdown: 'summary' }) // estimated here, no request sent
   rt.promptCache = usage.promptCache ?? null
   const u = usage.context.breakdown?.apiUsage

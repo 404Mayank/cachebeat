@@ -275,7 +275,7 @@ test('the guard off for all folders and on for the session asks; on for all fold
   answers.push('Send')
   await submit($)
   expect(questions.length).toBe(1)
-  expect(await cmd($, 'guard')).toBe('Cold guard on (this session) · usage: /cachebeat guard on|off')
+  expect(await cmd($, 'guard')).toBe('Cold guard on (this session) · agent messages on (all folders) · usage: /cachebeat guard on|off|reset · guard agents on|off|reset')
   await call($, 'set', { session: { coldGuard: null } })
   expect((await stateNow($)).session).toMatchObject({ coldGuard: false, coldGuardFrom: 'settings' })
   await call($, 'set', { settings: { coldGuard: true } })
@@ -354,6 +354,13 @@ for (const [name, world] of NO_CUT) {
     expect(await cutLine($)).toBe(undefined)
   })
 }
+
+test("the pane says under wait for me when Claude Code's auto-continue cuts it short", async ($: Engine, on: On) => {
+  await setup($, on, { sources: { user: { askUserQuestionTimeout: '60s' } } })
+  expect(await cutLine($, 'wait for me')).toBe("cut to 60s by Claude Code's auto-continue")
+  await cmd($, 'sending wait 1m')
+  expect(await cutLine($, 'wait for me')).toBe(undefined) // no longer than the wait
+})
 
 test("a session's start says once when Claude Code's auto-continue cuts the guard's wait short; a reload doesn't say it again", async ($: Engine, on: On) => {
   const { logs, start } = await setup($, on, { settings: { coldGuardUnanswered: 5 }, env: { CLAUDE_AFK_TIMEOUT_MS: '30000' } })

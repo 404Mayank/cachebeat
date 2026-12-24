@@ -1,0 +1,140 @@
+// What sessions tell each other of their caches: each keeps in its record what another needs to judge its cache as it
+// would itself (`notePeer`, records.ts), and a session about to message another finds it here and reads that
+// (`coldReceiver`). Claude Code names a recipient by its session's name or its messaging address, and lists its running
+// sessions, with both and their ids, in `sessions/<pid>.json` of its own folder: that is how a name leads to a record.
+import type { EngineInterface } from 'claude-code'
+import type { BeatSettings } from '../types'
+import { viewOf } from './cache'
+import type { CacheView } from './cache'
+import { settingsIn } from './config'
+import { isObject } from './settings'
+import { sameModel } from './prices'
+import { MIN, rt } from './runtime'
+import { configOf, sessionFiles, transcriptOf } from './moved'
+import { leftOf, recordOf } from './records'
+import type { Kept } from './records'
+import { ttlOf } from './ttl'
+import { usageNow } from './warmth'
+
+/** A session just woken by a message from here is warm, or about to be: its record says so once its turn has begun. */
+const WAKING = 5 * MIN
+
+/**
+ * Works out what other sessions judge this one's cache by, for its record: between turns, when a message would re-read it.
+ * The rest of it (whether a turn runs, the last read, the folder) is read as the record is written. A reading that fails
+ * leaves the last one.
+ */
+export async function notePeer($: EngineInterface) {
+  if (rt.isUsageLate) return
+  // nothing cached here: no one can wake it to a cost, and a session never used keeps no record
+  if (rt.s.lastWarm === null) {
+    rt.peer = null
+    return
+  }
+  try {
+    const { size, promptCache } = await usageNow($)
+    const { ttl } = await ttlOf($)
+    rt.peer = {
+      ttl, expiresAt: promptCache?.expiresAt ?? null,
+      isModelNew: rt.s.warmModel !== null && !sameModel(await $.session.model(), rt.s.warmModel),
+      tokens: promptCache?.recacheTokens ?? size ?? null,
+    }
+  } catch (err) {
+    $.ui.log(`what other sessions read of this one's cache: ${err instanceof Error ? err.message : String(err)}`, { to: 'debug' })
+  }
+}
+
+/** A running session, as Claude Code's own file of it says. */
+type Running = { id: string; name: string; address: string; isIdle: boolean }
+
+/** Claude Code's running sessions on this machine, or null where its files can't be read; one unreadable is left out. */
+async function runningSessions($: EngineInterface): Promise<Running[] | null> {
+  const own = await transcriptOf($)
+  const config = own && configOf(own.dir)
+  if (!config) return null
+  const files = await sessionFiles($, config).catch(() => null)
+  return files && files.flatMap(f => (isObject(f) && typeof f.sessionId === 'string'
+    ? [{ id: f.sessionId, name: typeof f.name === 'string' ? f.name : '', address: typeof f.messagingSocketPath === 'string' ? f.messagingSocketPath : '', isIdle: f.status === 'idle' }] : []))
+}
+
+/**
+ * A recipient as the SendMessage tool takes it: a session's name, in any case, perhaps with the ` [ref]` a listing gives
+ * it, or its address (`uds:<socket>`, or the socket's path alone).
+ */
+export function isTo(to: string, session: { name: string; address: string }) {
+  const said = to.trim()
+  const address = said.replace(/^uds:/, '')
+  if (address !== said || /^(?:\/|\\\\|[a-z]:\\)/i.test(said)) return session.address !== '' && session.address === address
+  const name = said.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase()
+  return name !== '' && session.name.trim().toLowerCase() === name
+}
+
+/** The one running session `to` names; null when there is none, or more than one could be meant. */
+const named = (sessions: Running[] | null, to: string) => {
+  const found = sessions?.filter(s => isTo(to, s)) ?? []
+  return found.length === 1 ? found[0]! : null
+}
+
+/** The address a message from another session says it came from, in the envelope Claude Code puts around it; and that session's name. */
+export function senderOf(text: string) {
+  const head = /^\s*<cross-session-message ([^>]*)>/.exec(text)?.[1]
+  if (head === undefined) return null
+  const name = /\bfrom-name="([^"]*)"/.exec(head)?.[1]?.replace(/\s+/g, ' ').trim().slice(0, 60)
+  return { address: /\bfrom="uds:([^"]+)"/.exec(head)?.[1] ?? null, name: name || null }
+}
+
+/**
+ * Another session's cache, judged by its record as that session would judge it at the message: null when the message
+ * should just go, as a turn runs there, its cache is warm (or its state not known), its chat is under its size, or its
+ * guard, or its guard for agent messages, is off. `s` is the settings in that session's folder.
+ */
+export function coldView(kept: Kept, s: BeatSettings, isIdle: boolean, now: number, warmedBehind: number | null = null): CacheView | null {
+  const { peer } = kept
+  // a process that ended mid-turn leaves its record saying a turn runs: Claude Code's own file, idle, says otherwise
+  if (!peer || (peer.busy && !isIdle)) return null
+  // the person's own switches there: one Claude made in that session (`set`) covers their typed messages alone
+  const { coldGuard, coldGuardAgents } = { ...s, ...kept.mine }
+  if (!coldGuard || !coldGuardAgents) return null
+  const lastWarm = peer.lastWarm === null ? warmedBehind : Math.max(peer.lastWarm, warmedBehind ?? -Infinity)
+  const view = viewOf({
+    lastWarm, ttl: peer.ttl, contextTokens: peer.tokens, isModelNew: peer.isModelNew,
+    claudeCode: peer.expiresAt === null ? null : { isWarm: false, expiresAt: peer.expiresAt },
+  }, now)
+  if (view.state !== 'cold' || view.contextTokens === null || view.contextTokens < s.coldGuardTokens) return null
+  return view.coldBecause === 'model' && !s.coldGuardModel ? null : view
+}
+
+/** The session a message is going to, once its cache is found cold: how cold, and what waking it would cache again. */
+export type Receiver = { id: string; name: string; view: CacheView; tokens: number }
+
+/**
+ * The session `to` names, when a message would wake its cold cache; null when the message should just go: warm or
+ * unguarded (`coldView`), being answered (`rt.heardFrom`), just woken from here, or not a session found running here with
+ * a record. One the person refused is given as they saw it, warm since or not. An agent of this session's own by that name is no session.
+ */
+export async function coldReceiver($: EngineInterface, to: string, isSub: boolean): Promise<Receiver | null> {
+  if (isSub && to.trim() === 'main') return null // a subagent's message to its own main conversation
+  let session = named(await runningSessions($), to)
+  if (!session || session.id === rt.conv) return null
+  if (session.address && rt.heardFrom.has(session.address)) return null // a reply: that session waits for it
+  const spelled = to.trim()
+  if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
+  const refused = rt.coldNo.get(session.id)
+  if (refused) return refused.r
+  const now = await $.clock.now()
+  const wokenAt = rt.woken.get(session.id)
+  if (wokenAt !== undefined && now - wokenAt < WAKING) return null
+  rt.woken.delete(session.id)
+  const kept = await recordOf($, session.id)
+  if (!kept?.peer) return null // no cachebeat there, or one before this version
+  // moved there by ←, and no turn yet: the session it left may have kept its cache warm since
+  let behind: number | null = null
+  for (const id of leftOf(kept.leftFrom)) behind = Math.max(behind ?? -Infinity, (await recordOf($, id))?.warm ?? -Infinity)
+  const view = coldView(kept, await settingsIn($, kept.peer.root), session.isIdle, now, behind)
+  if (!view) return null
+  // a killed session's file stays until Claude Code next lists its sessions, which drops it: gone then, the message goes
+  // and Claude Code says it can't be delivered. A listing that fails leaves the file's word
+  await $.tool.call({ tool: 'ListAgents' }).catch(() => undefined)
+  session = named(await runningSessions($), to)
+  return session && { id: session.id, name: session.name || spelled, view, tokens: view.contextTokens! }
+}

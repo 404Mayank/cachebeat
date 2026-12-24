@@ -5,7 +5,7 @@ import { plural, tokens } from './settings'
 
 export const DAYS = 30 // a day older than this is dropped
 
-export const emptyDay = (): Day => ({ beats: 0, read: 0, wrote: 0, beatCost: 0, kept: 0, avoided: 0, cold: 0, coldTokens: 0, held: 0, common: false })
+export const emptyDay = (): Day => ({ beats: 0, read: 0, wrote: 0, beatCost: 0, kept: 0, avoided: 0, cold: 0, coldTokens: 0, held: 0, blocked: 0, common: false })
 
 const two = (n: number) => `${n}`.padStart(2, '0')
 
@@ -174,7 +174,7 @@ export function statsLines(f: StatsFacts, columns = LABEL + 53): { header: strin
       row('Kept warm · avoided', d => both(d.kept, d.avoided)),
       row('Net', d => signed(net(d))),
       row('Cold sends · re-cached', d => both(d.cold, d.coldTokens)),
-      row('Guard asked', d => `${d.held}`),
+      row('Guard asked · blocked', d => (d.held + d.blocked === 0 ? '0' : `${d.held} · ${d.blocked}`)),
     ],
     strip: strip.length + STRIP_TAIL.length < columns ? `${strip}${STRIP_TAIL}` : strip,
     note: common ? "A model missing from the price table was weighed at a nearby model's rates or the common ones." : "Input-token equivalents: each request weighed by its model's cache rates.",

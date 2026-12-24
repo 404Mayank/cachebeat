@@ -85,7 +85,7 @@ test('a command\'s answer starts with the words it understood; status is the bar
   expect(await cmdEchoed($, 'status')).toBe(await cmdEchoed($, ''))
   expect(await cmdEchoed($, 'foo')).toBe('didn\'t understand "foo" · /cachebeat help lists the commands')
   expect(await cmdEchoed($, 'on soon')).toBe('didn\'t understand "soon" · /cachebeat help lists the commands')
-  expect(await cmdEchoed($, 'guard maybe')).toBe('didn\'t understand "maybe" · usage: /cachebeat guard on|off')
+  expect(await cmdEchoed($, 'guard maybe')).toBe('didn\'t understand "maybe" · usage: /cachebeat guard on|off|reset · guard agents on|off|reset')
   expect(await cmdEchoed($, 'global sometimes')).toBe('didn\'t understand "sometimes" · usage: /cachebeat global on|off|<minutes>|auto')
   expect(await cmdEchoed($, 'local sometimes')).toBe('didn\'t understand "sometimes" · usage: /cachebeat local on|off|<minutes>|auto|reset')
 })
@@ -93,7 +93,7 @@ test('a command\'s answer starts with the words it understood; status is the bar
 test('/cachebeat help lists every word with an example, a line each', async ($: Engine, on: On) => {
   await setup($, on)
   expect(await cmdEchoed($, 'help')).toBe(HELP)
-  for (const word of ['on | off', '2h', 'until 5pm', 'now', 'guard on | off', 'global 30', 'local', 'stats | settings', '(nothing), status']) expect(HELP).toContain(`\n  ${word}`)
+  for (const word of ['on | off', '2h', 'until 5pm', 'now', 'guard on | off', 'sending ask | never', 'global 30', 'local', 'stats | settings', '(nothing), status']) expect(HELP).toContain(`\n  ${word}`)
   for (const line of HELP.split('\n')) expect([line, line.length <= 76]).toEqual([line, true]) // unwrapped beside the reply's own indent
 })
 
