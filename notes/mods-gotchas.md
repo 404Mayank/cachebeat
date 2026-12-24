@@ -680,6 +680,18 @@ How `/cachebeat 2h` came out, and what differs from the plan. Nothing here was r
 
 - **`$.model.fork` answers `nothing-to-fork` in a process whose session has had no turn yet** ("the session holds no snapshot of this conversation's main thread that a fork may share", `ModelForkResult`). A session `←` or `/background` moved into a new process, or a `--resume`, can't beat until its first message there. 0.12.1's first build beat a moved session at once; `classifyBeat` reads `nothing-to-fork` as stop, so the session switched itself off. Moved sessions now pause like resumed ones.
 
+## Messages between sessions (0.13.0, live on 2.1.358)
+
+- **`session.send` is raised in the sending session, before anything leaves it**, for the model's SendMessage, a subagent's, and a plugin's own `$.session.send` (`origin.kind`). `{ isDelivered: false, reason }` stops it. The agent reads `Not sent: a plugin hook refused it (<reason>).`, and the terminal shows the same.
+- **`e.to` is as the agent typed it:** a name in any case, `name [ref]` as ListAgents prints it, `uds:<socket>`, or the socket's path alone. A session id and `@name` are refused by the tool before the hook.
+- **From a name to a session:** `<config>/sessions/<pid>.json` holds `sessionId`, `name`, `messagingSocketPath` and `status` (`idle`, `busy`), and follows `/clear` and `/rename`. A second live session taking a name gets a suffix, so a name means one session. A `kill -9`'d session's file stays until something lists the sessions; `$.tool.call({ tool: 'ListAgents' })` does, and needs no permission. The `*.key` files beside them are secrets: match the file names, never read the folder whole.
+- **A hook can hold a message:** `$.ui.ask` inside `session.send` held one for 29 s, the hook's budget standing still meanwhile. Closing the question from a timer, Esc, typed words, Claude Code's auto-continue, SIGTERM and a turn's abort all left the receiver with nothing. Under `claude -p` the ask rejects at once (`no tool named "AskUserQuestion" in this session`).
+- **Questions queue:** Claude Code draws one dialog at a time, and a second `$.ui.ask`, or the model's own AskUserQuestion, waits behind the first with no sign to its caller. A timer started when it was asked would run out unseen, so `rt.coldAsks` starts each when it is first in line. Two SendMessage calls in one response run one after the other; a background subagent's can come at the same time as the main conversation's.
+- **A subagent's question shows in the main conversation's terminal**, with nothing on it to say whose it is: the question's own words must.
+- **A `finally` runs before the registration's `.catch`:** what the `.catch` needs to know (that the cache was found cold) must be cleared on the paths that decided, not in the `finally`.
+- **The receiver sees `<cross-session-message from="uds:…" from-name="…" …>`** at `prompt.submit`, `origin.kind` `peer`. The address is what a reply is matched by.
+- **The stand-in API** (`fakeapi.py`, scripted answers by `RUN <name>`, simple prefix-cache figures) made every mode testable with no model and no usage. It isn't kept in the repo.
+
 ## Reviews and validation
 
 - **Mutation-testing a branch without touching its worktree:** `git archive <branch> | tar -x -C <scratch>`, break one line there, run `claude plugin test .` there.

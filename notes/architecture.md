@@ -19,6 +19,8 @@ cachebeat is a Claude Code mod: one hooks module, `hooks/register.tsx`, named in
 | `scheduler.ts` | When the next beat comes: `schedule`, `armStep`, `wallCheck`, `checkSafely`, the keep-alive time's end (`endKeep`), `pause`, `stop`, `resumeIfWarmed`; `IDLE`, `RETRY`, `STEP`, `MAX_TTL` |
 | `beat.ts` | One beat: `beat` (the claim), its checks, the fork, and `classifyBeat` / `missOutcome`, the pure reading of its answer; `/rewind` detection (`tailOf`, `isRewound`) |
 | `guard.ts` | The cold guard: `prompt.submit` and the `AskUserQuestion` hook, `askCold`, `coldOutcome`, `noteColdSend` |
+| `peers.ts` | What sessions tell each other of their caches: `notePeer` works out this one's for its record, `coldReceiver` finds the session an agent's message is for and judges its cache by its record (`coldView`), `isTo` and `senderOf` read a recipient and an envelope |
+| `coldsend.ts` | The cold guard for messages between sessions, on the side that sends: the `session.send` hook, the question (`askPerson`), what the person's answers settle (`settled`), and what the agent reads (`notSent`) |
 | `lifecycle.ts` | `session.start`, `/clear`, `/resume`, `classic.SessionStart`, `/model`, compaction, and the main turn's `turn.start`, `turn.step`, `turn.complete` |
 | `alerts.ts` | `tell`, `announce`, `logs`, `toasts` as the Alerts settings say; `fault` for an action the person asked for that failed; `fireAndForget` |
 | **Replies and tools** | |
@@ -75,6 +77,15 @@ What the drawings read is not in `rt` but in atoms (`cachebeat.pulse`, `cachebea
 2. A cold send the guard doesn't ask about (it is off, the chat is under its size, the model changed with **after /model** off, or the message comes from where nobody can be asked) goes through, counted for Stats by `noteColdSend`.
 3. **`askCold()`** counts the question, sets its own timer (the send-after wait, or the 5-minute ceiling under don't send) and asks with `$.ui.ask`. While it's open, `rt.asking` holds it: the `AskUserQuestion` hook knows the question by its text, closes it when the timer fires, and notes Claude Code's auto-continue closing it.
 4. **`coldOutcome(answer, closed, wait)`** turns that into send, send unanswered, drop, drop unanswered or drop for a changed conversation. A drop returns `{ drop }` with the reason; a send says it was sent on a cold cache, and goes on with `next(e)`.
+
+## The cold guard between sessions, from an agent's message to its answer
+
+1. **Each session keeps `peer` in its record** (`notePeer`, called by `schedule()` between turns, and after `/model`): the cache's lifetime and end, the size, whether the model changed. `peerNow` adds whether a turn runs, the last read and the folder as the record is written, so a turn's start and end each write it.
+2. **`session.send`** (`coldsend.ts`) lets a plugin's own sends, and everything under always send, through. Otherwise `coldReceiver()` turns the recipient into a session through Claude Code's `sessions/<pid>.json`, and that session's record into a `CacheView` with the same `viewOf` as everything else. Null means the message just goes. A session found cold is checked again after `ListAgents`, which drops the files of dead ones.
+3. **`decide()`** goes by what the person has already settled (`rt.coldNo` for one session until they write here, `rt.coldTurn` for the turn, `rt.isColdUnanswered` after a question ran out), then by **Sending to a cold session**, then asks.
+4. **The question** is `$.ui.ask` with its own timer, as the typed guard's is, kept in `rt.coldAsks`. Claude Code draws one dialog at a time, so only the first in the list has its timer running (`arm`); `passOn()` closes those its answer covers and starts the next one's.
+5. **It fails open until the cache is found cold, and closed from then on**: `judged` holds what the `.catch` needs to tell the two apart.
+6. **Only the person changes these settings** (`PERSON_ONLY`): the `set` tool's schema leaves them out and `parseSet` refuses them, and `/cachebeat guard agents` and `sending` answer the person alone. What they set for one session is `rt.s.mine`, in its record, since the receiver's is read by the sender. `rt.s.guard`, which Claude can set, covers typed messages only.
 
 ## Tests and type-check
 
