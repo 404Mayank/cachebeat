@@ -145,7 +145,7 @@ export function question(at: Layers, items: readonly Item[], wait: number) {
   // what silence does, where it lets a message go: the card's change may only show there
   const silent = items.filter(i => SILENCE.includes(i.key)).map(i => whole(i.scope)).filter(s => s.coldSend === 'ask' && s.coldSendUnanswered !== 'drop')
     .map(s => ` When you don't answer about a message within ${fmt(s.coldSendWait * MIN)}, ${s.coldSendUnanswered === 'send' ? "it's sent" : 'the agent decides'}.`)
-  return `cachebeat: Claude wants to set ${each.length < 2 ? each[0] : `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}`}. This loosens the guard on ${isBoth ? 'your messages and ' : ''}agents' messages to cold sessions.${[...new Set(silent)].join('')} Unanswered within ${fmt(wait)}, it isn't changed. Allow it?`
+  return `cachebeat: Claude wants to set ${each.length < 3 ? each.join(', and ') : `${each.slice(0, -1).join('; ')}; and ${each.at(-1)}`}. This loosens the guard on ${isBoth ? 'your messages and ' : ''}agents' messages to cold sessions.${[...new Set(silent)].join('')} Unanswered within ${fmt(wait)}, it isn't changed. Allow it?`
 }
 
 /** Why a change wasn't made. */

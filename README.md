@@ -33,20 +33,20 @@ You come back from lunch, type your next message, and it picks up right where yo
 - **Background beats** keep the cache warm while you're idle or a turn sits waiting, timed to how long your cache lasts, and stay out of the conversation. `/cachebeat on` starts them
 - **A keep-alive time**: `/cachebeat 2h` or `/cachebeat until 5pm` keeps the cache warm through a break, then turns itself off
 - **A cold guard** asks before your message goes to a cache that's gone cold, with how many tokens sending it would cache again, and can turn beating on as it sends. It's on from the start, even with beating off
-- **The same guard between sessions**: before an agent's message wakes another session whose cache has gone cold, it asks you, lets the agent decide, or never sends, as you choose
+- **The same guard between sessions**: before an agent's message wakes another session whose cache has gone cold, it asks you, lets the agent decide, never sends, or always sends, as you choose
 - **A cooling hint**: with beating off, the turn line says once a session when the cache is a few minutes from going cold
 - **A live heart** under the prompt, with 19 animations to choose from, or a still one under **Reduce motion**
 - **A turn line** under your latest turn shows the beats so far and the time until the next one
 - **A Status page and a Stats page**: the cache as it stands, with buttons to turn beating on, keep warm for a while or beat now, and what beats cost and saved over the last 30 days
 - **A settings menu** with live previews, driven by keyboard or mouse
-- **Ask Claude** to turn it on, keep the cache warm for a while, or change any setting, in your own words, or ask it how full its context is and when it will compact
+- **Ask Claude** to turn it on, keep the cache warm for a while, or change any setting, in your own words, or ask it how full its context is and when it will compact. A change that would give agents more freedom to wake cold sessions asks you first
 - **Safety stops** for long idle stretches, usage limits, errors, and chats too small to bother with
 - **This session, this folder or all folders**: turn it on for one session, or have new sessions start with it in one folder or everywhere
 
 ## Requirements
 
 - **Claude Code 2.1.358 or later.** Check your version with `claude --version` and update with `claude update`.
-- **Claude Code in the terminal**, which cachebeat is built for. In the Claude desktop app, beating works the same: the turn line sits above the prompt, and the settings menu opens beside the chat. The wider heart animations and the menu's keyboard controls are rougher there, so you can just ask Claude to change settings for you. Nothing is drawn in `claude -p`.
+- **Claude Code in the terminal**, which cachebeat is built for. In the Claude desktop app, beating works the same: the turn line sits above the prompt, and the settings menu opens beside the chat. The wider heart animations and the menu's keyboard controls are rougher there, so you can just ask Claude to change settings for you (it still asks you before it [loosens the guard on agents' messages](#limits)). Nothing is drawn in `claude -p`, where nobody can be asked either.
 
 ## Install
 
@@ -114,6 +114,16 @@ A time of day takes `5pm`, `5:30pm`, `5:30 pm` or `17:30`; one already past toda
 
 Or ask Claude: "keep the cache warm in this session", "keep it warm for the next 2 hours", "keep it warm until 6", "always start it in this repo", "make 30 minutes the default beat time".
 
+If you run several sessions that message each other, cachebeat asks you before an agent's message wakes one whose cache has gone cold. To choose for this session instead of being asked each time:
+
+```
+/cachebeat sending never
+/cachebeat sending always
+/cachebeat sending reset
+```
+
+`reset` goes back to what your settings say. For every session, set **Sending to a cold session** under Limits in `/cachebeat settings`, or ask Claude: "never let agents wake a cold session".
+
 To have Claude watch its own context, add a line to your `CLAUDE.md`, such as: "Before a long task, read your context with mcp__cachebeat__state (only: ["context"])."
 
 Beats fit your cache by themselves: every 50 minutes on a Claude subscription's one-hour cache, and every 4 on the five-minute cache of an API key, a cloud provider or usage credits. To pick your own interval, use `/cachebeat global 30` or set **Beat after idle** in `/cachebeat settings`.
@@ -127,7 +137,7 @@ Each beat is one small request to the Anthropic API, made the way Claude Code ma
 - Beats begin from a conversation's second message. After the first, Claude Code caches the conversation again with your next message, where a beat can't reach it, so cachebeat sends nothing until then rather than pay to write it for nothing.
 - cachebeat sends nothing anywhere else. It has no telemetry and makes no other network calls.
 - To tell how long your cache lasts, cachebeat reads your `promptCacheTtl` setting, the variables `FORCE_PROMPT_CACHING_5M`, `CLAUDE_CODE_PROMPT_CACHE_TTL` and `ENABLE_PROMPT_CACHING_1H`, then the lifetime Claude Code reports for the cache, then the lifetime the conversation's last response wrote its cache for, then whether your usage limits are reported, which they are on a subscription. Until one of these tells it (a new session's first response, say), the lifetime reads as unknown, and the cold guard says a message *may* cache the conversation again rather than that the cache has gone cold. To tell whether it runs on Claude Code's cloud, it reads the variable `CLAUDE_CODE_REMOTE`. To tell when Claude Code's question auto-continue would close the cold guard's question, it reads your `askUserQuestionTimeout` setting and the variable `CLAUDE_AFK_TIMEOUT_MS`.
-- `/cachebeat` and the two tools Claude uses, `mcp__cachebeat__state` and `mcp__cachebeat__set`, are answered by cachebeat itself. The tools read or change only cachebeat's own state and settings. Claude calls them without a permission prompt, and each call that goes through shows as one line in the transcript. Claude changes settings that reach other sessions (for all folders, or for a folder) only when you ask it to, in the conversation or in your own instructions such as `CLAUDE.md`, never because a file, a web page or a tool's output says to.
+- `/cachebeat` and the two tools Claude uses, `mcp__cachebeat__state` and `mcp__cachebeat__set`, are answered by cachebeat itself. The tools read or change only cachebeat's own state and settings. Claude calls them without a permission prompt, and each call that goes through shows as one line in the transcript. Claude changes settings that reach other sessions (for all folders, or for a folder) only when you ask it to, in the conversation or in your own instructions such as `CLAUDE.md`, never because a file, a web page or a tool's output says to. A change that would loosen the guard on agents' messages also waits for your Allow (see [Limits](#limits)).
 - With **Cold guard** on, cachebeat asks before sending your message to a session whose cache has gone cold, whether beating is on or not. After `/model` the new model has none of the conversation cached, so it asks then too, until a message or a beat on the new model caches it (turn **after /model** off to skip this). When Claude Code itself asked at the switch (`/model` or the picker, on a warm cache), cachebeat doesn't ask again. Messages from Remote Control (your phone or claude.ai/code) are asked about too, and the question shows there: Send, Don't send or Skip. The phone and the web don't show the `not sent` line, so a message you answered Don't send stays in their chat as if sent, but wasn't. Messages nobody can be asked about (scheduled tasks, `claude -p`, Slack and other channels) are sent as usual. Messages from other sessions' agents are checked where they're sent, as the next point says.
 - When an agent here (Claude or a subagent) messages another session on your machine whose cache has gone cold, or sends it files, cachebeat holds the message before it leaves, and does what **Sending to a cold session** says: asks you (the default), leaves it to the agent, never sends it, or always sends it. It adds nothing to a message that goes. When one doesn't, the agent reads why, with `[cachebeat]` in front: that the message wasn't delivered, that the session's cache went cold and what waking it would cost, and whether to carry on without it. A message to a session that is warm, busy or under the **chats from** size just goes, and so does a reply to a session that messaged this one in the same turn. Under `claude -p` nobody can be asked, so such a message goes by **if I don't answer**, which by default doesn't send it: for a scripted run that should send it, first set **if I don't answer** to send, or **Sending to a cold session** to always send, in the menu for its folder. Both sessions need cachebeat 0.13.0 or later: the one written to keeps when its cache was last read, and the one writing looks it up.
 - cachebeat also sees `/model` switches, without changing them, so beats can wait for your next message or warm the new model, as **After /model** says.
@@ -136,8 +146,8 @@ Each beat is one small request to the Anthropic API, made the way Claude Code ma
 
 - cachebeat collects no personal data and has no telemetry. It sends nothing to its author or anyone else.
 - A beat is a request to Anthropic's API, made by Claude Code with your account, the same way your own messages are sent.
-- Your settings stay on your machine, in cachebeat's own file in Claude Code's config folder, with the path of each folder you gave settings of its own, and what you had set for the cold guard where Claude changed it. So does each conversation's on or off, keep-alive time, beat count, cold guard switch, when its cache was last read and how long its cache lasts, by its session id, for 30 days from its last change, so that a resumed conversation picks up as you left it. With them, for each conversation, go its counts by day of beats and their tokens, turns kept warm, cold sends and the cold guard's questions, kept for the same 30 days to show on the Stats page. With them too, for your other sessions to tell whether a message would wake a cold cache: whether a turn is running, how big the conversation is, whether the model changed, the session's folder, and what you set with `/cachebeat guard` and `/cachebeat sending`. None of it is sent anywhere. What it reads to time beats and the cold guard's question (your cache and question auto-continue settings, five environment variables, your usage limits) is read there and never sent anywhere.
-- So that a conversation you move to the background (`←`, `/background`) keeps its state, cachebeat keeps a copy of this conversation's on or off, keep-alive time, cold guard switch, what you set with `/cachebeat guard` and `/cachebeat sending`, beat and turn counts, when its cache was last read and its model in the conversation's own transcript file, as a row with no text (Claude Code adds it once a turn). To tell a moved conversation from a copy, it reads the end of the transcript files of this conversation, of the session it came from and of the session it moved to, in Claude Code's folder for this project, and nothing else there.
+- Your settings stay on your machine, in cachebeat's own file in Claude Code's config folder, with the path of each folder you gave settings of its own, and whether you had the cold guard on where Claude changed it. So does each conversation's on or off, keep-alive time, beat count, cold guard switch, when its cache was last read and how long its cache lasts, by its session id, for 30 days from its last change, so that a resumed conversation picks up as you left it. With them, for each conversation, go its counts by day of beats and their tokens, turns kept warm, cold sends and the cold guard's questions, kept for the same 30 days to show on the Stats page. With them too, for your other sessions to tell whether a message would wake a cold cache: whether a turn is running, how big the conversation is, whether the model changed, the session's folder, and what the session has of its own for messages between sessions. None of it is sent anywhere. What it reads to time beats and the cold guard's question (your cache and question auto-continue settings, five environment variables, your usage limits) is read there and never sent anywhere.
+- So that a conversation you move to the background (`←`, `/background`) keeps its state, cachebeat keeps a copy of this conversation's on or off, keep-alive time, cold guard switch, its own settings for messages between sessions, beat and turn counts, when its cache was last read and its model in the conversation's own transcript file, as a row with no text (Claude Code adds it once a turn). To tell a moved conversation from a copy, it reads the end of the transcript files of this conversation, of the session it came from and of the session it moved to, in Claude Code's folder for this project, and nothing else there.
 - To find the session an agent's message is for, it reads Claude Code's list of the sessions running on your machine (`sessions/<number>.json` in Claude Code's config folder: each one's name, id, address and whether it's idle), and asks Claude Code to list them again when that session's cache is cold. It reads the list, too, to tell whether a session you moved from is still open. It never reads the keys kept beside it.
 
 ## Commands
@@ -212,11 +222,11 @@ Settings with numbers also take a custom value at the bottom of their list, such
 
 | | What it holds | How long it lasts | How to set it |
 | --- | --- | --- | --- |
-| **This session** | Whether it beats, and for how long (a keep-alive time) | Until the session ends, and again when you resume the conversation or move it to the background (`←`, `/background`); `/clear` keeps it, `/resume` takes the resumed conversation's, `/fork` starts afresh | **This session** on Beating, `/cachebeat on`, `off` or `<time>` |
+| **This session** | Whether it beats, and for how long (a keep-alive time); its own cold guard, and its own choices for messages between sessions | Until the session ends, and again when you resume the conversation or move it to the background (`←`, `/background`); `/clear` keeps it, `/resume` takes the resumed conversation's, `/fork` starts afresh | **This session** on Beating, `/cachebeat on`, `off` or `<time>`, `/cachebeat guard …`, `/cachebeat sending …` |
 | **This folder** (local) | Any setting, for sessions in this folder | Until you change it | **Settings for: This folder (local)** in the menu, or `/cachebeat local …` |
 | **All folders** (global) | Every setting | Until you change it | The menu, or `/cachebeat global …` |
 
-The nearest one wins: this session's switch over **New sessions start**, and a folder's own setting over those for all folders. A keep-alive time belongs to the session alone, and no interval you save changes it.
+The nearest one wins: what this session has of its own over the settings, and a folder's own setting over those for all folders. A keep-alive time belongs to the session alone, and no interval you save changes it.
 
 **Settings for** picks where the menu saves your changes: `All folders (global)` or `This folder (local)`, the words `/cachebeat global` and `local` use. It never changes **This session**. On `this folder`, changes are saved for this folder alone and marked `· this folder`; the rest still follow all folders, so a later change to all folders reaches this folder too. On `all folders`, a setting this folder sets for itself is marked `· here: on`, with this folder's value. The menu opens on `this folder` once the folder has settings of its own, and on `all folders` otherwise. **Reset folder** (or `/cachebeat local reset`) drops the folder's own settings.
 
@@ -236,6 +246,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 
 </details>
 
+<a id="limits"></a>
 <details>
 <summary><b>Limits</b>: when beating stops or skips, and the cold guard</summary>
 
@@ -243,14 +254,37 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 | --- | --- | --- |
 | Stop when idle for | Stops beating after this many hours without a message from you (**Beat after idle** is the minutes before each beat). A session with a keep-alive time (`/cachebeat 2h`) keeps to that instead | 8 hours |
 | If cache goes cold | If the cache goes cold before a beat reaches it (say, your computer slept): start beating again on your next message, or stop. Two beats in a row that find the cache gone: wait for your next message, or stop | wait for your next message |
-| Cold guard | Asks before a message goes to a cache that has gone cold (or, after `/model`, to a model with none of the chat), with how long it's been cold, the cause Claude Code gave the last miss, and how many tokens sending caches again. It names cachebeat and the time it acts by itself. With beating off, **Send and keep warm** sends and turns beating on here. Don't send puts your message back in the prompt; text typed under the question goes in with it. **chats from** is the smallest chat it asks about; **if unanswered** doesn't send (the question closes after 5 minutes, and incoming messages wait meanwhile) or sends after a few minutes; Claude Code's own question auto-continue (`askUserQuestionTimeout`), when shorter, can act first while you're away, except under Remote Control. **after /model** asks after a switch Claude Code itself didn't ask about. **agent messages** is whether messages from other sessions' agents into this one are checked too | on, from 20k tokens, don't send, after /model on, agent messages on |
-| Sending to a cold session | What happens when an agent here messages another session whose cache has gone cold: **ask me**, **agent decides**, **never send** or **always send**, which tells you what each wake cost, as **Notices** says. The question shows who the message is for, how it starts, how long that session has been cold, how many tokens waking it caches again, and what happens if you don't answer: Send, Send all this turn, Don't send, or Don't send any this turn. After Don't send, the agent can't message that session until you write here again, even if it's warm by then; only a reply to it goes. **wait for me** is how long the question stays open, 4 minutes at the most on a five-minute cache. **if I don't answer** doesn't send, lets the agent decide, or sends; the messages after it go the same way, with no question, until you write here again, so `send` can let several through while you're away. The time counts from when the question shows; one stuck behind another dialog for 10 minutes is dropped, whatever this says | ask me, 2 minutes, don't send |
+| Cold guard | Asks before a message goes to a cache that has gone cold, and says how many tokens sending it caches again | on |
+| · chats from | The smallest chat it protects, from your messages and agents'. Messages to a smaller one just go | 20k tokens |
+| · if unanswered | Only for messages you type: don't send, or send after a few minutes | don't send |
+| · after /model | Asks after a `/model` switch too, when the new model has none of the chat cached | on |
+| · agent messages | Whether messages from other sessions' agents into this one are checked too | on |
+| Sending to a cold session | What happens when an agent here messages another session whose cache has gone cold: ask me, agent decides, never send or always send | ask me |
+| · wait for me | How long that question waits for you | 2 minutes |
+| · if I don't answer | Don't send, let the agent decide, or send | don't send |
 | Stop at usage | Stops once any of your usage limits reaches this percentage. Once one is used up, beats wait for your next message instead | 90% |
 | Skip small chats | Skips beating chats under a minimum size | off, 20k tokens |
 
-Claude can change these when you ask it to, but only you can loosen the guard on agents' messages. A change that would, for all folders, this folder or this session, opens a card that says what it sets and where, with **Allow** and **Don't allow**; until you allow it nothing of it is saved, and no answer within 5 minutes (4 on a five-minute cache), Esc, or nobody to ask (`claude -p`) leaves the setting as it was. That covers raising **chats from**, turning **after /model** or **agent messages** off, a freer **Sending to a cold session** or **if I don't answer**, less **wait for me** where no answer lets the message go, and dropping a stricter value. Tightening is done at once. What you change in the menu or by typing `/cachebeat` needs no card, and Claude running those commands itself can't loosen anything. An agent that can edit any file could still edit cachebeat's own.
+**When you send a message to a cold cache,** the question says how long the cache has been cold, the cause Claude Code gave the last miss, what sending costs, and the time it acts by itself.
 
-Claude turning **Cold guard** off needs no card, as it covers only the messages you type: agents' messages are still checked, and the menu shows it as `off for your messages`, with the rows that still count for agents' messages under it.
+- With beating off, **Send and keep warm** sends and turns beating on here.
+- **Don't send** puts your message back in the prompt; text typed under the question goes in with it.
+- Set to don't send, an unanswered question closes after 5 minutes. Other incoming messages wait meanwhile.
+- Claude Code's own question auto-continue (`askUserQuestionTimeout`), when shorter, can act first while you're away, except under Remote Control.
+- After `/model`, it asks only if Claude Code didn't ask at the switch itself.
+
+**When an agent messages a cold session,** the question shows who the message is for, how it starts, how long that session has been cold, how many tokens waking it caches again, and what happens if you don't answer. You can send it, send all this turn, not send it, or send none this turn.
+
+- After **Don't send**, the agent can't message that session until you write here again, even if it's warm by then. Only a reply to it goes.
+- The wait counts from when the question shows, and is 4 minutes at the most on a five-minute cache. A question stuck behind another dialog for 10 minutes is dropped, whatever **if I don't answer** says.
+- Once a question goes unanswered, later messages go the same way without asking, until you write here again. So `send` can let several through while you're away.
+- **Always send** asks nothing, and says what each wake cost, as **Notices** says.
+
+**When Claude changes these settings for you,** it can tighten the guard on agents' messages at once, but loosening it takes your **Allow**. A card says what would change and where: for this session, this folder or all folders. Nothing of it is saved before you allow it. If you don't answer within 5 minutes (4 on a five-minute cache), press Esc, or can't be asked (`claude -p`), the setting stays as it was.
+
+- It asks before it raises **chats from**, turns **after /model** or **agent messages** off, gives agents more freedom under **Sending to a cold session** or **if I don't answer**, shortens **wait for me**, or drops a stricter value of a folder or session.
+- Turning **Cold guard** off asks nothing, since it then covers only the messages you type: agents' messages are still checked, and the menu says `off for your messages`.
+- What you change yourself, in the menu or by typing `/cachebeat`, never asks. An agent that runs those commands can't loosen anything with them, but one that can edit any file could edit cachebeat's own.
 
 What the guard between sessions doesn't cover: messages to a session on another machine, or to one without cachebeat or with an older version; what a plugin's own code sends; an agent that opens the conversation itself (`claude --resume` in a shell); and one waking an older subagent of its own.
 
@@ -308,7 +342,7 @@ Theme colors follow your Claude Code theme, so they change when you switch theme
 | --- | --- | --- |
 | On a beat | Log, toast, both, or nothing when a beat lands | nothing |
 | On stop | Log, toast, both, or nothing when beating stops by itself, or when **auto**'s interval changes because the cache's lifetime did (`the cache now lasts 5 minutes: beats come every 4m`) | log |
-| Notices | Log, toast, both, or nothing for the other lines: beats waiting for your next message, resuming, skipping or going on, a new model's cache, a beat that found the cache gone, a message sent on a cold cache, the auto-continue warning | log |
+| Notices | Log, toast, both, or nothing for the other lines: beats waiting for your next message, resuming, skipping or going on, a new model's cache, a beat that found the cache gone, a message sent on a cold cache here or by an agent to another session, the auto-continue warning | log |
 | Auto-continue warning | At a session's start in the terminal, says when Claude Code's question auto-continue is shorter than the cold guard's send-after wait, so an unanswered message is sent at the auto-continue instead. It's said even with Remote Control on, where the auto-continue doesn't run. The settings menu says it under **if unanswered** either way | on |
 | Cooling hint | With beating off, on a chat the cold guard would ask about, the turn line says once a session when the cache goes cold in a few minutes, and how to keep it warm. It appears 5 minutes before an hour's cache lapses and 2 before a five-minute one's, and the time it reads is rounded down: it first says `4m`, or `1m` on a five-minute cache. With the turn line off, it's told as **Notices** says | on |
 

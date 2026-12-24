@@ -121,7 +121,7 @@ export function renderHooks(on: On) {
     const { root: path } = await read($, folderAtom)
     // what would loosen the guard may be waiting for the person's Allow, or have been turned down: the row says only what was made
     const looser = itemsOf(change)
-    if (e.props.isRunning && (looser.length || change.folder === null)) return <Box marginTop={1}><Text dimColor>cachebeat · changing settings</Text></Box>
+    if (e.props.output === undefined && (looser.length || change.folder === null)) return <Box marginTop={1}><Text dimColor>cachebeat · changing settings</Text></Box>
     const names = notMade(e.props.output)
     const held = looser.filter(i => names.includes(nameOf(i)))
     const rest = names.length ? ` · not changed: ${names.map(name => label(name.replace(/^.*\./, '') as GuardKey)).join(', ')}` : ''

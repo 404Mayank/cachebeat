@@ -1174,7 +1174,7 @@ test('the transcript row says what was made and what was not', async ($: Engine,
     await ui.unmount()
     return text
   }
-  expect(await drawn({ isRunning: true })).toBe('cachebeat · changing settings')
+  expect(await drawn({ output: undefined })).toBe('cachebeat · changing settings')
   expect(await drawn({ output: '{"changed":["settings.skipSmall"],"notChanged":["settings.coldSend"]}' })).toBe('cachebeat · all folders: Skip small chats on · not changed: Sending to a cold session')
   expect(await drawn({ output: '{"changed":[]}' })).toBe('cachebeat · all folders: Sending to a cold session always send, Skip small chats on')
 })
