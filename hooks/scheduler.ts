@@ -137,6 +137,12 @@ async function scheduleAs($: EngineInterface, call: number): Promise<number | un
       rt.isCovered = rt.s.keepUntil !== null && (viewOf(cacheFacts(null), now).ownExpiresAt ?? 0) >= rt.s.keepUntil
       if (!rt.isCovered) {
         ms = Math.max(0, rt.retryAt !== null ? rt.retryAt - now : idle() - since)
+        // a beat answered late: the next waits an interval from its answer, but no later than the cache's own end, less
+        // the margin a retry keeps, counted from when that beat was sent
+        if (rt.retryAt === null && rt.beatAfter !== null) {
+          const lasts = viewOf(cacheFacts(null), now).ownExpiresAt ?? now
+          ms = Math.max(ms, Math.min(rt.beatAfter, lasts - RETRY_MARGIN) - now)
+        }
         rt.s.nextAt = now + ms
       }
       armStep($, call, now)

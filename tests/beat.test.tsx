@@ -2,7 +2,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { classifyBeat, CUT, missOutcome } from '../hooks/beat'
+import { classifyBeat, missOutcome } from '../hooks/beat'
 import type { BeatContext, Fork } from '../hooks/beat'
 import { IDLE, RETRY } from '../hooks/scheduler'
 import { cmd, draw, M, ok, row, secondTurn, setup, stateNow, step, SWITCH, turn, usage } from './harness'
@@ -261,7 +261,7 @@ test("a beat finishing after a newer one has entered leaves that one's claim alo
   const world: World = {
     settings: { interval: 3 },
     during: async n => {
-      if (n === 1) t.holdNow(new Promise<void>(r => (release = r))) // beat 1's next read of the time, once it is answered, waits
+      if (n === 1) t.holdNow(new Promise<void>(r => (release = r)), 1) // beat 1's second read of the time once answered (the first, when it was answered, is before the claim ends) waits
       if (n === 2) { parked(); await new Promise<void>(() => {}) } // beat 2 is on its way, and stays so
     },
   }
@@ -277,6 +277,28 @@ test("a beat finishing after a newer one has entered leaves that one's claim alo
   await first
   expect(await cmd($, 'now')).toBe('a beat is on its way; the next counts from it') // letting go of beat 2's claim would send a third
   expect(t.forks.length).toBe(2)
+})
+
+test('a beat stamps its warmth before its claim ends: /cachebeat now meanwhile finds it on its way, not a cold cache', async ($: Engine, on: On) => {
+  // found in review of a draft that read the answer's time after letting go of the claim
+  let t!: Awaited<ReturnType<typeof setup>>
+  let open!: () => void
+  const world: World = {
+    env: { FORCE_PROMPT_CACHING_5M: '1' },
+    during: async n => { if (n === 1) t.holdNow(new Promise<void>(r => (open = r))) }, // the time read once it is answered waits
+  }
+  t = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await t.clock.advance(4 * M - 1_000)
+  void t.clock.advance(1_000)
+  // the beat is answered, and its read of the time waits: a moment of real time lets the engine's hops run
+  await new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 100))
+  expect(t.forks).toEqual([4 * M])
+  expect(await cmd($, 'now')).toBe('a beat is on its way; the next counts from it')
+  open()
+  await t.clock.settle()
+  expect((await stateNow($)).session.paused).toBe(null)
 })
 
 test('a turn whose end was skipped leaves the next turn its own start, if none of its requests are seen', async ($: Engine, on: On) => {
@@ -321,15 +343,6 @@ test('classifyBeat: failures stop, wait for the next turn, or retry, as the erro
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 2 }).kind).toBe('retry')
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3 })).toEqual({ kind: 'failing', said: 'overloaded 4 times in a row' })
   expect(classifyBeat(failed({}), { ...IDLE_BEAT, retries: 3, isEnabled: false }).kind).toBe('retry')
-})
-
-test('classifyBeat: a beat cachebeat cut at its deadline says so, and counts as kept warm when it had read the cache', () => {
-  const aborted = (read: number) => failed({ reason: 'aborted', error: undefined, status: undefined, usage: usage(read, 0) })
-  expect(classifyBeat(aborted(0), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'retry', label: CUT })
-  expect(classifyBeat(aborted(90_000), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'read-then-failed', label: CUT, read: 90_000, wrote: 0 })
-  expect(classifyBeat(aborted(0), { ...IDLE_BEAT, isCut: true, retries: 3 })).toEqual({ kind: 'failing', said: `${CUT} 4 times in a row` })
-  expect(classifyBeat(aborted(0), IDLE_BEAT)).toEqual({ kind: 'retry', label: 'aborted' }) // cut by Claude Code, not by us
-  expect(classifyBeat(failed({ status: 429, error: 'rate_limit' }), { ...IDLE_BEAT, isCut: true })).toEqual({ kind: 'limited' }) // answered before the cut
 })
 
 test('classifyBeat: out of reach after the first turn, a new model\'s cache written, a lapsed cache not served', () => {
