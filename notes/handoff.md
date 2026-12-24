@@ -17,7 +17,7 @@
 - **Open, for the user:**
   - Five agent texts have words the user hasn't seen: a later message after an unanswered question, a later one after Don't send any this turn, no one to ask, the question couldn't be shown, and a model change in place of a cold cache.
   - Scheduled `claude -p` runs now have their messages to cold sessions blocked by default, as no one can answer.
-- **Decided by the user, 2026-12-24:** only they can let agents' messages through; Claude's changes to **Cold guard**, **chats from** and **after /model** cover typed messages alone (architecture.md, "The cold guard between sessions", 7).
+- **Decided by the user, 2026-12-24:** first "only I can" let agents' messages through; then, after trying it on their laptop with real models, "Add the card + fixes": Claude may change every setting of the guard between sessions, and what loosens it needs their Allow on a card (architecture.md, "The cold guard between sessions", 6 and 7). The fixes: always send says what it cost, and the menu keeps the rows that still count for agents' messages.
 - **Left, from the reviews:** a receiver whose module reloads mid-turn reads as idle until its turn ends (Claude Code's own `busy` can't stand in for it: it is also set while only a background agent works); Don't send is tied to the session, not its name; no unit test aborts a turn with a question open, or reaches the `claude -p` path (both seen live); a `/cd` while idle keeps the old folder's settings for senders until the next turn; a record over 30 days old is ignored, so its session is not guarded.
 - **Not in it, by design:** "send later" (its idea is with the user), an agent waking its own older subagents, senders without cachebeat.
 
