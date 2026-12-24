@@ -10,7 +10,7 @@ import { beatAdd } from './stats'
 import { announce, logs, tell, toasts } from './alerts'
 import { standsDown } from './moved'
 import { countDay, save } from './records'
-import { MAX_TTL, pause, RETRY, schedule, scheduleRetry, STEP, stop } from './scheduler'
+import { MAX_TTL, pause, schedule, scheduleRetry, STEP, stop } from './scheduler'
 import { clockText, firstOrNext } from './text'
 import { idle, lastsText, lifetime, readTtl } from './ttl'
 import { cacheFacts, smallContext, warmFrom } from './warmth'
@@ -18,6 +18,8 @@ import { cacheFacts, smallContext, warmFrom } from './warmth'
 const MAX_RETRIES = 3 // a failed beat's retries, a minute apart
 /** What a failure says once Claude Code had tried the beat again itself for over a minute. */
 const BY_HOST = "after Claude Code's own retries"
+/** A failure back after longer than this was tried again by Claude Code: an error comes back in seconds. */
+const HOST_RETRIED = MIN
 
 /**
  * The conversation's messages; null where they can't be read: in the process ← left behind (the agents view's host),
@@ -251,7 +253,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
   // Claude Code tries a failed request again itself: on an API key it waits out a 429's retry-after (found live: four
   // tries in 3m 34s), and it tries a 529 up to ten times (found live: 11 requests in 3 minutes). Back after more than a
   // minute, a failure has had those tries, and ours would only multiply them
-  const isRetriedByHost = answeredAt - sentAt > RETRY
+  const isRetriedByHost = answeredAt - sentAt > HOST_RETRIED
   const rest = 'usage' in r ? { input: r.usage.input_tokens, output: r.usage.output_tokens } : { input: 0, output: 0 } // its own line and its reply, paid for too
   const action = classifyBeat(r, {
     isStale: era !== rt.convs, isEnabled: rt.s.enabled, retries: rt.retries, wasIdle, wasFirst, wasCached, isNewModel, since,
@@ -307,7 +309,7 @@ async function beatChecked($: EngineInterface, release: () => void): Promise<str
       const isSpent = isRetriedByHost && 'status' in r && r.reason === 'api-error' && (r.error === 'overloaded' || r.error === 'server_error'
         || (r.error === 'unknown' && r.status !== null && r.status >= 500))
       return retryBeat($, action.label, warmedAt, end, null, isSpent ? async () => {
-        const said = `${action.label}, ${BY_HOST}`
+        const said = `${r.reason === 'api-error' && r.error === 'unknown' ? `error ${r.status}` : action.label}, ${BY_HOST}`
         // a pause for another reason (a beat asked for by hand while beats wait) outlasts this one
         if (rt.s.paused === null || rt.s.paused === FAILING) await pause($, FAILING, said)
         return `beats wait for your next message: ${said}`
@@ -420,11 +422,12 @@ async function retryBeat($: EngineInterface, label: string, warmedAt: number | n
  * A beat sent at `sentAt` read or wrote the cache, answered at `answeredAt`. The cache is kept warm from when it was
  * sent, the only time known to be no later than the read. Answered after the next beat came due by that count (Claude
  * Code tried the request again itself for minutes), the next would go at once, though the read was likely much later:
- * it waits an interval from the answer instead, but never past the cache's end as counted from the send (`beatAfter`).
+ * it waits an interval from the answer instead (`lateAnswerAt`), but no later than leaves a retry before the cache's end
+ * as counted from the send.
  */
 function warmedBy(sentAt: number, answeredAt: number) {
   warmFrom(sentAt)
-  if (rt.s.lastWarm === sentAt && answeredAt >= sentAt + idle()) rt.beatAfter = answeredAt + idle()
+  if (rt.s.lastWarm === sentAt && answeredAt >= sentAt + idle()) rt.lateAnswerAt = answeredAt
 }
 
 /** What a beat's fork answered. */

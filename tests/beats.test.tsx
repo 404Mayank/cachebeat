@@ -466,17 +466,62 @@ test('a beat answered after the next came due holds the next to an interval from
   expect(forks.at(-1)).toBe(M + 213_000 + 2 * M) // and every interval from the next, answered at once
 })
 
-test('a beat answered late never holds the next past the cache\'s end as counted from when it was sent', async ($: Engine, on: On) => {
-  const world: World = { env: { FORCE_PROMPT_CACHING_5M: '1' } }
+test('a beat answered late on a five-minute cache leaves room for a retry: the next goes at once, as it did, and a quick failure is still retried in time', async ($: Engine, on: On) => {
+  // found in review: holding the next to the cache's end left no time for a retry, and a quick failure then stopped beating
+  const world: World = { env: { FORCE_PROMPT_CACHING_5M: '1' }, fork: [ok, OVERLOADED, ok], settings: { onCold: 'stop' } }
   const h = held(world)
   const { clock, forks } = await setup($, on, world)
   await cmd($, 'on')
   await $.turn.complete(turn)
-  await clock.advance(4 * M + 4.5 * M) // sent at 4m, answered at 8m 30s
+  await clock.advance(8 * M + 10_000) // sent at 4m, answered at 8m 10s
+  h.release()
+  await clock.settle()
+  await clock.advance(2 * M)
+  expect(forks.slice(0, 3)).toEqual([4 * M, 8 * M + 10_000, 9 * M - RETRY_MARGIN]) // the retry before the read at 4m could lapse
+  expect((await stateNow($)).session.enabled).toBe(true)
+})
+
+test('a beat answered late holds the next no later than leaves a retry before the cache\'s end', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { interval: 50 } }
+  const h = held(world)
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(50 * M + 55 * M) // sent at 50m, answered at 1h 45m: the cache read at 50m could last to 1h 50m
+  h.release()
+  await clock.settle()
+  await clock.advance(10 * M)
+  expect(forks.slice(0, 2)).toEqual([50 * M, 110 * M - RETRY_MARGIN - RETRY])
+})
+
+test('a beat answered late holds the next to the interval as it stands, changed since', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { interval: 3 } }
+  const h = held(world)
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(7 * M) // sent at 3m, answered at 7m, after the next came due at 6m
+  h.release()
+  await clock.settle()
+  await cmd($, 'global 1')
+  await clock.advance(2 * M)
+  expect(forks.slice(0, 2)).toEqual([3 * M, 8 * M]) // a minute from the answer, not three
+})
+
+test('a beat answered late after a turn warmed the cache since leaves the next to that turn', async ($: Engine, on: On) => {
+  const world: World = { promptCache: { ttl: '1h' }, settings: { interval: 3 } }
+  const h = held(world)
+  const { clock, forks } = await setup($, on, world)
+  await cmd($, 'on')
+  await $.turn.complete(turn)
+  await clock.advance(4 * M) // the beat sent at 3m is held
+  await $.turn.start({ text: 'hi', turnId: 't' })
+  await $.turn.complete(turn) // its request at 4m
+  await clock.advance(3 * M)
   h.release()
   await clock.settle()
   await clock.advance(M)
-  expect(forks).toEqual([4 * M, 9 * M - RETRY_MARGIN]) // not at 12m 30s: the cache read at 4m could lapse at 9m
+  expect(forks.slice(0, 2)).toEqual([3 * M, 7 * M]) // from the turn at 4m, not held to the beat's answer at 7m
 })
 
 test('a rate-limited beat Claude Code tried again itself for over a minute waits at once: no tries of ours on top', async ($: Engine, on: On) => {

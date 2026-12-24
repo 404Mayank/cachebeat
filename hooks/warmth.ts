@@ -63,7 +63,7 @@ export const coldText = (view: CacheView) => (view.coldBecause === 'model' ? 'co
 export const warmFrom = (at: number) => {
   rt.retries = 0
   rt.retryAt = null
-  rt.beatAfter = null
+  if (at > (rt.s.lastWarm ?? -Infinity)) rt.lateAnswerAt = null // a later read times the next beat; an older one changes nothing
   rt.s.lastWarm = Math.max(rt.s.lastWarm ?? at, at)
 }
 
