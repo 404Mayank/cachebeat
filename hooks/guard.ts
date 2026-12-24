@@ -131,7 +131,7 @@ export function guardHooks(on: On) {
   // the cold guard: a message to a session whose cache has gone cold re-caches the whole conversation, so the user is asked
   // first. It fails open (a hook that fails lets the prompt through), except at the question: one not answered Send drops it
   on('prompt.submit', async ($, e, next) => {
-    if (ASKED_ORIGINS.includes(e.origin.kind) || e.origin.kind === 'sdk') heardFromPerson() // a host of Claude Code's SDK sends what its person writes
+    if (ASKED_ORIGINS.includes(e.origin.kind) || e.origin.kind === 'sdk') heardFromPerson() // `sdk`: the next prompt of a host of Claude Code's SDK, the nearest it has to the person's own
     // a message from another session, read by the turn it joins or starts: until that turn ends, one back is a reply
     const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
     const sender = isPeer ? senderOf(e.text) : null

@@ -4,7 +4,7 @@
 // question would hold every message queued behind it. A message that isn't delivered is answered with why, which the
 // agent reads as its SendMessage result.
 import type { EngineInterface, On } from 'claude-code'
-import { floored, fmt, tokens } from './settings'
+import { floored, fmt, isObject, tokens } from './settings'
 import { LEFT_BEHIND, MIN, rt } from './runtime'
 import type { ColdAsk } from './runtime'
 import { tell } from './alerts'
@@ -134,13 +134,16 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
   const from = await nameOf($, agentId)
   if (isOvertaken(r.id)) return 'again'
   let timer: { cancel: () => void }
+  const begin = () => {
+    timer.cancel()
+    timer = $.clock.after(wait, () => open.close?.(TIMED_OUT))
+  }
   const open: ColdAsk = {
     text: question(from, text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id, isShown: false,
     arm: () => {
       if (open.isShown) return
       open.isShown = true
-      timer.cancel()
-      timer = $.clock.after(wait, () => open.close?.(TIMED_OUT))
+      begin()
     },
   }
   // behind another of these questions its turn comes, as that one has a wait of its own
@@ -149,10 +152,8 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
     else open.close?.(NOT_SEEN)
   }
   timer = $.clock.after(UNSEEN, giveUp)
-  // elsewhere than the terminal a drawing isn't sure to be seen here, so the wait begins at once unless one of ours is on show
-  const isBehind = rt.coldAsks.some(ask => ask.isShown) || rt.asking !== null
   rt.coldAsks.push(open)
-  if (!rt.isTerminal && !isBehind) open.arm()
+  if (!rt.hasSurface) begin() // nothing here draws it: a host of the SDK shows it its own way, if at all
   try {
     const answer = await $.ui.ask(open.text, { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' })
     open.isShown = true
@@ -172,7 +173,7 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
     if (why.includes(LEFT_BEHIND) || signal.aborted) return 'left'
     if (why.includes(NOT_SEEN)) return 'unseen'
     if (why.includes(TIMED_OUT) || open.afkMs !== null) {
-      rt.isColdUnanswered = true
+      rt.isColdUnanswered = open.isShown = true
       return 'unanswered'
     }
     if (open.close === null) return 'nobody' // no dialog came up: `claude -p` has none
@@ -208,8 +209,8 @@ async function decide($: EngineInterface, text: string, r: Receiver, isMarked: b
   if (coldSend === 'decide') return isMarked ? byAgent : { why: { is: 'decide' } }
   const noAnswer = (how: keyof typeof NO_ANSWER): Decision =>
     coldSendUnanswered === 'send' && how !== 'unseen' ? { how: how === 'nobody' ? ', with no one to ask' : ', unanswered' }
-      : coldSendUnanswered === 'decide' && isMarked ? byAgent
-      : { why: { is: 'unanswered', how, isAgents: coldSendUnanswered === 'decide' } }
+      : coldSendUnanswered === 'decide' && isMarked && how !== 'unseen' ? byAgent
+      : { why: { is: 'unanswered', how, isAgents: coldSendUnanswered === 'decide' && how !== 'unseen' } }
   if (rt.isColdUnanswered) return noAnswer('earlier')
   const came = await askPerson($, text, r, agentId, signal)
   if (came === 'once') return { how: null }
@@ -220,12 +221,12 @@ async function decide($: EngineInterface, text: string, r: Receiver, isMarked: b
   return noAnswer(came === 'unanswered' ? 'asked' : came)
 }
 
-/** A message an agent sends to another session: who to, its text, what the question shows of it, and the subagent that sends it. */
-type Outgoing = { to: string; text: string; shown: string; agentId: string | undefined }
+/** A message an agent sends to another session: who to, its text less the agent's mark, whether it had one, what the question shows of it, and the subagent that sends it. */
+type Outgoing = { to: string; text: string; isMarked: boolean; shown: string; agentId: string | undefined }
 
 /** The messages found to be for a cold session and not yet decided, by what tells one from another: one whose hook fails isn't sent. */
 const judged = new Map<string, Receiver>()
-const keyOf = (m: Outgoing) => JSON.stringify([m.agentId ?? '', m.to, m.shown, m.text])
+const keyOf = (m: Outgoing) => JSON.stringify([m.agentId ?? '', m.to, m.shown, m.isMarked])
 
 /** Why a message whose hook failed isn't sent, once the cache there was found cold; null when it can go. */
 function failedClosed(m: Outgoing) {
@@ -235,13 +236,12 @@ function failedClosed(m: Outgoing) {
 }
 
 /**
- * Decides about a message: `send` delivers it, without the agent's mark, and `refuse` answers the agent that it wasn't.
+ * Decides about a message: `send` delivers it, and `refuse` answers the agent that it wasn't.
  * It fails open until the cache there is found cold, and from then on closed (`failedClosed`): an error must not wake it.
  */
-async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, send: (text: string) => Promise<T>, isDelivered: (sent: T) => boolean, refuse: (reason: string) => T): Promise<T> {
-  const text = unmarked(m.text)
+async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, send: () => Promise<T>, isDelivered: (sent: T) => boolean, refuse: (reason: string) => T): Promise<T> {
   await syncSettings($)
-  if (sending().coldSend === 'send') return send(text)
+  if (sending().coldSend === 'send') return send()
   let r: Receiver | null = null
   let decision: Decision | null = null
   try {
@@ -249,10 +249,10 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
       r = await coldReceiver($, m.to, m.agentId !== undefined)
       if (!r) {
         judged.delete(keyOf(m))
-        return send(text)
+        return send()
       }
       judged.set(keyOf(m), r)
-      decision = await decide($, unmarked(m.shown), r, text !== m.text, m.agentId, signal)
+      decision = await decide($, m.shown, r, m.isMarked, m.agentId, signal)
     }
     if ('why' in decision) {
       await countDay($, { blocked: 1 })
@@ -265,7 +265,7 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
     rt.woken.set(id, await $.clock.now()) // before it goes: a file's own message, sent beneath it, is not asked about again
     let isSent = false
     try {
-      const sent = await send(text)
+      const sent = await send()
       isSent = isDelivered(sent)
       if (isSent && decision.how !== null) tell($, `sent to "${name}" on a cold cache${decision.how}: ${coldText(view)}, about ${tokens(size)} tokens cached again there`)
       return sent
@@ -277,28 +277,41 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
   }
 }
 
-/** What a SendFile call sends: its message, if it has one, and its files' names. */
-const fileOf = (e: { to: string; files: string[]; message?: string; agentId?: string }): Outgoing => {
-  const text = e.message ?? ''
-  return { to: e.to, text, shown: text || `files: ${e.files.map(f => f.split(/[\\/]/).at(-1)).join(', ')}`, agentId: e.agentId }
+/** A SendMessage's message. */
+const messageOf = (e: { to: string; text: string; agentId?: string }): Outgoing => {
+  const text = unmarked(e.text)
+  return { to: e.to, text, isMarked: text !== e.text, shown: text, agentId: e.agentId }
 }
+
+/** A SendFile's: the message with the files, if there is one, and the files' names. The mark can stand there alone. */
+const fileOf = (e: { to: string; files: string[]; message?: string; agentId?: string }): Outgoing => {
+  const said = e.message ?? ''
+  const text = said.trim() === MARK ? '' : unmarked(said)
+  return { isMarked: text !== said, to: e.to, text, shown: text || `files: ${e.files.map(f => f.split(/[\\/]/).at(-1)).join(', ')}`, agentId: e.agentId }
+}
+
+/** Whether a SendFile's answer says the files went. */
+const isTaken = (sent: { deny?: unknown; isError?: unknown; result?: unknown }) =>
+  !sent.deny && !sent.isError && !(isObject(sent.result) && sent.result.success === false)
 
 /** The cold guard for messages between sessions, on the side that sends. */
 export function coldSendHooks(on: On) {
   // an agent's message: the model's own, in a plugin's subagent too. A plugin's code answers for what it sends
   on('session.send', async ($, e, next) => {
     if (e.origin.kind !== 'model' && e.agentId === undefined) return next(e)
-    const m = { to: e.to, text: e.text, shown: e.text, agentId: e.agentId }
-    return guarded($, m, next.signal, text => next(text === e.text ? e : { ...e, text }), sent => sent.isDelivered, reason => ({ isDelivered: false, reason }))
+    const m = messageOf(e)
+    return guarded($, m, next.signal, () => next({ ...e, text: m.text }), sent => sent.isDelivered, reason => ({ isDelivered: false, reason }))
   }).catch((_$, e, next) => {
-    const reason = next.called ? null : failedClosed({ to: e.to, text: e.text, shown: e.text, agentId: e.agentId })
+    const reason = next.called ? null : failedClosed(messageOf(e))
     return reason === null ? next(e) : { isDelivered: false, reason }
   })
 
   // files, where Claude Code has the tool: they wake a session as a message does
-  on('tool.call', { tool: 'SendFile' }, async ($, e, next) =>
-    guarded($, fileOf(e), next.signal, text => next(text === (e.message ?? '') ? e : { ...e, message: text }), sent => !('deny' in sent && sent.deny) && !('isError' in sent && sent.isError), reason => ({ deny: reason })),
-  ).catch((_$, e, next) => {
+  on('tool.call', { tool: 'SendFile' }, async ($, e, next) => {
+    if (next.origin.plugin !== 'engine' && e.agentId === undefined) return next(e)
+    const m = fileOf(e)
+    return guarded($, m, next.signal, () => next(m.isMarked ? { ...e, message: m.text } : e), isTaken, reason => ({ deny: reason }))
+  }).catch((_$, e, next) => {
     const reason = next.called ? null : failedClosed(fileOf(e))
     return reason === null ? next(e) : { deny: reason }
   })

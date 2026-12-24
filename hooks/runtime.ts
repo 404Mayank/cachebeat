@@ -116,7 +116,7 @@ export type Runtime = {
   // messages between sessions (peers.ts, coldsend.ts)
   isUsageLate: boolean // just after /resume, Claude Code's figures are still the conversation left behind's
   peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
-  isTerminal: boolean // questions are drawn in the terminal, where a hook hears each as it shows
+  hasSurface: boolean // something here draws, so a question is heard as it shows; a run of the SDK's has nothing
   heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
   coldAsks: ColdAsk[] // the questions open about messages to cold sessions: Claude Code shows one at a time
   coldNo: Map<string, Refused> // the sessions the person chose not to send to, by id: until they write here again
@@ -147,7 +147,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
-  isUsageLate: false, peer: null, isTerminal: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
+  isUsageLate: false, peer: null, hasSurface: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()

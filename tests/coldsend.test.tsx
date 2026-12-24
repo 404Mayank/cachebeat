@@ -407,7 +407,7 @@ test('a question turned away before anyone saw it is no refusal: unsent this onc
   expect(asked).toHaveLength(2)
 })
 
-test("a dismissal in a host of Claude Code's SDK, which is not interactive but shows the question, is the person's no", async ($: Engine, on: On) => {
+test("a dismissal of a question that was drawn is the person's no, in a session that isn't interactive too", async ($: Engine, on: On) => {
   const { answers, went } = await peers($, on, { isStartLeft: true, settings: { coldSendUnanswered: 'send' } })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
   answers.push({ deny: 'skipped' })
@@ -415,14 +415,21 @@ test("a dismissal in a host of Claude Code's SDK, which is not interactive but s
   expect(went).toEqual([])
 })
 
-test('away from the terminal, where no hook may hear a question drawn, its wait begins as it is asked', async ($: Engine, on: On) => {
-  const { clock, nextQuestion } = await peers($, on, { isStartLeft: true, isUndrawn: true })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  const shown = nextQuestion()
-  const held = send($)
-  await shown
+test('with no surface to draw it, as in a host of the SDK, each question has its time from when it is asked, and one turned away is not the person\'s no', async ($: Engine, on: On) => {
+  const { clock, nextQuestion, answers, went, store } = await peers($, on, { isStartLeft: true, isUndrawn: true, settings: { coldSendUnanswered: 'decide' }, files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  answers.push({ deny: 'denied by a rule' })
+  expect((await send($)).reason).toContain("The user couldn't be asked about it. Don't resend it unless the user asks.") // and is not left to the agent
+  const first = nextQuestion()
+  const one = send($)
+  await first
+  const second = nextQuestion()
+  const two = send($, 'hi', { to: 'web' })
+  await second
   await clock.advance(2 * M)
-  expect((await held).reason).toBe(NO_ANSWER)
+  for (const r of [await one, await two]) expect(r.reason).toContain("didn't answer")
+  expect(went).toEqual([])
+  expect((store.get('session:s1') as { stats: Record<string, unknown> }).stats[dayKey(0)]).toMatchObject({ held: 1, blocked: 3 }) // the one that ran out
 })
 
 test('on a five-minute cache, the main conversation holds a message four minutes at the most', async ($: Engine, on: On) => {
@@ -477,6 +484,41 @@ test('files to a cold session are asked about as a message is, and stopped by ne
   expect(await file($, { message: `${MARK} the report` })).toBe(undefined)
   expect(files).toEqual(['the report'])
   expect(await send($)).toEqual({ isDelivered: true }) // woken by them
+})
+
+test('files with no message take the mark alone; ones that fail to go wake no one', async ($: Engine, on: On) => {
+  const took: unknown[] = []
+  const answersOf = [{ result: { success: false, message: 'no such file', files: [] } }, { result: 'failed', isError: true }, { result: { success: true, message: 'sent', files: [] } }]
+  on('tool.call', { tool: 'SendFile' }, (_$, e) => {
+    took.push(e.message)
+    return answersOf.shift() as never
+  })
+  await peers($, on, { settings: { coldSend: 'decide' } })
+  for (const _ of [1, 2, 3]) {
+    expect((await send($)).isDelivered).toBe(false) // cold there still
+    expect(await file($, { message: MARK })).toBe(undefined)
+  }
+  expect(took).toEqual(['', '', ''])
+  expect(await send($)).toEqual({ isDelivered: true })
+})
+
+test("the message Claude Code sends for a file's own is not asked about again", async ($: Engine, on: On) => {
+  on('tool.call', { tool: 'SendFile' }, async () => {
+    const { isDelivered } = await send($, 'with files', { agentId: 'a1' })
+    return { result: { success: isDelivered, message: '', files: [] } } as never
+  })
+  const { answers, asked, went } = await peers($, on)
+  answers.push(SEND)
+  await file($)
+  expect([asked.length, went.length]).toEqual([1, 1])
+})
+
+test("an error once the cache there is found cold stops a file too", async ($: Engine, on: On) => {
+  const took: unknown[] = []
+  on('tool.call', { tool: 'SendFile' }, (_$, e) => (took.push(e.files), { result: 'sent' }) as never)
+  await peers($, on, { agents: [{ id: 'a1', name: {} }] })
+  expect(await file($, { agentId: 'a1' })).toContain("The user couldn't be asked about it.")
+  expect(took).toEqual([])
 })
 
 // ---- the other choices

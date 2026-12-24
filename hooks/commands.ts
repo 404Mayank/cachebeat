@@ -220,7 +220,7 @@ export const HELP = [
   '  until 5pm           keep it warm until then (5pm, 5:30pm, 17:30)',
   '  now                 beat right away',
   '  guard on | off      the cold guard, for this session',
-  "  sending never       don't let agents here wake a cold session (or ask, always)",
+  "  sending never       agents here can't wake a cold session (or ask, always)",
   '  guard agents off    let other sessions wake this one while it is cold',
   '  global on | off     new sessions start on or off, in all folders',
   '  global 30           beat after 30 minutes idle, in all folders (or auto)',
