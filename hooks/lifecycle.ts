@@ -90,7 +90,7 @@ export function lifecycleHooks(on: On) {
     stopPaneTicker() // a pane left up by the module before a reload has no ticker of this load's
     // the band until it is drawn on a desktop, the pane's surface until it draws, the other sessions' days read afresh
     reset(ON_START)
-    rt.isInteractive = e.isInteractive
+    rt.hasSurface = e.surface !== null
     // documented as true on Claude Code's cloud machine, and never set locally
     rt.isCloud = (await $.env.get('CLAUDE_CODE_REMOTE')) === 'true'
     await load($)

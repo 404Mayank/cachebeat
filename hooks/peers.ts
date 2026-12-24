@@ -57,6 +57,15 @@ async function runningSessions($: EngineInterface): Promise<Running[] | null> {
     ? [{ id: f.sessionId, name: typeof f.name === 'string' ? f.name : '', address: typeof f.messagingSocketPath === 'string' ? f.messagingSocketPath : '', isIdle: f.status === 'idle' }] : []))
 }
 
+/** An address as its session's file has it: a message's envelope writes some characters (`+`, a space) as %xx. */
+export function plain(address: string) {
+  try {
+    return decodeURIComponent(address)
+  } catch {
+    return address
+  }
+}
+
 /**
  * A recipient as the SendMessage tool takes it: a session's name, in any case, perhaps with the ` [ref]` a listing gives
  * it, or its address (`uds:<socket>`, or the socket's path alone).
@@ -64,15 +73,22 @@ async function runningSessions($: EngineInterface): Promise<Running[] | null> {
 export function isTo(to: string, session: { name: string; address: string }) {
   const said = to.trim()
   const address = said.replace(/^uds:/, '')
-  if (address !== said || /^(?:\/|\\\\|[a-z]:\\)/i.test(said)) return session.address !== '' && session.address === address
-  const name = said.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase()
-  return name !== '' && session.name.trim().toLowerCase() === name
+  if (address !== said || /^(?:\/|\\\\|[a-z]:\\)/i.test(said)) return session.address !== '' && plain(session.address) === plain(address)
+  const name = session.name.trim().toLowerCase()
+  return name !== '' && (said.toLowerCase() === name || said.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase() === name)
 }
 
-/** The one running session `to` names; null when there is none, or more than one could be meant. */
+/** The running sessions `to` could mean: one by that very name before one that a listing's ref on it would leave. */
 const named = (sessions: Running[] | null, to: string) => {
   const found = sessions?.filter(s => isTo(to, s)) ?? []
-  return found.length === 1 ? found[0]! : null
+  const exact = found.filter(s => s.name.trim().toLowerCase() === to.trim().toLowerCase())
+  return exact.length ? exact : found
+}
+
+/** Has Claude Code list its sessions, which drops the files dead ones left. One that fails leaves the files' word. */
+async function freshSessions($: EngineInterface) {
+  await $.tool.call({ tool: 'ListAgents' }).catch(() => undefined)
+  return runningSessions($)
 }
 
 /** The address a message from another session says it came from, in the envelope Claude Code puts around it; and that session's name. */
@@ -95,7 +111,7 @@ export function coldView(kept: Kept, s: BeatSettings, isIdle: boolean, now: numb
   // the person's own switches there: one Claude made in that session (`set`) covers their typed messages alone
   const { coldGuard, coldGuardAgents } = { ...s, ...kept.mine }
   if (!coldGuard || !coldGuardAgents) return null
-  const lastWarm = peer.lastWarm === null ? warmedBehind : Math.max(peer.lastWarm, warmedBehind ?? -Infinity)
+  const lastWarm = kept.warm == null ? warmedBehind : Math.max(kept.warm, warmedBehind ?? -Infinity)
   const view = viewOf({
     lastWarm, ttl: peer.ttl, contextTokens: peer.tokens, isModelNew: peer.isModelNew,
     claudeCode: peer.expiresAt === null ? null : { isWarm: false, expiresAt: peer.expiresAt },
@@ -114,9 +130,12 @@ export type Receiver = { id: string; name: string; view: CacheView; tokens: numb
  */
 export async function coldReceiver($: EngineInterface, to: string, isSub: boolean): Promise<Receiver | null> {
   if (isSub && to.trim() === 'main') return null // a subagent's message to its own main conversation
-  let session = named(await runningSessions($), to)
-  if (!session || session.id === rt.conv) return null
-  if (session.address && rt.heardFrom.has(session.address)) return null // a reply: that session waits for it
+  let found = named(await runningSessions($), to)
+  // one killed and resumed has two files, the dead one's among them; two sessions of one name are no one's to guess
+  if (found.length > 1) found = named(await freshSessions($), to)
+  const [session] = found
+  if (!session || found.length > 1 || session.id === rt.conv) return null
+  if (session.address && rt.heardFrom.has(plain(session.address))) return null // a reply: that session waits for it
   const spelled = to.trim()
   if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
   const refused = rt.coldNo.get(session.id)
@@ -132,9 +151,7 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   for (const id of leftOf(kept.leftFrom)) behind = Math.max(behind ?? -Infinity, (await recordOf($, id))?.warm ?? -Infinity)
   const view = coldView(kept, await settingsIn($, kept.peer.root), session.isIdle, now, behind)
   if (!view) return null
-  // a killed session's file stays until Claude Code next lists its sessions, which drops it: gone then, the message goes
-  // and Claude Code says it can't be delivered. A listing that fails leaves the file's word
-  await $.tool.call({ tool: 'ListAgents' }).catch(() => undefined)
-  session = named(await runningSessions($), to)
-  return session && { id: session.id, name: session.name || spelled, view, tokens: view.contextTokens! }
+  // killed, its file is still there: gone once they are listed, the message goes and Claude Code says it can't be delivered
+  const [still] = named(await freshSessions($), to)
+  return still ? { id: still.id, name: still.name || spelled, view, tokens: view.contextTokens! } : null
 }

@@ -78,6 +78,16 @@ test('a moved conversation whose keep-alive time ran out comes back off, and say
   expect(forks).toEqual([])
 })
 
+test('what the person set for the conversation alone about cold sessions moves with it, from its record or, with none left, from what it carries', async ($: Engine, on: On) => {
+  await setup($, on, { ...MOVED, stored: { 'session:a': { ...RECORD_A, mine: { coldSend: 'never' } } } })
+  expect(await cmd($, 'sending')).toStartWith('Sending to a cold session: never send (this session)')
+})
+
+test('and with no record left, from what it carries', async ($: Engine, on: On) => {
+  await setup($, on, { ...MOVED, stored: {}, carried: carriedBy('a', { mine: { coldSend: 'never', coldGuardTokens: 5 } }) })
+  expect(await cmd($, 'sending')).toStartWith('Sending to a cold session: never send (this session)')
+})
+
 test('a moved conversation with no record left takes what the conversation carries, a pause included', async ($: Engine, on: On) => {
   const { clock, forks, logs } = await setup($, on, { ...MOVED, stored: {}, carried: carriedBy('a', { paused: 'the cache went cold' }) })
   expect((await stateNow($)).session).toMatchObject({ enabled: true, beats: 2, paused: 'the cache went cold' })

@@ -3,7 +3,7 @@
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Section } from '../types'
 import type { CacheView } from './cache'
-import { changed, DEFAULTS, fmt, PERSON_ONLY } from './settings'
+import { changed, DEFAULTS, droppable, fmt } from './settings'
 import { ratiosOf } from './prices'
 import { MIN, RESUMED, rt } from './runtime'
 import type { StatusFacts } from './status'
@@ -118,9 +118,6 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
     lastMessageMinutesAgo, coldGuardTokens: rt.cfg.coldGuardTokens, stopAtUsage: rt.cfg.stopAtUsage,
   }
 }
-
-/** This folder's own settings that a tool call may drop: the person's alone stay. */
-const droppable = (own: Partial<BeatSettings>) => (Object.keys(own) as (keyof BeatSettings)[]).filter(k => !(PERSON_ONLY as readonly string[]).includes(k))
 
 type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings> }
 

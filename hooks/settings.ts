@@ -485,6 +485,8 @@ export const rowOf = (key: keyof BeatSettings) => {
 
 /** The settings only the person changes: in the menu, or a `/cachebeat` they typed. `set` refuses them. */
 export const PERSON_ONLY: readonly PersonOnly[] = ['coldGuardAgents', 'coldSend', 'coldSendWait', 'coldSendUnanswered']
+/** A folder's own settings that anyone but the person may drop: the person's alone stay. */
+export const droppable = (own: Partial<BeatSettings>) => (Object.keys(own) as (keyof BeatSettings)[]).filter(k => !(PERSON_ONLY as readonly string[]).includes(k))
 const MINE: readonly (keyof Mine)[] = ['coldGuard', ...PERSON_ONLY]
 
 /** What the person set for one session alone, from a record or a transcript: those of its keys the menu would take. */
