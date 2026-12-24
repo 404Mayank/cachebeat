@@ -10,7 +10,7 @@ import { statsText } from './stats'
 import { label } from './tools'
 import { beatNow } from './beat'
 import { heardFromPerson } from './coldsend'
-import { changeSettings, SettingsError, setSettings, syncSettings } from './config'
+import { agentsAt, changeSettings, SettingsError, setSettings, syncSettings } from './config'
 import type { Target } from './config'
 import { openSettings } from './paneController'
 import { save, statsFacts } from './records'
@@ -104,7 +104,7 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined, 
     // run by anyone but the person, it leaves what is theirs alone to change
     const drop = droppable(rt.own)
     const isAll = isPerson || drop.length === Object.keys(rt.own).length
-    await changeSettings($, { drop: isAll ? 'all' : drop })
+    await changeSettings($, { drop: isAll ? 'all' : drop }, isPerson)
     return { text: `${where} follows all folders again${!isAll ? `, except ${listed(rt.own)}` : ''} · ${session()}` }
   }
   // the interval as the menu takes it: 1 to 55 minutes, a unit or none, or auto. Out of range it changes nothing and
@@ -121,9 +121,9 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined, 
   const patch: Partial<BeatSettings> = interval !== undefined ? { interval } : { defaultOn: word === 'on' }
   // the interval is a setting alone: it moves this session's beats if it beats, and turns nothing on
   if (word === 'off' || isMinutes) {
-    await setSettings($, patch, to)
+    await setSettings($, patch, to, isPerson)
     if (word === 'off' && rt.s.enabled) await stop($)
-  } else await turnOn($, () => setSettings($, patch, to))
+  } else await turnOn($, () => setSettings($, patch, to, isPerson))
   const key = isMinutes ? 'interval' : 'defaultOn'
   // what this folder sets for itself, that a change for all folders doesn't reach here
   const kept = to === 'global' && rt.own[key] !== undefined ? ` · this folder keeps ${shown(rowOf(key)!.row, rt.own[key]!, rt.cfg)}` : ''
@@ -177,8 +177,8 @@ async function guardCommand($: EngineInterface, words: string[], isPerson: boole
   }
   await syncSettings($)
   const from = rt.s.guard !== null ? 'this session' : rt.own.coldGuard !== undefined ? 'this folder' : 'all folders'
-  // another session goes by what the person set alone: a switch Claude made here covers what is typed
-  const agents = rt.s.mine.coldGuard ?? rt.cfg.coldGuard ? mineText('coldGuardAgents') : 'off, with Cold guard'
+  // another session goes by what the person set alone: a switch Claude made covers what is typed
+  const agents = rt.s.mine.coldGuard ?? agentsAt('folder').coldGuard ? mineText('coldGuardAgents') : 'off, with Cold guard'
   return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · agent messages ${agents} · ${usage}` }
 }
 

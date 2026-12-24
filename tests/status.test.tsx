@@ -106,7 +106,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
     cache: { state: 'unknown', ttl: '5m', lastReadMinutesAgo: null, leftMs: null, coldForMinutes: null, coldBecause: null, contextTokens: null, recacheInputTokens: null },
     session: {
       enabled: true, intervalMinutes: 4, intervalFrom: 'folder', keepAliveLeftMs: null, beats: 1, lastBeatReadTokens: 184_212, lastBeatWrittenTokens: 412,
-      nextBeat: 'after the next message', skipping: null, paused: null, coldGuard: false, coldGuardFrom: 'session', usageLimits: [],
+      nextBeat: 'after the next message', skipping: null, paused: null, coldGuard: false, coldGuardFrom: 'session', coldGuardAgentMessages: false, usageLimits: [],
     },
     lastMessageMinutesAgo: null, coldGuardTokens: 20_000, stopAtUsage: 90,
   }
@@ -134,7 +134,7 @@ test('Status rows for a cache never written, a beat or two, a session\'s own gua
 test('at 120 columns, the pane leaves a row 34 cells: the Beating row says on and the next beat within them, and a longer one cuts the interval last', () => {
   const cells = 48 - STATUS_LABEL // the pane's 48 columns at a 120-column terminal, less the label
   expect(cells).toBe(34)
-  const facts = { enabled: true, intervalMinutes: 50, intervalFrom: 'auto', keepAliveLeftMs: null, beats: 0, lastBeatReadTokens: null, lastBeatWrittenTokens: null, nextBeat: 'in 38m', skipping: null, paused: null, coldGuard: true, coldGuardFrom: 'settings', usageLimits: [] } as const
+  const facts = { enabled: true, intervalMinutes: 50, intervalFrom: 'auto', keepAliveLeftMs: null, beats: 0, lastBeatReadTokens: null, lastBeatWrittenTokens: null, nextBeat: 'in 38m', skipping: null, paused: null, coldGuard: true, coldGuardFrom: 'settings', coldGuardAgentMessages: true, usageLimits: [] } as const
   const row = (session: Partial<StatusFacts['session']>) => beatingRow({ ...facts, ...session })
   expect(row({ intervalMinutes: 4, nextBeat: 'in 4m' }).length).toBeLessThanOrEqual(cells)
   expect(row({ intervalMinutes: 4, nextBeat: 'in 4m', keepAliveLeftMs: 10 * M }).slice(0, cells)).toStartWith('on · next in 4m · 10m left · every') // as in the live check

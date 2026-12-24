@@ -28,6 +28,7 @@ export type StatusFacts = {
     paused: string | null
     coldGuard: boolean
     coldGuardFrom: string
+    coldGuardAgentMessages: boolean
     usageLimits: readonly { kind: string; percentUsed: number }[]
   }
   lastMessageMinutesAgo: number | null
@@ -77,9 +78,9 @@ function sessionRow(s: StatusFacts['session']) {
 }
 
 function guardRow(f: StatusFacts) {
-  const { coldGuard, coldGuardFrom } = f.session
+  const { coldGuard, coldGuardFrom, coldGuardAgentMessages } = f.session
   const own = coldGuardFrom === 'session' ? ' · this session' : ''
-  return coldGuard ? `on${own} · asks from ${tokens(f.coldGuardTokens)} tokens` : `off${own}`
+  return coldGuard ? `on${own} · asks from ${tokens(f.coldGuardTokens)} tokens` : `off${coldGuardAgentMessages ? ' for your messages' : ''}${own}`
 }
 
 /** Where beats end on usage: they stop at a cutoff under 100%, and wait once a limit is used up, whatever the cutoff. Short: a narrow pane cuts a row's end. */

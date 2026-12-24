@@ -3,14 +3,14 @@
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Section } from '../types'
 import type { CacheView } from './cache'
-import { changed, DEFAULTS, droppable, fmt } from './settings'
+import { AGENT_KEYS, changed, DEFAULTS, droppable, fmt } from './settings'
 import { ratiosOf } from './prices'
 import { MIN, RESUMED, rt } from './runtime'
 import type { StatusFacts } from './status'
 import { sumOf } from './stats'
 import { parseOnly, parseSet } from './tools'
 import type { SetChange } from './tools'
-import { changeSettings, SettingsError, syncSettings } from './config'
+import { agentsAt, changeSettings, isAgentGuarded, SettingsError, syncSettings } from './config'
 import { schedule } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, PAUSED_WITH, untilNext } from './text'
 import { idle, readTtl } from './ttl'
@@ -37,7 +37,7 @@ async function sessionOf($: EngineInterface, now: number) {
     beats: rt.s.beats, lastBeatReadTokens: rt.s.lastRead, lastBeatWrittenTokens: rt.s.lastWrote, nextBeat, skipping: rt.s.small,
     paused: rt.isCloud && rt.s.paused === RESUMED ? PAUSED_WITH : rt.s.paused,
     coldGuard: rt.s.guard ?? rt.cfg.coldGuard, coldGuardFrom: rt.s.guard === null ? 'settings' : 'session',
-    coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
+    coldGuardAgentMessages: isAgentGuarded(), coldGuardAsked: mine.held, coldSends: mine.cold, coldSendTokens: mine.coldTokens,
   }
 }
 
@@ -119,6 +119,9 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   }
 }
 
+/** `set`'s word where Claude loosens the guard: agents' messages keep to what the person set. */
+const AGENTS_STAY = "This covers the messages the user types. Other sessions' agents' messages are still checked as the user had it, and only the user can change that: agent messages in /cachebeat settings › Limits, or /cachebeat guard agents off for one session."
+
 type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings> }
 
 /**
@@ -143,7 +146,12 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange) 
   await readTtl($) // the interval it answers is what `auto` comes to
   // saved for all folders, and not what this folder follows: it has its own, whether the call changed the saved value or not
   const shadowed = Object.keys(change.patch).filter(k => k in rt.own)
-  return { changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed }
+  // the call loosened the guard: what that doesn't reach, for Claude to say
+  const isLooserHere = change.coldGuard === false || AGENT_KEYS.some(k => (k in change.patch || k in (change.folder?.own ?? {}) || drop.includes(k)) && agentsAt('folder')[k] !== rt.cfg[k])
+  const all = agentsAt('global')
+  const isLooserElsewhere = rt.global.coldGuardAgents && all.coldGuard && AGENT_KEYS.some(k => k in change.patch && all[k] !== rt.global[k])
+  const note = (isLooserHere && isAgentGuarded()) || isLooserElsewhere ? { note: AGENTS_STAY } : {}
+  return { changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed, ...note }
 }
 
 const json = (x: unknown) => JSON.stringify(x)
@@ -173,7 +181,7 @@ export function toolHooks(on: On) {
         await changeSettings($, {
           global: hasPatch ? change.patch : undefined,
           own: change.folder?.own, drop: change.folder === null ? droppable(rt.own) : change.folder?.drop,
-        })
+        }, false)
       } catch (err) {
         // said to the person already; Claude is told what was saved, and that nothing of this session changed
         if (!(err instanceof SettingsError)) throw err

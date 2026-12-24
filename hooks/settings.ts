@@ -381,7 +381,7 @@ export const TABS: readonly Tab[] = [
       },
       {
         key: 'coldGuardAgents', label: '  agent messages', name: 'Cold guard for agent messages', values: [true, false], show: s => s.coldGuard, fmt: onOff,
-        help: "Whether messages from other sessions' agents into this one are checked while its cache is cold. Off, they just go; your own messages are still asked about.",
+        help: "Whether messages from other sessions' agents into this one are checked while its cache is cold. Off, they just go; your own are still asked about. Only you can turn this off: Claude turning Cold guard off doesn't.",
       },
       {
         key: 'coldSend', label: 'Sending to a cold session', values: ['ask', 'decide', 'never', 'send'], fmt: v => COLD_SEND[v as BeatSettings['coldSend']],
@@ -488,6 +488,24 @@ export const PERSON_ONLY: readonly PersonOnly[] = ['coldGuardAgents', 'coldSend'
 /** A folder's own settings that anyone but the person may drop: the person's alone stay. */
 export const droppable = (own: Partial<BeatSettings>) => (Object.keys(own) as (keyof BeatSettings)[]).filter(k => !(PERSON_ONLY as readonly string[]).includes(k))
 const MINE: readonly (keyof Mine)[] = ['coldGuard', ...PERSON_ONLY]
+
+/** The settings Claude may change that also decide which agents' messages other sessions check before waking a cold session. */
+export const AGENT_KEYS = ['coldGuard', 'coldGuardTokens', 'coldGuardModel'] as const
+export type AgentGuard = Pick<BeatSettings, (typeof AGENT_KEYS)[number]>
+/** What the person had where Claude changed one of those: for all folders, and in a folder, null where it had none of its own. */
+export type Theirs = { all: Partial<AgentGuard>; folder: { [K in keyof AgentGuard]?: AgentGuard[K] | null } }
+
+/** Those settings as agents' messages are checked by: the stricter of what the person had and what stands now, so a change Claude made can only tighten them. */
+export function agentGuard(global: BeatSettings, own: Partial<BeatSettings>, theirs: Theirs): AgentGuard {
+  const now = { ...global, ...own }
+  const before = { ...global, ...theirs.all }
+  const had = <K extends keyof AgentGuard>(k: K) => ((k in theirs.folder ? theirs.folder[k] : own[k]) ?? before[k]) as AgentGuard[K]
+  return {
+    coldGuard: now.coldGuard || had('coldGuard'),
+    coldGuardTokens: Math.min(now.coldGuardTokens, had('coldGuardTokens')),
+    coldGuardModel: now.coldGuardModel || had('coldGuardModel'),
+  }
+}
 
 /** What the person set for one session alone, from a record or a transcript: those of its keys the menu would take. */
 export function mineOf(stored: unknown): Mine {

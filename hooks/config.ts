@@ -3,8 +3,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface } from 'claude-code'
 import type { BeatSettings, Folder } from '../types'
-import { DEFAULTS, changed, isObject, normalize, normalizeOwn, rowOf } from './settings'
-import type { Value } from './settings'
+import { AGENT_KEYS, DEFAULTS, accept, agentGuard, changed, isObject, normalize, normalizeOwn, rowOf } from './settings'
+import type { Theirs, Value } from './settings'
 import { rt } from './runtime'
 import type { Runtime } from './runtime'
 import { fault } from './alerts'
@@ -85,25 +85,73 @@ export type Target = 'global' | 'folder'
 /** The settings as they apply here: this folder's own over those for all folders. */
 const merged = (): BeatSettings => ({ ...rt.global, ...rt.own })
 
-/** The settings for all folders and the ones `root` has of its own, as the store has them now. */
+/** The settings for all folders and the ones `root` has of its own, as the store has them now, with what the person had where Claude changed one. */
 async function storedFor($: EngineInterface, root: string) {
   const global = normalize(await $.store.get('settings'))
   const folders = await $.store.get('folders')
-  return { global, own: normalizeOwn(isObject(folders) ? folders[root] : undefined) }
+  return { global, own: normalizeOwn(isObject(folders) ? folders[root] : undefined), theirs: theirsIn(await $.store.get(THEIRS), root) }
 }
 
-/** The settings as they apply in `root`: what a session there goes by at its next message. */
-export async function settingsIn($: EngineInterface, root: string): Promise<BeatSettings> {
-  const { global, own } = await storedFor($, root)
-  return { ...global, ...own }
+/** The settings as they apply in `root` to a message from another session's agent, which Claude's changes can't let through. */
+export async function agentSettingsIn($: EngineInterface, root: string): Promise<BeatSettings> {
+  const { global, own, theirs } = await storedFor($, root)
+  return { ...global, ...own, ...agentGuard(global, own, theirs) }
 }
+
+/**
+ * The store key of the person's own values of `AGENT_KEYS`, kept where Claude changed one: `{ all, folders: { path } }`,
+ * null in a folder that had none of its own.
+ */
+const THEIRS = 'guardTheirs'
+
+function theirsIn(stored: unknown, root: string): Theirs {
+  const read = (from: unknown) => Object.fromEntries(AGENT_KEYS.flatMap(k => {
+    const v = isObject(from) ? from[k] : undefined
+    const value = v === null ? null : accept(k, v)
+    return value === undefined ? [] : [[k, value]]
+  }))
+  const at = isObject(stored) ? stored : {}
+  return { all: read(at.all), folder: read(isObject(at.folders) ? at.folders[root] : undefined) } as Theirs
+}
+
+/** The guard's keys a change sets or drops, for all folders and for this one. */
+function guardKeysOf(change: Change) {
+  const own = change.drop === 'all' ? AGENT_KEYS : AGENT_KEYS.filter(k => k in (change.own ?? {}) || change.drop?.includes(k))
+  return { all: AGENT_KEYS.filter(k => k in (change.global ?? {})), folder: own }
+}
+
+/** Keeps the person's values of what Claude is about to change (one kept already is theirs, not Claude's last), or lets go of them at a change of the person's own. */
+async function keepTheirs($: EngineInterface, change: Change, isPerson: boolean) {
+  const keys = guardKeysOf(change)
+  if (!keys.all.length && !keys.folder.length) return
+  const { root, global, own } = rt
+  if (isPerson) {
+    const held = theirsIn(await $.store.get(THEIRS), root)
+    if (!keys.all.some(k => k in held.all) && !keys.folder.some(k => k in held.folder)) return
+  }
+  const written = await patchKey($, THEIRS, stored => {
+    const held = theirsIn(stored, root)
+    const all = isPerson ? without(held.all, keys.all) : { ...Object.fromEntries(keys.all.map(k => [k, global[k]])), ...held.all }
+    const folder = isPerson ? without(held.folder, keys.folder) : { ...Object.fromEntries(keys.folder.map(k => [k, own[k] ?? null])), ...held.folder }
+    const { [root]: _, ...folders } = isObject(stored) && isObject(stored.folders) ? stored.folders : {}
+    return { all, folders: Object.keys(folder).length ? { ...folders, [root]: folder } : folders }
+  })
+  rt.theirs = theirsIn(written, root)
+}
+
+/** The guard's settings as other sessions' agents' messages go by them, in this folder or in one with none of its own; a session's own switches aside. */
+export const agentsAt = (at: Target) => (at === 'folder' ? agentGuard(rt.global, rt.own, rt.theirs) : agentGuard(rt.global, {}, { all: rt.theirs.all, folder: {} }))
+
+/** Whether an agent's message to this session is checked while its cache is cold. */
+export const isAgentGuarded = () => (rt.s.mine.coldGuard ?? agentsAt('folder').coldGuard) && { ...rt.cfg, ...rt.s.mine }.coldGuardAgents
 
 /** This session's folder, the settings for all folders and the folder's own, from the store: another session may have changed them. */
 export async function load($: EngineInterface) {
   rt.root = await $.session.root()
-  const { global, own } = await storedFor($, rt.root)
+  const { global, own, theirs } = await storedFor($, rt.root)
   rt.global = global
   rt.own = own
+  rt.theirs = theirs
   rt.cfg = merged()
 }
 
@@ -116,8 +164,8 @@ export async function publish($: EngineInterface) {
 }
 
 /** `settings` without `keys`: those follow all folders again. */
-const without = (settings: Partial<BeatSettings>, keys: readonly string[]) =>
-  Object.fromEntries(Object.entries(settings).filter(([k]) => !keys.includes(k))) as Partial<BeatSettings>
+const without = <T extends object>(settings: T, keys: readonly string[]) =>
+  Object.fromEntries(Object.entries(settings).filter(([k]) => !keys.includes(k))) as Partial<T>
 
 /** A change to the saved settings: some for all folders, and some of this folder's own set or dropped ('all', every one). */
 type Change = { global?: Partial<BeatSettings>; own?: Partial<BeatSettings>; drop?: readonly string[] | 'all' }
@@ -126,14 +174,17 @@ type Change = { global?: Partial<BeatSettings>; own?: Partial<BeatSettings>; dro
  * Saves a change, read against the store as it is now (another session may have changed it), then draws and schedules by
  * it. Each key is written compare-and-set with only what this change touched (patch semantics). A write the store
  * refuses leaves the settings as the store has them, says so in one line (`fault`), and rejects with a `SettingsError`.
+ * One that isn't the person's (`isPerson`) never loosens the guard on agents' messages: what the person had is kept first.
  */
-export async function changeSettings($: EngineInterface, change: Change) {
+export async function changeSettings($: EngineInterface, change: Change, isPerson: boolean) {
   const set = { ...change.global, ...change.own }
   let failing = change // what the write in hand carries: the whole change until a part of it is saved
   let saved = ''
+  let isLast = false
   try {
     await keepCustoms($, set)
     await load($)
+    if (!isPerson) await keepTheirs($, change, false)
     if (change.global) {
       const global = change.global
       rt.global = normalize(await patchKey($, 'settings', stored => changed({ ...normalize(stored), ...global })))
@@ -151,11 +202,13 @@ export async function changeSettings($: EngineInterface, change: Change) {
       })
       rt.own = normalizeOwn((folders as Record<string, unknown>)[root])
     }
+    isLast = true
+    if (isPerson) await keepTheirs($, change, true) // after the change: were it lost, Claude's value would pass for theirs
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
     // after the settings for all folders were saved, what failed is the folder's own part
     const own = whatOf(failing)
-    const what = failing === change || own.startsWith("this folder's") ? own : `this folder's ${own}`
+    const what = isLast ? `${rowOf('coldGuardAgents')!.row.name}, though the rest is saved` : failing === change || own.startsWith("this folder's") ? own : `this folder's ${own}`
     const failed = new SettingsError(what, reason, saved)
     try {
       await load($) // what the store has: the part of the change written, or none
@@ -172,8 +225,8 @@ export async function changeSettings($: EngineInterface, change: Change) {
   else await refreshLine($)
 }
 
-export function setSettings($: EngineInterface, patch: Partial<BeatSettings>, to: Target) {
-  return changeSettings($, to === 'folder' ? { own: patch } : { global: patch })
+export function setSettings($: EngineInterface, patch: Partial<BeatSettings>, to: Target, isPerson: boolean) {
+  return changeSettings($, to === 'folder' ? { own: patch } : { global: patch }, isPerson)
 }
 
 /**
@@ -182,11 +235,11 @@ export function setSettings($: EngineInterface, patch: Partial<BeatSettings>, to
  * if its interval changed.
  */
 export async function syncSettings($: EngineInterface) {
-  const before = JSON.stringify([rt.global, rt.root, rt.own])
+  const before = JSON.stringify([rt.global, rt.root, rt.own, rt.theirs])
   const was = idle()
   await load($)
   const drawn = JSON.stringify([await read($, settingsAtom), await read($, folderAtom)])
-  if (JSON.stringify([rt.global, rt.root, rt.own]) === before && drawn === JSON.stringify([rt.cfg, { root: rt.root, own: rt.own }])) return
+  if (JSON.stringify([rt.global, rt.root, rt.own, rt.theirs]) === before && drawn === JSON.stringify([rt.cfg, { root: rt.root, own: rt.own }])) return
   await publish($)
   restartClocks($)
   if (idle() !== was && rt.s.enabled && !rt.stepping && !rt.beating) await schedule($)
