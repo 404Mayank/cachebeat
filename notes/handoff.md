@@ -1,4 +1,4 @@
-# Handoff: 0.12.4 shipped (2026-12-23)
+# Handoff: 0.12.5 shipped (2026-12-24)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -7,6 +7,18 @@
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.12.5 shipped (2026-12-24): two bugs from the live test of 0.12.4
+
+- **Released:** [PR #24](https://github.com/404Mayank/cachebeat/pull/24), `main` fast-forwarded to `4a3f5b5`, CI tagged `cachebeat--v0.12.5` (606 tests on 2.1.357 and latest). Built on `dev-0.12.5`; `dev` fast-forwarded to it, then `main` merged in. Release notes are CI's generated ones. Floor unchanged (2.1.357).
+- **What:** a used-up limit whose reset comes back a few seconds later across a minute is the same limit (`isSameLimit`, 60 s), and is said again in a new conversation; a beat answered after its next came due holds the next to an interval after the answer (`lateAnswerAt`), capped so a retry fits before the cache's end counted from the send; a 429, 529, server error or 5xx back after more than a minute waits at once ("after more than a minute of tries"). Live findings in [mods-gotchas.md](mods-gotchas.md), "Usage limits".
+- **Checked:** the suite (each fix mutation-checked), `tsc`, `validate --strict` on the release files, and live in tmux against a local stand-in API, run three times (on the dev branch, after the review fixes, on the release commit). The tests now run in the cloud session with `env -i` and an isolated `CLAUDE_CONFIG_DIR`. Four Opus review rounds; two designs for the double beat were dropped (the notes say why).
+- **Open, for the user:**
+  - After a slow failure on a one-hour cache, beats wait with most of the hour left; one deferred retry of ours before the lapse would usually save the cache.
+  - A beat answered just before its next is due (59 s at a 1m interval) still brings that one a second later.
+  - The "N times in a row" line names only the last failure when failures mix (pre-existing).
+  - While Claude Code holds a fork for minutes, the turn line and Status say "next beat due now" (pre-existing; a "beat on its way" state would fix it).
+  - A single slow failure that Claude Code never retried also waits at once; it can't be told apart.
 
 ## 0.12.4 shipped (2026-12-23): the review of 0.12.3
 
