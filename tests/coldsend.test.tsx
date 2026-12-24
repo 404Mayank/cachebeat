@@ -877,6 +877,8 @@ for (const [name, world, changes] of [
   ['for the session', {}, [{ session: { coldGuard: false } }]],
   ['everywhere at once', {}, [{ session: { coldGuard: false }, settings: { coldGuard: false }, folder: { coldGuard: false } }]],
   ['twice, on in between', {}, [{ settings: { coldGuard: false } }, { settings: { coldGuard: true } }, { settings: { coldGuard: false } }]],
+  ['twice for all folders', {}, [{ settings: { coldGuard: false } }, { settings: { coldGuard: false } }]],
+  ['twice for this folder', {}, [{ folder: { coldGuard: false } }, { folder: { coldGuard: false } }]],
   ["this folder's own dropped", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, [{ folder: { coldGuard: null } }]],
   ["all of this folder's own dropped", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, [{ folder: null }]],
   ["this folder's own dropped by its command", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, ['local reset']],
@@ -1156,6 +1158,8 @@ test("no command an agent runs loosens the guard, nor a subagent's set", async (
   for (const args of ['sending always', 'sending wait 10m', 'sending unanswered send', 'sending reset', 'guard agents off', 'guard agents reset']) expect((await byClaude($, args)).text).toContain('as a command only the user changes this')
   expect((await byClaude($, 'local reset')).text).toContain('except Sending to a cold session never send, Cold guard for chats from 10k')
   expect(store.get('folders')).toEqual({ [HOME]: { coldSend: 'never', coldGuardTokens: 10_000 } })
+  await cmd($, 'local reset') // typed, it drops them all
+  expect(store.get('folders')).toEqual({})
   expect(asked).toEqual([])
   expect((await $.tool.call({ tool: 'mcp__cachebeat__set', agentId: 'a1', ...LOOSEN } as never) as { deny?: string }).deny).toBe('Only the main conversation changes cachebeat.')
 })
