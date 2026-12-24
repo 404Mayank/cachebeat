@@ -379,7 +379,7 @@ export const props = (x: unknown) => (x as { properties: Record<string, unknown>
 export const toolRow = (component: 'ToolUse' | 'ToolResult', tool: string, input: unknown) => ({
   plugin: 'cachebeat', surface: 'terminal', component, requestId: 'u1',
   props: component === 'ToolUse'
-    ? { tool_use_id: 'u1', tool, input, isRunning: false, isErrored: false, isInterrupted: false }
+    ? { tool_use_id: 'u1', tool, input, isRunning: false, isErrored: false, isInterrupted: false, output: '{}' }
     : { tool_use_id: 'u1', tool, output: '{}', isErrored: false },
 }) as never
 

@@ -5,8 +5,9 @@
 // agent reads as its SendMessage result.
 import type { EngineInterface, On } from 'claude-code'
 import { floored, fmt, isObject, tokens } from './settings'
-import { LEFT_BEHIND, MIN, rt } from './runtime'
-import type { ColdAsk } from './runtime'
+import { MIN, rt } from './runtime'
+import { HELD_5M, holdQuestion, passOn } from './asks'
+import type { Came } from './asks'
 import { tell } from './alerts'
 import { syncSettings } from './config'
 import { coldReceiver } from './peers'
@@ -23,21 +24,11 @@ export const SEND_ALL = 'Send all this turn'
 export const DONT = "Don't send"
 export const DONT_ALL = "Don't send any this turn"
 
-// why this module closed its own question: the ask's rejection carries it, so none is taken for the person's Esc
-const TIMED_OUT = 'unanswered: cachebeat closed the question'
-const NOT_SEEN = 'never shown: cachebeat closed the question'
-const SETTLED = 'answered by an earlier question: cachebeat closed this one'
-
-/** The longest a question stays on show on a five-minute cache: the agent's own cache ages while it waits for the answer. */
-const HELD_5M = 4 * MIN
-/** How long a question may stand unseen behind another dialog before the message is given up. */
-const UNSEEN = 10 * MIN
-
 /** How much of a message the question shows. */
 const SHOWN = 80
 
 /** `text` on one line, cut to `max` characters. */
-const oneLine = (text: string, max: number) => {
+export const oneLine = (text: string, max: number) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`
 }
@@ -99,6 +90,8 @@ export const sending = () => {
 export function heardFromPerson() {
   rt.coldNo.clear()
   rt.isColdUnanswered = false
+  rt.loosenNo.clear()
+  rt.isLoosenUnanswered = false
   if (rt.coldTurn === 'drop') rt.coldTurn = null
 }
 
@@ -120,80 +113,47 @@ async function nameOf($: EngineInterface, agentId: string | undefined) {
 }
 
 /** What came of a question: `refused` where it was not to send any this turn; `answered` where their answer is kept, and read through `settled`; `again` when an earlier question's answer covers this one, or woke the session. */
-type Came = 'once' | 'refused' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
+type Outcome = 'once' | 'refused' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
 
 /** Whether an earlier answer, or silence, or a message delivered since, leaves nothing to ask about the session `id`. */
 const isOvertaken = (id: string) => rt.isColdUnanswered || settled(id) !== undefined || rt.woken.has(id)
 
-/** Asks the person about a message, held meanwhile. The question's wait runs from when it is drawn (`arm`, guard.ts). */
-async function askPerson($: EngineInterface, text: string, r: Receiver, agentId: string | undefined, signal: AbortSignal): Promise<Came> {
+/** Asks the person about a message, held meanwhile. */
+async function askPerson($: EngineInterface, text: string, r: Receiver, agentId: string | undefined, signal: AbortSignal): Promise<Outcome> {
   const { coldSendWait, coldSendUnanswered } = sending()
   // a subagent's cache lives five minutes, whatever the main conversation's does
   const isShort = agentId !== undefined || (rt.isTtlKnown && rt.ttl === '5m')
   const wait = isShort ? Math.min(coldSendWait * MIN, HELD_5M) : coldSendWait * MIN
   const from = await nameOf($, agentId)
   if (isOvertaken(r.id)) return 'again'
-  let timer: { cancel: () => void }
-  const begin = () => {
-    timer.cancel()
-    timer = $.clock.after(wait, () => open.close?.(TIMED_OUT))
+  const came = await holdQuestion($, question(from, text, r, wait, coldSendUnanswered), { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' }, wait, r.id, signal)
+  const outcome = outcomeOf(came, r)
+  if (came.isShown) {
+    await countDay($, { held: 1 })
+    await save($)
   }
-  const open: ColdAsk = {
-    text: question(from, text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id, isShown: false,
-    arm: () => {
-      if (open.isShown) return
-      open.isShown = true
-      begin()
-    },
-  }
-  // behind another of these questions its turn comes, as that one has a wait of its own
-  const giveUp = () => {
-    if (rt.coldAsks.some(ask => ask.isShown)) timer = $.clock.after(UNSEEN, giveUp)
-    else open.close?.(NOT_SEEN)
-  }
-  timer = $.clock.after(UNSEEN, giveUp)
-  rt.coldAsks.push(open)
-  if (!rt.hasSurface) begin() // nothing here draws it: a host of the SDK shows it its own way, if at all
-  try {
-    const answer = await $.ui.ask(open.text, { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' })
-    open.isShown = true
-    if (signal.aborted) return 'left'
-    // a background subagent's question can be answered with no turn running, when "this turn" is this message alone
-    if (answer === SEND || (answer === SEND_ALL && !rt.busy)) return 'once'
-    if (answer === DONT_ALL && rt.busy) {
-      rt.coldTurn = 'drop'
-      return 'refused'
-    }
-    if (answer === SEND_ALL) rt.coldTurn = 'send'
-    else rt.coldNo.set(r.id, { note: answer === DONT || answer === DONT_ALL ? '' : answer.trim(), r }) // or words typed under the dialog's own last row
-    return 'answered'
-  } catch (err) {
-    const why = String(err)
-    if (why.includes(SETTLED)) return 'again'
-    if (why.includes(LEFT_BEHIND) || signal.aborted) return 'left'
-    if (why.includes(NOT_SEEN)) return 'unseen'
-    if (why.includes(TIMED_OUT) || open.afkMs !== null) {
-      rt.isColdUnanswered = open.isShown = true
-      return 'unanswered'
-    }
-    if (open.close === null) return 'nobody' // no dialog came up: `claude -p` has none
-    if (!open.isShown) return 'unseen' // turned away before anyone saw it, by a rule or another plugin
-    rt.coldNo.set(r.id, { note: '', r }) // Esc
-    return 'answered'
-  } finally {
-    timer.cancel()
-    rt.coldAsks = rt.coldAsks.filter(ask => ask !== open)
-    if (open.isShown) {
-      await countDay($, { held: 1 })
-      await save($)
-    }
-  }
+  return outcome
 }
 
-/** After a question closed: those behind it that its answer covers close too, and a typed message's behind them all begins its wait. */
-function passOn() {
-  for (const ask of rt.coldAsks) if (isOvertaken(ask.to)) ask.close?.(SETTLED)
-  if (!rt.coldAsks.length) rt.asking?.arm()
+/** What a question's answer, or its lack, settles, kept at once: the questions behind it go by it. */
+function outcomeOf(came: Came, r: Receiver): Outcome {
+  if ('none' in came) {
+    if (came.none === 'settled') return 'again'
+    if (came.none === 'unanswered') rt.isColdUnanswered = true
+    if (came.none !== 'esc') return came.none
+    rt.coldNo.set(r.id, { note: '', r })
+    return 'answered'
+  }
+  const { answer } = came
+  // a background subagent's question can be answered with no turn running, when "this turn" is this message alone
+  if (answer === SEND || (answer === SEND_ALL && !rt.busy)) return 'once'
+  if (answer === DONT_ALL && rt.busy) {
+    rt.coldTurn = 'drop'
+    return 'refused'
+  }
+  if (answer === SEND_ALL) rt.coldTurn = 'send'
+  else rt.coldNo.set(r.id, { note: answer === DONT || answer === DONT_ALL ? '' : answer.trim(), r }) // or words typed under the dialog's own last row
+  return 'answered'
 }
 
 /** A message to a cold session goes, `how` saying it wasn't the person who sent it on (null when it was), or doesn't, and why. */
@@ -201,9 +161,10 @@ type Decision = { how: string | null } | { why: Why }
 
 /** What becomes of a message to the cold session `r`, by the settings and the person's answers; null to judge it again. `isMarked`: resent with `[send cold]`. */
 async function decide($: EngineInterface, text: string, r: Receiver, isMarked: boolean, agentId: string | undefined, signal: AbortSignal): Promise<Decision | null> {
+  const { coldSend, coldSendUnanswered } = sending()
+  if (coldSend === 'send') return { how: ', with always send' }
   const before = settled(r.id)
   if (before) return before
-  const { coldSend, coldSendUnanswered } = sending()
   const byAgent = { how: ', as the agent decided' }
   if (coldSend === 'never') return { why: { is: 'never' } }
   if (coldSend === 'decide') return isMarked ? byAgent : { why: { is: 'decide' } }
@@ -238,15 +199,20 @@ function failedClosed(m: Outgoing) {
 /**
  * Decides about a message: `send` delivers it, and `refuse` answers the agent that it wasn't.
  * It fails open until the cache there is found cold, and from then on closed (`failedClosed`): an error must not wake it.
+ * Under always send it is looked up only to say what sending cost, and nothing holds the message.
  */
 async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, send: () => Promise<T>, isDelivered: (sent: T) => boolean, refuse: (reason: string) => T): Promise<T> {
   await syncSettings($)
-  if (sending().coldSend === 'send') return send()
+  const isAlways = () => sending().coldSend === 'send'
+  if (isAlways()) rt.coldNo.clear() // the later word
   let r: Receiver | null = null
   let decision: Decision | null = null
   try {
     while (!decision) {
-      r = await coldReceiver($, m.to, m.agentId !== undefined)
+      r = await coldReceiver($, m.to, m.agentId !== undefined).catch(err => {
+        if (isAlways()) return null
+        throw err
+      })
       if (!r) {
         judged.delete(keyOf(m))
         return send()
@@ -273,7 +239,7 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
       if (!isSent) rt.woken.delete(id)
     }
   } finally {
-    passOn()
+    passOn(ask => ask.to !== null && isOvertaken(ask.to))
   }
 }
 

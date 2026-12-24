@@ -3,20 +3,21 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 import type { BeatSettings, Mine } from '../types'
 import { cut } from './pane'
-import { accept, AUTO, droppable, floored, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
+import { accept, AUTO, floored, fmt, parseDuration, parseMinutes, rowOf, shown } from './settings'
 import type { Value } from './settings'
 import { MIN, RESUMED, rt } from './runtime'
 import { statsText } from './stats'
 import { label } from './tools'
 import { beatNow } from './beat'
 import { heardFromPerson } from './coldsend'
-import { agentsAt, changeSettings, SettingsError, setSettings, syncSettings } from './config'
+import { agentsAt, changeSettings, setMine, SettingsError, setSettings, syncSettings } from './config'
 import type { Target } from './config'
 import { openSettings } from './paneController'
 import { save, statsFacts } from './records'
 import { schedule, stop } from './scheduler'
 import { clockText, firstOrNext, intervalFrom, keepLeft, nextClock, parseClock, PATH, PAUSED_WITH, untilNext } from './text'
 import { idle, lifetime, readTtl } from './ttl'
+import { itemsOf, layers, looserOf } from './loosen'
 import { cacheNow, coldText } from './warmth'
 
 // the drawn state this module reads or writes: an atom is declared where it is used (see runtime.ts)
@@ -101,9 +102,11 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined, 
   const session = () => `this session: ${rt.s.enabled ? `on, ${every()}` : 'off'}`
   const usage = to === 'global' ? 'usage: /cachebeat global on|off|<minutes>|auto' : 'usage: /cachebeat local on|off|<minutes>|auto|reset'
   if (to === 'folder' && word === 'reset') {
-    // run by anyone but the person, it leaves what is theirs alone to change
-    const drop = droppable(rt.own)
-    const isAll = isPerson || drop.length === Object.keys(rt.own).length
+    // run by anyone but the person, it keeps what would loosen the guard on agents' messages: `set` asks them
+    const all = Object.keys(rt.own) as (keyof BeatSettings)[]
+    const kept = isPerson ? [] : looserOf(await layers($), itemsOf({ patch: {}, folder: { own: {}, drop: all } })).map(i => i.key as string)
+    const drop = all.filter(k => !kept.includes(k))
+    const isAll = !kept.length
     await changeSettings($, { drop: isAll ? 'all' : drop }, isPerson)
     return { text: `${where} follows all folders again${!isAll ? `, except ${listed(rt.own)}` : ''} · ${session()}` }
   }
@@ -135,20 +138,13 @@ async function scoped($: EngineInterface, to: Target, word: string | undefined, 
   return { text: `${where}: ${isMinutes ? saved : `new sessions start ${word}`}${kept} · this session: ${state}` }
 }
 
-/** Sets one of what the person has for this session alone (`Mine`), or with undefined drops it, so the setting applies again. */
-async function setMine($: EngineInterface, key: keyof Mine, value: Value | undefined) {
-  const { [key]: _, ...rest } = rt.s.mine
-  rt.s.mine = value === undefined ? rest : { ...rest, [key]: value }
-  await save($)
-}
-
-/** One of those as it applies here, and where from: `don't send (this folder)`. */
+/** One of what this session can have for itself, as it applies here, and where from: `don't send (this folder)`. */
 function mineText(key: keyof Mine) {
   const from = rt.s.mine[key] !== undefined ? 'this session' : rt.own[key] !== undefined ? 'this folder' : 'all folders'
   return `${shown(rowOf(key)!.row, rt.s.mine[key] ?? rt.cfg[key], rt.cfg)} (${from})`
 }
 
-const THEIRS = 'nothing changed: only the user changes this, by typing it or in /cachebeat settings › Limits'
+const THEIRS = "nothing changed: as a command only the user changes this. cachebeat's set tool can, and asks the user where it loosens the guard"
 
 /**
  * `/cachebeat guard on|off`: this session's own Cold guard, over the setting's, and `guard agents on|off`, that for other
@@ -177,8 +173,8 @@ async function guardCommand($: EngineInterface, words: string[], isPerson: boole
   }
   await syncSettings($)
   const from = rt.s.guard !== null ? 'this session' : rt.own.coldGuard !== undefined ? 'this folder' : 'all folders'
-  // another session goes by what the person set alone: a switch Claude made covers what is typed
-  const agents = rt.s.mine.coldGuard ?? agentsAt('folder').coldGuard ? mineText('coldGuardAgents') : 'off, with Cold guard'
+  // another session goes by the person's own switch: one Claude made covers what is typed
+  const agents = rt.s.mine.coldGuard ?? agentsAt('folder') ? mineText('coldGuardAgents') : 'off, with Cold guard'
   return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · agent messages ${agents} · ${usage}` }
 }
 
