@@ -125,8 +125,8 @@ export async function factsOf($: EngineInterface): Promise<EngineStatusFacts> {
   }
 }
 
-/** `set`'s word where Claude turns Cold guard off: what that leaves on. */
-const AGENTS_STAY = "Turning the cold guard off covers the messages the user types. Other sessions' agents' messages are still checked: coldGuardAgents is the setting for those."
+/** `set`'s word where Claude turns Cold guard off, first in its answer: what that leaves on. */
+const AGENTS_STAY = 'Cold guard is off only for messages the user types. Messages from agents are still checked before they wake a cold session. If the user wants those to go unchecked too, that is a separate setting: "agent messages" under "Cold guard" (coldGuardAgents).'
 
 type Before = { enabled: boolean; keepUntil: number | null; guard: boolean | null; settings: BeatSettings; own: Partial<BeatSettings>; mine: Mine }
 
@@ -156,10 +156,11 @@ async function answerSet($: EngineInterface, before: Before, change: SetChange, 
   const shadowed = [...new Set([...Object.keys(change.patch).filter(k => k in rt.own || isOwn(k)), ...Object.keys(change.folder?.own ?? {}).filter(isOwn)])]
   const isOffHere = change.coldGuard === false || (!rt.cfg.coldGuard && ('coldGuard' in change.patch || 'coldGuard' in (change.folder?.own ?? {}) || drop.includes('coldGuard')))
   const isOffElsewhere = change.patch.coldGuard === false && agentsAt('global') && rt.global.coldGuardAgents
-  const notes = [...((isOffHere && isAgentGuarded()) || isOffElsewhere ? [AGENTS_STAY] : []), ...(why ? [why] : [])]
+  const isStillOn = (isOffHere && isAgentGuarded()) || isOffElsewhere
   return {
+    ...(isStillOn ? { tellTheUser: AGENTS_STAY } : {}),
     changed, session: await sessionOf($, await $.clock.now()), settings: Object.fromEntries(settings), ...folder, shadowed,
-    ...(held.length ? { notChanged: held.map(nameOf) } : {}), ...(notes.length ? { note: notes.join(' ') } : {}),
+    ...(held.length ? { notChanged: held.map(nameOf) } : {}), ...(why ? { note: why } : {}),
   }
 }
 

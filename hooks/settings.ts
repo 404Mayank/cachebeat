@@ -364,7 +364,7 @@ export const TABS: readonly Tab[] = [
         help: "Asks before your message, or another session's, goes to a session whose cache has gone cold, and says how many tokens sending it caches again.",
       },
       {
-        key: 'coldGuardTokens', label: '  chats from', name: 'Cold guard for chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
+        key: 'coldGuardTokens', label: '  chats from', name: 'Cold guard: chats from', values: [10_000, 20_000, 50_000, 100_000], show: s => s.coldGuard,
         fmt: v => parseTokens.text(Number(v)),
         help: "The smallest chat the guard protects, from your messages and other sessions'. A smaller one is cheap to cache again, so messages to it just go.",
         custom: { placeholder: 'e.g. 35k', parse: parseTokens },
@@ -481,6 +481,14 @@ export const tabBeside = (focus: string, by: number) => PAGES[(PAGES.findIndex(p
 export const rowOf = (key: keyof BeatSettings) => {
   for (const tab of TABS) for (const row of tab.rows) if (row.key === key) return { tab, row }
   return undefined
+}
+
+/** A setting as the menu shows it, quoted; one that belongs under another names that too: "chats from" under "Cold guard". */
+export function menuName(key: keyof BeatSettings) {
+  const { tab, row } = rowOf(key)!
+  if (!row.label.startsWith('  ')) return `"${row.label}"`
+  const over = tab.rows.slice(0, tab.rows.indexOf(row)).filter(r => !r.label.startsWith('  ')).at(-1)!
+  return `"${row.label.trim()}" under "${over.label}"`
 }
 
 /** The settings of messages between sessions, which a session can also have for itself. */

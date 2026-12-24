@@ -3,7 +3,7 @@
 import type { ToolSpec } from 'claude-code'
 import type { BeatSettings, Between, Mine, Section } from '../types'
 import type { Reader, Value } from './settings'
-import { AUTO, BETWEEN, DEFAULTS, HEX_KEYS, accept, isObject, minutesText, parseDuration, rowOf, shown } from './settings'
+import { AUTO, BETWEEN, DEFAULTS, HEX_KEYS, accept, isObject, menuName, minutesText, parseDuration, rowOf, shown } from './settings'
 import { parseClock } from './text'
 import type { ClockTime } from './text'
 
@@ -15,10 +15,10 @@ const ABOUT: Record<keyof BeatSettings, string> = {
   stopAfterHours: 'Beating stops after this long without a message from the user. A session with a keep-alive time (session.keepAliveMinutes) keeps to that instead.',
   stopAtUsage: 'Beating stops once any usage limit reaches this. Once one is used up (100%), beats wait for the user\'s next message instead.',
   onCold: "If the cache goes cold before a beat reaches it (the computer slept, or retries ran past its lifetime): wait, and beat again after the user's next message, or stop beating. A beat the cache didn't serve stops beating under stop. Under wait, beats follow a change in how long the cache lasts; otherwise one miss goes on and a second in a row waits for the user's next message. Beats never come more often because of a miss.",
-  skipSmall: 'Skips beating chats smaller than skipSmallTokens.',
-  skipSmallTokens: "The smallest chat kept warm while skipSmall is on; setting it doesn't turn skipSmall on.",
+  skipSmall: 'Skips beating chats smaller than skipSmallTokens. About beats alone; the size the cold guard goes by is coldGuardTokens.',
+  skipSmallTokens: "The smallest chat that gets beats while skipSmall is on; setting it doesn't turn skipSmall on. It isn't \"chats from\": that is coldGuardTokens.",
   coldGuard: "Asks the user before their message is sent to a session whose cache has gone cold, saying how long it's been cold, or that the model changed, and the tokens sending caches again. Only messages the user types are asked about, at the terminal or from a Remote Control client (phone or web); scheduled tasks, other sessions, `claude -p` and channels are sent as usual. Turning it off covers those typed messages alone: other sessions' agents' messages are still checked, which coldGuardAgents turns off. A session can override it (session.coldGuard).",
-  coldGuardTokens: "The smallest chat the cold guard asks about, in tokens, for the user's messages and for other sessions' agents'.",
+  coldGuardTokens: "The smallest chat the cold guard protects, in tokens; a request to set \"chats from\" means this one, and not skipSmallTokens. It counts for the user's messages and for other sessions' agents'.",
   coldGuardUnanswered: "A cold guard question left unanswered: drop, the message isn't sent (the question closes after 5 minutes), or minutes after which it is sent. While it is open, other incoming messages wait for it. Claude Code's question auto-continue, when shorter, closes it first: the message is sent then, or under drop dropped.",
   coldGuardModel: "Whether the cold guard asks after /model too: the new model has none of the chat cached until a request on it writes it, so its first message caches the whole chat again. A beat that wrote the new model's cache (onModelSwitch warm) makes it warm, and the guard doesn't ask.",
   coldGuardAgents: "Whether other sessions' agents' messages to a session here are checked while its cache is cold; off, they just go.",
@@ -71,7 +71,8 @@ function kinds(key: keyof BeatSettings): Record<string, unknown>[] {
 /** A setting's schema: what it takes, or null to reset it. */
 function field(key: keyof typeof ABOUT): Record<string, unknown> {
   const r = HEX_KEYS.includes(key) ? undefined : rowOf(key)!.row.custom?.parse
-  return { anyOf: [...kinds(key), { type: 'null' }], description: r ? `${ABOUT[key]} (${range(r)})` : ABOUT[key] }
+  const about = HEX_KEYS.includes(key) ? ABOUT[key] : `In the menu: ${menuName(key)}. ${ABOUT[key]}`
+  return { anyOf: [...kinds(key), { type: 'null' }], description: r ? `${about} (${range(r)})` : about }
 }
 
 /** The same as `field`, without the description: `folder` repeats every setting `settings` has, and its own text says so. */
@@ -139,7 +140,7 @@ export const SET: ToolSpec = {
     '`session.keepAliveMinutes` keeps the cache warm for that long from now, then turns this session off: a fixed deadline that messages in between don\'t extend. `session.keepAliveUntil` does the same until a time of day on the user\'s clock (`5pm`, `5:30pm`, `17:30`; past today means tomorrow), as `/cachebeat until 5pm` does; give one of the two. It turns beating on too, so it can\'t come with `enabled: false`; null drops the time, and the session keeps beating with no limit. While a keep-alive time is set, `stopAfterHours` doesn\'t apply; `stopAtUsage` under 100 or an API error that won\'t clear still stops it. It is not the beat interval, which is `settings.interval`.',
     "`coldGuardAgents`, `coldSend`, `coldSendWait`, `coldSendUnanswered`, `coldGuardTokens` and `coldGuardModel` guard cold sessions from agents' messages, yours included: change them only when the user asks. One that loosens the guard is made only if the user allows it on a card that opens.",
     '`global` and `local`, the words `/cachebeat` uses, are accepted as other names for `settings` and `folder`.',
-    'Nothing changes if any value is invalid, and the refusal names each one. No `state` read is needed first. Subagents can read `state` but not call this. Returns what changed, this session\'s state, the changed settings (for all folders, and for this folder with its `path`, which you name to the user), `shadowed`, and, when part of it wasn\'t changed, `notChanged` and why in `note`.',
+    'Nothing changes if any value is invalid, and the refusal names each one. No `state` read is needed first. Subagents can read `state` but not call this. Returns what changed, this session\'s state, the changed settings (for all folders, and for this folder with its `path`, which you name to the user), `shadowed`, and, when part of it wasn\'t changed, `notChanged` and why in `note`. An answer that begins with `tellTheUser` has news the user needs: say it in your reply, in your own words.',
   ].join('\n\n'),
   inputSchema: object({
     session: object({
@@ -282,6 +283,9 @@ export function label(key: keyof BeatSettings) {
   return row.name ?? row.label.trim()
 }
 
+/** Cold guard turned off by Claude, in the row the person reads: agents' messages are still checked. */
+const OFF_TYPED = 'off for messages you type'
+
 /**
  * A `set` call in one line, as the transcript shows it, `path` naming this folder:
  * `this session on, every 20m · all folders: Beat after idle 30m · this folder (…/api): New sessions start on`.
@@ -290,11 +294,11 @@ export function summary(change: SetChange, s: BeatSettings, path: string) {
   const here = [
     change.keepAliveAt ? `on until ${clockWords(change.keepAliveAt)}` : change.keepAliveMinutes ? `on for ${minutesText(change.keepAliveMinutes)}` : change.enabled !== undefined && (change.enabled ? 'on' : 'off'),
     change.keepAliveMinutes === null && 'without a time limit',
-    change.coldGuard !== undefined && (change.coldGuard === null ? 'Cold guard as settings' : `Cold guard ${change.coldGuard ? 'on' : 'off'}`),
+    change.coldGuard !== undefined && (change.coldGuard === null ? 'Cold guard as settings' : `Cold guard ${change.coldGuard ? 'on' : OFF_TYPED}`),
     ...(Object.entries(change.mine ?? {}) as [Between, Value | undefined][]).map(([k, v]) => `${label(k)} ${v === undefined ? 'as settings' : shown(rowOf(k)!.row, v, s)}`),
   ].filter(Boolean)
   const each = (patch: Partial<BeatSettings>) => (Object.entries(patch) as [keyof BeatSettings, Value][]).map(([key, v]) =>
-    `${label(key)} ${HEX_KEYS.includes(key) ? v : shown(rowOf(key)!.row, v, s)}`,
+    `${label(key)} ${HEX_KEYS.includes(key) ? v : key === 'coldGuard' && v === false ? OFF_TYPED : shown(rowOf(key)!.row, v, s)}`,
   )
   const saved = each(change.patch)
   const own = change.folder ? [...each(change.folder.own), ...change.folder.drop.map(k => `${label(k)} as all folders`)] : []
