@@ -1,8 +1,8 @@
 import type { Elements, RenderElement } from 'claude-code'
 import type { BeatSettings, Mine, PanePage } from '../types'
 import { previewFrame, statusFrame, variant } from './animations'
-import type { Preview, Row, Span, Value } from './settings'
-import { DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
+import type { AgentGuard, Preview, Row, Span, Value } from './settings'
+import { AGENT_KEYS, DEFAULTS, HEX_OF, PAGES, READ_ONLY, SESSION_HELP, TABS, isFlip, isHex, isLit, lookOf, rowOf, secondsText, shown, spans, tokens } from './settings'
 import { STATUS_NOTE, statusRows } from './status'
 import type { StatusFacts } from './status'
 import { statsLines } from './stats'
@@ -48,6 +48,7 @@ export type View = {
   customs: Partial<Record<keyof BeatSettings, Value>> // the custom value each setting last took, kept past a preset
   own: Partial<BeatSettings> // the settings this folder has of its own
   path: string // this folder, cut to fit
+  agents: AgentGuard // the guard's settings as agents' messages go by them, where the menu saves: Claude's changes don't loosen those
   editsFolder: boolean // the menu shows and saves this folder's own settings; else all folders'
   allFolders: BeatSettings // the settings for all folders, which a folder's own setting goes back to
   isFocused: boolean // the pane holds the keyboard; else typing went to the prompt, and the keys don't reach it
@@ -74,6 +75,9 @@ const BUTTON_HELP: Record<string, string> = {
 /** The Status page's actions, in the order the arrows walk them: on or off, a keep-alive time, a beat. */
 export const STATUS_ACTIONS = ['act:toggle', 'keep:30', 'keep:60', 'keep:120', 'keep:240', 'beatNow']
 const KEEPS: [number, string][] = [[30, '30m'], [60, '1h'], [120, '2h'], [240, '4h']]
+
+/** Beside a guard setting Claude loosened: agents' messages keep to what the person had. */
+const TYPED = ' for your messages'
 
 /**
  * A row as one line of `columns` cells: the label, then the value cut with an ellipsis where it would wrap, `more` (the
@@ -349,7 +353,8 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     return { tree, ring }
   }
   // the cold guard's own rows follow the guard in effect: this session's own while it has one
-  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: v.guard ?? s.coldGuard }))
+  const isAgentsOn = v.mine.coldGuard ?? v.agents.coldGuard
+  const rows = tab.rows.filter(r => !r.show || r.show({ ...s, ...v.mine, coldGuard: (r.key === 'coldGuardAgents' && isAgentsOn) || (v.guard ?? s.coldGuard) }))
   // the tab's own ring: the tab bar above it is a level of its own, reached by Esc
   if (tab.id === 'beating') ring.push('session')
   ring.push('folder')
@@ -379,14 +384,18 @@ export function settingsPane(els: Els, s: BeatSettings, v: View, act: Actions): 
     : v.editsFolder ? (isOwn(focusedRow) ? { label: `back to ${shown(focusedRow, v.allFolders[focusedRow.key], s)} (all folders)`, run: () => act.resetRow(focusedRow.key) } : undefined)
     : s[focusedRow.key] !== DEFAULTS[focusedRow.key] ? { label: `back to ${shown(focusedRow, DEFAULTS[focusedRow.key], s)}`, run: () => act.resetRow(focusedRow.key) }
     : undefined
+  const isAgentsHeld = isAgentsOn && { ...s, ...v.mine }.coldGuardAgents
   // a row's value, and where it comes from when not the settings on show: this folder's
   const valueOf = (r: Row) => {
     // this session's own Cold guard is what applies here: the row shows it, and the setting's value once it's dropped
-    if (r.key === 'coldGuard' && v.guard !== null) return `${shown(r, v.guard, s)} · this session only`
+    // off by Claude's hand, it is off for what is typed alone
+    if (r.key === 'coldGuard' && v.guard !== null) return `${shown(r, v.guard, s)}${!v.guard && isAgentsHeld ? TYPED : ''} · this session only`
     const mine = r.key === 'coldGuard' ? undefined : v.mine[r.key as keyof Mine]
     if (mine !== undefined) return `${shown(r, mine, s)} · this session only`
     const mark = !isOwn(r) ? '' : v.editsFolder ? ' · this folder' : ` · here: ${shown(r, v.own[r.key]!, s)}`
-    return shown(r, s[r.key], s) + (r.key === 'interval' ? intervalTail(s, v) : '') + mark
+    const agents = !isAgentsHeld || (AGENT_KEYS as readonly string[]).every(k => k !== r.key) || v.agents[r.key as keyof AgentGuard] === s[r.key] ? ''
+      : r.key === 'coldGuardTokens' ? ` · agent messages from ${shown(r, v.agents.coldGuardTokens, s)}` : TYPED
+    return shown(r, s[r.key], s) + agents + (r.key === 'interval' ? intervalTail(s, v) : '') + mark
   }
 
   const row = (label: string, value: string, more = '') => fit(label, value, more, v.columns)

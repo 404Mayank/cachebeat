@@ -6,7 +6,7 @@ import type { EngineInterface } from 'claude-code'
 import type { BeatSettings } from '../types'
 import { viewOf } from './cache'
 import type { CacheView } from './cache'
-import { settingsIn } from './config'
+import { agentSettingsIn } from './config'
 import { isObject } from './settings'
 import { sameModel } from './prices'
 import { MIN, rt } from './runtime'
@@ -102,13 +102,13 @@ export function senderOf(text: string) {
 /**
  * Another session's cache, judged by its record as that session would judge it at the message: null when the message
  * should just go, as a turn runs there, its cache is warm (or its state not known), its chat is under its size, or its
- * guard, or its guard for agent messages, is off. `s` is the settings in that session's folder.
+ * guard, or its guard for agent messages, is off. `s` is the settings agents' messages go by in that session's folder.
  */
 export function coldView(kept: Kept, s: BeatSettings, isIdle: boolean, now: number, warmedBehind: number | null = null): CacheView | null {
   const { peer } = kept
   // a process that ended mid-turn leaves its record saying a turn runs: Claude Code's own file, idle, says otherwise
   if (!peer || (peer.busy && !isIdle)) return null
-  // the person's own switches there: one Claude made in that session (`set`) covers their typed messages alone
+  // the person's own switches there: one Claude made, in that session or in the settings, covers their typed messages alone
   const { coldGuard, coldGuardAgents } = { ...s, ...kept.mine }
   if (!coldGuard || !coldGuardAgents) return null
   const lastWarm = kept.warm == null ? warmedBehind : Math.max(kept.warm, warmedBehind ?? -Infinity)
@@ -149,7 +149,7 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   // moved there by ←, and no turn yet: the session it left may have kept its cache warm since
   let behind: number | null = null
   for (const id of leftOf(kept.leftFrom)) behind = Math.max(behind ?? -Infinity, (await recordOf($, id))?.warm ?? -Infinity)
-  const view = coldView(kept, await settingsIn($, kept.peer.root), session.isIdle, now, behind)
+  const view = coldView(kept, await agentSettingsIn($, kept.peer.root), session.isIdle, now, behind)
   if (!view) return null
   // killed, its file is still there: gone once they are listed, the message goes and Claude Code says it can't be delivered
   const [still] = named(await freshSessions($), to)

@@ -7,7 +7,7 @@ import type { Why } from '../hooks/coldsend'
 import { coldView, isTo, senderOf } from '../hooks/peers'
 import { DEFAULTS } from '../hooks/settings'
 import { dayKey } from '../hooks/stats'
-import { call, cmd, CONFIG, HOME, M, on2, onSonnet, OTHER, setup, stateNow, stored, submit, turn } from './harness'
+import { call, cmd, CONFIG, HOME, M, on2, onSonnet, OTHER, SETTINGS_PANE, setup, stateNow, stored, submit, turn } from './harness'
 import type { World } from './harness'
 
 const SOCKET = '/tmp/cc-socks/7.sock'
@@ -18,6 +18,7 @@ const runs = (pid: number, id: string, name: string, more: Record<string, unknow
 /** A record of another session, last read 2h 14m ago, so cold for 1h 14m, unless `peer` says otherwise. */
 const record = (peer: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({ ...on2, enabled: false, warm: -134 * M, peer: { ...PEER, ...peer }, ...more })
 
+type Ui = { press: (at: { key: string }) => Promise<unknown> }
 type Peers = World & { peer?: Record<string, unknown>; record?: Record<string, unknown>; live?: Record<string, unknown>; agents?: unknown[]; whenListed?: () => Promise<void> | undefined; onListing?: (t: { removeFile: (path: string) => void }) => void }
 
 /** This session, and `api-worker` running beside it on a cold cache; `went` collects what reached a session. */
@@ -594,11 +595,11 @@ test('a session killed mid-turn, its record left saying a turn runs, is judged b
 })
 
 test('after /model there, the message says the model changed; with after /model off, it goes', async ($: Engine, on: On) => {
-  const { answers, asked, went } = await peers($, on, { peer: { isModelNew: true }, record: { warm: -10 * M } })
+  const { answers, asked, went, store } = await peers($, on, { peer: { isModelNew: true }, record: { warm: -10 * M } })
   answers.push(DONT)
   expect((await send($)).reason).toStartWith('[cachebeat] This message to "api-worker" was blocked and not delivered, because that session\'s model changed, so none of its chat is cached, and sending would re-cache about 184k tokens.')
   expect(asked[0]).toContain('to "api-worker", whose model changed, so none of its chat is cached.')
-  await call($, 'set', { settings: { coldGuardModel: false } })
+  store.set('settings', { ...stored(store), coldGuardModel: false }) // the person's, in another session's menu
   await $.turn.complete(turn)
   await submit($)
   await send($)
@@ -855,4 +856,105 @@ test('Stats counts the questions and the messages not delivered', async ($: Engi
   await send($)
   await send($)
   expect((store.get('session:s1') as { stats: Record<string, unknown> }).stats[dayKey(0)]).toMatchObject({ held: 1, blocked: 2, cold: 0 })
+})
+
+// what Claude changes, by any route, never lets an agent's message through to a session the person has guarded. Here the
+// session it goes to is in this folder, so this folder's own settings are the ones it goes by
+const NEVER_ALL = { coldSend: 'never' } as const
+const byClaude = ($: Engine, args: string) => $.command.run({ command: 'cachebeat', args, origin: { kind: 'model' }, presentation: { isFullscreen: false, columns: 80 } } as never)
+for (const [name, world, changes] of [
+  ['Cold guard off for all folders', {}, [{ settings: { coldGuard: false } }]],
+  ['Cold guard off for this folder', {}, [{ folder: { coldGuard: false } }]],
+  ['Cold guard off for the session', {}, [{ session: { coldGuard: false } }]],
+  ['every route at once', {}, [{ session: { coldGuard: false }, settings: { coldGuard: false, coldGuardTokens: '900k' }, folder: { coldGuard: false, coldGuardTokens: '900k' } }]],
+  ['twice, on in between', {}, [{ settings: { coldGuard: false } }, { settings: { coldGuard: true } }, { settings: { coldGuard: false } }]],
+  ['chats from raised for all folders', {}, [{ settings: { coldGuardTokens: '500k' } }]],
+  ['chats from raised in steps for this folder', {}, [{ folder: { coldGuardTokens: '500k' } }, { folder: { coldGuardTokens: '600k' } }]],
+  ['chats from back to a default over its size', { settings: { coldGuardTokens: 5_000 }, peer: { tokens: 9_000 } }, [{ settings: { coldGuardTokens: null } }]],
+  ['after /model off', { peer: { isModelNew: true }, record: { warm: -10 * M } }, [{ settings: { coldGuardModel: false } }]],
+  ["this folder's own Cold guard dropped", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, [{ folder: { coldGuard: null } }]],
+  ["all of this folder's own dropped", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, [{ folder: null }]],
+  ["this folder's own dropped by its command", { settings: { coldGuard: false }, folders: { [HOME]: { coldGuard: true } } }, ['local reset']],
+  ["this folder's own dropped, then all folders off", { folders: { [HOME]: { coldGuard: true } } }, [{ folder: null }, { settings: { coldGuard: false } }]],
+] as [string, Peers, (string | Record<string, unknown>)[]][]) {
+  test(`Claude can't let agents' messages through: ${name}`, async ($: Engine, on: On) => {
+    const { went } = await peers($, on, { ...world, settings: { ...NEVER_ALL, ...world.settings }, peer: { root: HOME, ...world.peer } })
+    for (const c of changes) {
+      const r = typeof c === 'string' ? await byClaude($, c) : await call($, 'set', c)
+      expect((r as { deny?: string }).deny).toBe(undefined)
+    }
+    expect((await send($)).isDelivered).toBe(false)
+    expect(went).toEqual([])
+  })
+}
+
+for (const [name, change, open] of [
+  ['flipping Cold guard on and off again in the menu', { settings: { coldGuard: false } }, async (ui: Ui) => (await ui.press({ key: 'row:coldGuard' }), await ui.press({ key: 'row:coldGuard' }))],
+  ['agent messages, on show with Cold guard off by Claude', { settings: { coldGuard: false } }, async (ui: Ui) => ui.press({ key: 'row:coldGuardAgents' })],
+  ["this folder's Cold guard in the menu", { folder: { coldGuard: false } }, async (ui: Ui) => (await ui.press({ key: 'row:coldGuard' }), await ui.press({ key: 'row:coldGuard' }))], // the menu opens on a folder's own
+] as [string, Record<string, unknown>, (ui: Ui) => Promise<unknown>][]) {
+  test(`after Claude's change the person still opens it: ${name}`, async ($: Engine, on: On) => {
+    const { went } = await peers($, on, { settings: NEVER_ALL, peer: { root: HOME } })
+    await call($, 'set', change)
+    expect((await send($)).isDelivered).toBe(false)
+    await cmd($, 'settings')
+    const ui = await $.ui.mount(SETTINGS_PANE)
+    await ui.press({ key: 'tab:limits' })
+    await open(ui)
+    await ui.unmount()
+    expect((await send($)).isDelivered).toBe(true)
+    expect(went).toHaveLength(1)
+  })
+}
+
+test("the person's local reset and Reset all let go of what Claude's changes kept", async ($: Engine, on: On) => {
+  const { store } = await peers($, on, { settings: { ...NEVER_ALL, coldGuardTokens: 5_000 }, folders: { [HOME]: { coldGuard: true } } })
+  await call($, 'set', { settings: { coldGuardTokens: '500k' }, folder: { coldGuard: false } })
+  expect(store.get('guardTheirs')).toEqual({ all: { coldGuardTokens: 5_000 }, folders: { [HOME]: { coldGuard: true } } })
+  await cmd($, 'local reset')
+  expect(store.get('guardTheirs')).toEqual({ all: { coldGuardTokens: 5_000 }, folders: {} })
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  await ui.press({ key: 'reset' })
+  await ui.press({ key: 'reset' })
+  await ui.unmount()
+  expect(store.get('guardTheirs')).toEqual({ all: {}, folders: {} })
+})
+
+test("what Claude's change can't keep first, it doesn't change; Claude may still tighten the guard", async ($: Engine, on: On) => {
+  const { store, refuseKey } = await peers($, on, { settings: { ...NEVER_ALL, coldGuard: false }, peer: { root: HOME } })
+  expect((await send($)).isDelivered).toBe(true)
+  await $.turn.complete(turn)
+  await submit($)
+  await call($, 'set', { settings: { coldGuard: true } })
+  expect((await send($)).isDelivered).toBe(false)
+  refuseKey('guardTheirs')
+  expect((await call($, 'set', { settings: { coldGuardTokens: '500k' } })).deny).toContain('Nothing was changed.')
+  expect(stored(store).coldGuardTokens).toBe(DEFAULTS.coldGuardTokens)
+})
+
+test("Claude's answer, the command, Status and the menu say agents' messages are still checked", async ($: Engine, on: On) => {
+  await peers($, on)
+  const set = async (args: Record<string, unknown>) => JSON.parse((await call($, 'set', args)).result as string)
+  const note = "This covers the messages the user types. Other sessions' agents' messages are still checked as the user had it, and only the user can change that: agent messages in /cachebeat settings › Limits, or /cachebeat guard agents off for one session."
+  expect((await set({ settings: { coldGuardTokens: '10k' } })).note).toBe(undefined) // tighter
+  expect((await set({ session: { coldGuard: false } })).note).toBe(note)
+  await set({ session: { coldGuard: null } })
+  expect((await set({ settings: { coldGuardTokens: '100k' } })).note).toBe(note)
+  expect((await set({ folder: { coldGuard: true }, settings: { coldGuard: false } })).note).toBe(note) // looser in the other folders
+  const r = await set({ folder: null })
+  expect([r.note, r.session.coldGuard, r.session.coldGuardAgentMessages]).toEqual([note, false, true])
+  expect(await cmd($, 'guard')).toStartWith('Cold guard off (all folders) · agent messages on (all folders) · ')
+  await cmd($, 'settings')
+  const ui = await $.ui.mount(SETTINGS_PANE)
+  await ui.press({ key: 'tab:summary' })
+  expect(await ui.find({ type: 'Text', text: /^off for your messages$/ })).toBeDefined()
+  await ui.press({ key: 'tab:limits' })
+  expect((await ui.find({ key: 'row:coldGuard' }))?.text).toContain('off for your messages')
+  await ui.press({ key: 'row:coldGuard' })
+  expect((await ui.find({ key: 'row:coldGuard' }))?.text).not.toContain('your messages')
+  expect((await ui.find({ key: 'row:coldGuardTokens' }))?.text).toContain('100k · agent messages from 20k')
+  await cmd($, 'guard agents off')
+  expect((await set({ session: { coldGuard: false } })).note).toBe(undefined) // the person has them go
+  await ui.unmount()
 })

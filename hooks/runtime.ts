@@ -5,7 +5,7 @@
 import type { SessionPromptCache } from 'claude-code'
 import type { BeatSettings, Days, Saved, Ttl } from '../types'
 import { DEFAULTS } from './settings'
-import type { Value } from './settings'
+import type { Theirs, Value } from './settings'
 import type { Receiver } from './peers'
 
 /** A timer or clock the engine runs for us: `$.clock.after` or `$.clock.every`. */
@@ -36,6 +36,7 @@ export type Runtime = {
   global: BeatSettings // the settings for all folders
   root: string // this session's folder: where it started, or where /cd or a worktree move took it
   own: Partial<BeatSettings> // the settings this folder has of its own
+  theirs: Theirs // what the person had, there, of the guard's settings Claude changed
   /**
    * The custom value each setting last took, in its own store key: a preset or a reset leaves it in the
    * setting's list, one Enter from coming back.
@@ -137,7 +138,7 @@ export type PeerFacts = { ttl: Ttl | 'unknown'; expiresAt: number | null; isMode
 /** The state a module starts with when it loads. */
 export const newRuntime = (): Runtime => ({
   s: { ...fresh },
-  cfg: DEFAULTS, global: DEFAULTS, root: '', own: {}, customs: {},
+  cfg: DEFAULTS, global: DEFAULTS, root: '', own: {}, theirs: { all: {}, folder: {} }, customs: {},
   editsFolder: false, paneTicker: undefined, paneTick: 0, paneEvery: 0, isPaneOpen: false, ring: [], notice: '', isResetArmed: false,
   paneSurface: 'terminal', autoContinue: null,
   ticker: undefined, lineTicker: undefined, frame: 0, lineFrame: 0, blast: -1, rowPending: false, isStatusOnBand: false, rowsSeen: new Set(),
