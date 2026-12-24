@@ -181,8 +181,10 @@ export function lifecycleHooks(on: On) {
         await restoreConversation($, id)
         seedFromResume(hint)
         rt.isUsageLate = true // for under a second: its record keeps what it said of its cache until then
+        const { convs } = rt
         await schedule($)
         $.clock.after(SETTLE, () => {
+          if (rt.convs !== convs) return // another /resume since: its own timer follows
           rt.isUsageLate = false
           fireAndForget($, notePeer($).then(() => save($)), 'resume')
         })

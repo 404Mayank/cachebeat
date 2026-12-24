@@ -178,7 +178,9 @@ export function guardHooks(on: On) {
     // the question can't count down as it waits, so it says when it acts by itself, on the clock
     const now = await $.clock.now()
     const at = clockText(now + (wait === 'drop' ? DROP_AFTER : wait * MIN), now)
-    const unanswered = wait === 'drop' ? `Unanswered, it isn't sent, and this closes at ${at}.` : `Unanswered, it's sent at ${at}.`
+    // behind a question about an agent's message, its wait begins later: no clock time then
+    const when = rt.coldAsks.length ? `after ${wait === 'drop' ? DROP_AFTER / MIN : wait}m` : `at ${at}`
+    const unanswered = wait === 'drop' ? `Unanswered, it isn't sent, and this closes ${when}.` : `Unanswered, it's sent ${when}.`
     const said = `cachebeat: ${isModelNew ? `${why}, and this chat has no cache on it yet` : why}, so this message ${cost(size)}. ${unanswered} Send it?`
     // with beating off, one answer sends and keeps this session's cache warm from here
     const options = rt.s.enabled ? [SEND, DONT] : [SEND, KEEP, DONT]

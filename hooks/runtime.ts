@@ -126,7 +126,7 @@ export type Runtime = {
 }
 
 /** A question about a message to the cold session `to`. */
-export type ColdAsk = Asking & { to: string }
+export type ColdAsk = Asking & { to: string; isShown: boolean }
 
 /** What the person refused to send to: that session as it was found then, and what they typed on the question. */
 export type Refused = { note: string; r: Receiver }

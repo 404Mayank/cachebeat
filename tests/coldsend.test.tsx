@@ -240,8 +240,59 @@ test("a question never drawn, behind another dialog, is no silence of the person
   expect(await send($, 'hi', { to: 'web' })).toEqual({ isDelivered: true }) // the next is asked about
 })
 
+test('a question drawn again, as a terminal redraws it, keeps the time it had', async ($: Engine, on: On) => {
+  const { clock, nextQuestion, draw } = await peers($, on)
+  const shown = nextQuestion()
+  const held = send($)
+  await shown
+  await clock.advance(1 * M)
+  await draw(0)
+  await clock.advance(1 * M)
+  expect((await held).reason).toBe(NO_ANSWER)
+})
+
+test('a question behind a longer one of ours waits for it, however long that is', async ($: Engine, on: On) => {
+  const { clock, nextQuestion, hideNext, draw, reply } = await peers($, on, { settings: { coldSendWait: 15 }, files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
+  const shown = nextQuestion()
+  const first = send($, 'one')
+  await shown
+  const behind = nextQuestion()
+  hideNext()
+  const second = send($, 'two', { to: 'web' })
+  await behind
+  await clock.advance(14 * M)
+  reply(SEND, 0)
+  await first
+  await draw(1)
+  reply(SEND, 1)
+  expect(await second).toEqual({ isDelivered: true })
+})
+
+test('two questions for one session: the answer that wakes it lets the other go, and a typed question behind them begins its wait', async ($: Engine, on: On) => {
+  const { clock, nextQuestion, hideNext, reply, sent, went } = await peers($, on, { contextTokens: 184_000, settings: { coldGuardUnanswered: 2 }, agents: [{ id: 'a1', name: 'one' }, { id: 'a2', name: 'two' }] })
+  await $.turn.complete(turn)
+  await clock.advance(134 * M)
+  const held: Promise<unknown>[] = []
+  for (const agentId of ['a1', 'a2']) {
+    const asked = nextQuestion()
+    if (agentId === 'a2') hideNext()
+    held.push(send($, agentId, { agentId }))
+    await asked
+  }
+  const behind = nextQuestion()
+  hideNext()
+  const typed = submit($, 'bridge')
+  await behind
+  reply(SEND, 0)
+  expect(await Promise.all(held)).toEqual([{ isDelivered: true }, { isDelivered: true }])
+  expect(went).toHaveLength(2)
+  await clock.advance(2 * M)
+  await typed
+  expect(sent).toEqual(['go on'])
+})
+
 test("a typed message's question behind a subagent's is not answered for the person: its wait begins once that one is gone", async ($: Engine, on: On) => {
-  const { clock, nextQuestion, sent, hideNext, reply } = await peers($, on, { contextTokens: 184_000, settings: { coldGuardUnanswered: 2, coldSendWait: 10 }, agents: [{ id: 'a1', name: 'one' }] })
+  const { clock, nextQuestion, sent, hideNext, reply, asked } = await peers($, on, { contextTokens: 184_000, settings: { coldGuardUnanswered: 2, coldSendWait: 10 }, agents: [{ id: 'a1', name: 'one' }] })
   await $.turn.complete(turn)
   await clock.advance(134 * M)
   const shown = nextQuestion()
@@ -251,6 +302,7 @@ test("a typed message's question behind a subagent's is not answered for the per
   hideNext()
   const typed = submit($, 'bridge')
   await behind
+  expect(asked[1]).toContain("Unanswered, it's sent after 2m.") // no clock time: it isn't known yet
   await clock.advance(3 * M)
   expect(sent).toEqual([])
   reply(DONT, 0)
@@ -565,8 +617,13 @@ test("just after /resume, the resumed conversation's record keeps its own figure
   expect(tokens()).toBe(184_000) // Claude Code still gives the 9k
   await cmd($, 'on') // a change that writes the record
   expect(tokens()).toBe(184_000)
+  await clock.advance(500) // on to another within the second, and back
+  await $.session.end({ reason: 'resume', sessionId: 's2', resume: { id: 's2' } })
+  await $.classic.SessionStart({ source: 'resume', session_id: 's2', seconds_since_last_response: 134 * 60, context_tokens: 184_000, prompt_cache_likely_expired: true, estimated_cache_write_usd: 0.01 } as never)
+  await clock.advance(600)
+  expect(tokens()).toBe(184_000)
   world.contextTokens = 185_000
-  await clock.advance(1000)
+  await clock.advance(400)
   expect(tokens()).toBe(185_000)
 })
 

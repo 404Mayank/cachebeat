@@ -129,19 +129,26 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
   const wait = isShort ? Math.min(coldSendWait * MIN, HELD_5M) : coldSendWait * MIN
   const from = await nameOf($, agentId)
   if (isOvertaken(r.id)) return 'again'
-  let shown: { cancel: () => void } | undefined
+  let timer: { cancel: () => void }
   const open: ColdAsk = {
-    text: question(from, text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id,
+    text: question(from, text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id, isShown: false,
     arm: () => {
-      unseen.cancel()
-      shown ??= $.clock.after(wait, () => open.close?.(TIMED_OUT))
+      if (open.isShown) return
+      open.isShown = true
+      timer.cancel()
+      timer = $.clock.after(wait, () => open.close?.(TIMED_OUT))
     },
   }
-  const unseen = $.clock.after(UNSEEN, () => open.close?.(NOT_SEEN))
+  // behind another of these questions its turn comes, as that one has a wait of its own
+  const giveUp = () => {
+    if (rt.coldAsks.some(ask => ask.isShown)) timer = $.clock.after(UNSEEN, giveUp)
+    else open.close?.(NOT_SEEN)
+  }
+  timer = $.clock.after(UNSEEN, giveUp)
   rt.coldAsks.push(open)
-  let isAsked = true
   try {
     const answer = await $.ui.ask(open.text, { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' })
+    open.isShown = true
     if (signal.aborted) return 'left'
     // a background subagent's question can be answered with no turn running, when "this turn" is this message alone
     if (answer === SEND || (answer === SEND_ALL && !rt.busy)) return 'once'
@@ -160,16 +167,15 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
     }
     // the dialog never came up (`claude -p` has none), or came up where there is no one: nobody chose anything
     if (open.close === null || !rt.isInteractive) {
-      isAsked = false
+      open.isShown = false
       return 'nobody'
     }
     rt.coldNo.set(r.id, { note: '', r }) // Esc
     return 'answered'
   } finally {
-    unseen.cancel()
-    shown?.cancel()
+    timer.cancel()
     rt.coldAsks = rt.coldAsks.filter(ask => ask !== open)
-    if (isAsked) {
+    if (open.isShown) {
       await countDay($, { held: 1 })
       await save($)
     }
@@ -246,7 +252,7 @@ export function coldSendHooks(on: On) {
       }
       return sent
     } finally {
-      if (r) passOn()
+      passOn()
     }
   }).catch(($, e, next) => {
     const r = judged.get(keyOf(e))

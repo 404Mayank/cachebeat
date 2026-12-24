@@ -117,6 +117,8 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   let session = named(await runningSessions($), to)
   if (!session || session.id === rt.conv) return null
   if (session.address && rt.heardFrom.has(session.address)) return null // a reply: that session waits for it
+  const spelled = to.trim()
+  if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
   const refused = rt.coldNo.get(session.id)
   if (refused) return refused.r
   const now = await $.clock.now()
@@ -130,8 +132,6 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   for (const id of leftOf(kept.leftFrom)) behind = Math.max(behind ?? -Infinity, (await recordOf($, id))?.warm ?? -Infinity)
   const view = coldView(kept, await settingsIn($, kept.peer.root), session.isIdle, now, behind)
   if (!view) return null
-  const spelled = to.trim()
-  if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
   // a killed session's file stays until Claude Code next lists its sessions, which drops it: gone then, the message goes
   // and Claude Code says it can't be delivered. A listing that fails leaves the file's word
   await $.tool.call({ tool: 'ListAgents' }).catch(() => undefined)
