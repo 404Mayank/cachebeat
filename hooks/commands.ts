@@ -176,12 +176,14 @@ async function guardCommand($: EngineInterface, words: string[], isPerson: boole
   }
   await syncSettings($)
   const from = rt.s.guard !== null ? 'this session' : rt.own.coldGuard !== undefined ? 'this folder' : 'all folders'
-  return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · agent messages ${mineText('coldGuardAgents')} · ${usage}` }
+  // another session goes by what the person set alone: a switch Claude made here covers what is typed
+  const agents = rt.s.mine.coldGuard ?? rt.cfg.coldGuard ? mineText('coldGuardAgents') : 'off, with Cold guard'
+  return { text: `Cold guard ${rt.s.guard ?? rt.cfg.coldGuard ? 'on' : 'off'} (${from}) · agent messages ${agents} · ${usage}` }
 }
 
 /** `/cachebeat sending`'s words for what an agent's message to a cold session does. */
 const SENDS = { ask: 'ask', decide: 'decide', never: 'never', always: 'send' } as const
-const NO_ANSWERS = { drop: 'drop', decide: 'decide', send: 'send' } as const
+const NO_ANSWERS = ['drop', 'decide', 'send']
 
 /** `/cachebeat sending …`: what this session does when an agent here messages a cold session, over the settings. The person's alone. */
 async function sendingCommand($: EngineInterface, words: string[], isPerson: boolean): Promise<Reply> {
@@ -200,7 +202,7 @@ async function sendingCommand($: EngineInterface, words: string[], isPerson: boo
     const wait = word === 'reset' ? undefined : accept('coldSendWait', word)
     if (word !== 'reset' && wait === undefined) return { text: `nothing changed: wait takes 1 to 15 minutes, like 5m, not "${rest.join(' ')}"`, isError: true }
     await setMine($, 'coldSendWait', wait)
-  } else if (first === 'unanswered' && (word === 'reset' || Object.hasOwn(NO_ANSWERS, word))) await setMine($, 'coldSendUnanswered', word === 'reset' ? undefined : word)
+  } else if (first === 'unanswered' && (word === 'reset' || NO_ANSWERS.includes(word))) await setMine($, 'coldSendUnanswered', word === 'reset' ? undefined : word)
   else if (!rest.length && Object.hasOwn(SENDS, first!)) await setMine($, 'coldSend', SENDS[first as keyof typeof SENDS])
   else return { text: `didn't understand "${words.join(' ')}" · ${usage}`, isError: true }
   return { text: `this session: ${stands()}` }

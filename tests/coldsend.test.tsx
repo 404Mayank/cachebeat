@@ -18,7 +18,7 @@ const runs = (pid: number, id: string, name: string, more: Record<string, unknow
 /** A record of another session, last read 2h 14m ago, so cold for 1h 14m, unless `peer` says otherwise. */
 const record = (peer: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({ ...on2, enabled: false, peer: { ...PEER, ...peer }, ...more })
 
-type Peers = World & { peer?: Record<string, unknown>; record?: Record<string, unknown>; live?: Record<string, unknown>; agents?: unknown[]; onListing?: (t: { removeFile: (path: string) => void }) => void }
+type Peers = World & { peer?: Record<string, unknown>; record?: Record<string, unknown>; live?: Record<string, unknown>; agents?: unknown[]; whenListed?: () => Promise<void> | undefined; onListing?: (t: { removeFile: (path: string) => void }) => void }
 
 /** This session, and `api-worker` running beside it on a cold cache; `went` collects what reached a session. */
 const peers = async ($: Engine, on: On, world: Peers = {}) => {
@@ -30,7 +30,7 @@ const peers = async ($: Engine, on: On, world: Peers = {}) => {
     went.push({ to: e.to, text: e.text })
     return { isDelivered: true } as never
   })
-  on('agent.list', () => ({ value: world.agents ?? [] }) as never)
+  on('agent.list', async () => (await world.whenListed?.(), { value: world.agents ?? [] }) as never)
   const listings: number[] = []
   on('tool.call', { tool: 'ListAgents' }, () => {
     listings.push(1)
@@ -202,23 +202,114 @@ test('two questions at once: the second waits its turn, its own time counted fro
 })
 
 test("a question behind another has its own time in full, from when it is the one shown", async ($: Engine, on: On) => {
-  const { clock, reply, nextQuestion, went } = await peers($, on, { files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
+  const { clock, reply, nextQuestion, went, hideNext, draw } = await peers($, on, { files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
   const shown = nextQuestion()
   const first = send($, 'one')
   await shown
   const behind = nextQuestion()
+  hideNext()
   let second: { isDelivered: boolean; reason?: string } | undefined
   const waiting = send($, 'two', { to: 'web' }).then(r => (second = r))
   await behind
   await clock.advance(110_000)
   reply(SEND, 0)
   expect(await first).toEqual({ isDelivered: true })
+  await draw(1)
   await clock.advance(119_000)
   expect(second).toBe(undefined)
   await clock.advance(1_000)
   await waiting
   expect(second!.reason).toContain("The user was asked whether to send it and didn't answer.")
   expect(went).toHaveLength(1)
+})
+
+test("a question never drawn, behind another dialog, is no silence of the person's: given up after 10m, unsent whatever if I don't answer says", async ($: Engine, on: On) => {
+  const { clock, nextQuestion, went, hideNext, answers } = await peers($, on, { settings: { coldSendUnanswered: 'send' }, files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
+  const behind = nextQuestion()
+  hideNext()
+  let result: { isDelivered: boolean; reason?: string } | undefined
+  const held = send($).then(r => (result = r))
+  await behind
+  await clock.advance(10 * M - 1)
+  expect(result).toBe(undefined)
+  await clock.advance(1)
+  await held
+  expect(result!.reason).toBe(NO_ANSWER.replace("The user was asked whether to send it and didn't answer.", "The user couldn't be asked about it."))
+  expect(went).toEqual([])
+  answers.push(SEND)
+  expect(await send($, 'hi', { to: 'web' })).toEqual({ isDelivered: true }) // the next is asked about
+})
+
+test("a typed message's question behind a subagent's is not answered for the person: its wait begins once that one is gone", async ($: Engine, on: On) => {
+  const { clock, nextQuestion, sent, hideNext, reply } = await peers($, on, { contextTokens: 184_000, settings: { coldGuardUnanswered: 2, coldSendWait: 10 }, agents: [{ id: 'a1', name: 'one' }] })
+  await $.turn.complete(turn)
+  await clock.advance(134 * M)
+  const shown = nextQuestion()
+  const held = send($, 'one', { agentId: 'a1' })
+  await shown
+  const behind = nextQuestion()
+  hideNext()
+  const typed = submit($, 'bridge')
+  await behind
+  await clock.advance(3 * M)
+  expect(sent).toEqual([])
+  reply(DONT, 0)
+  await held
+  await clock.advance(2 * M - 1)
+  expect(sent).toEqual([])
+  await clock.advance(1)
+  await typed
+  expect(sent).toEqual(['go on'])
+})
+
+test('an answer for the whole turn given while the next question is being made ready is asked no more', async ($: Engine, on: On) => {
+  let listings = -Infinity // from the second send on: its receiver's check lists the agents, then the question's words do
+  let release!: () => void
+  const gate = new Promise<void>(r => (release = r))
+  const agents = [{ id: 'a1', name: 'one' }]
+  const { asked, reply, nextQuestion, went } = await peers($, on, { files: runs(8, 'web', 'web'), stored: { 'session:web': record() }, agents, whenListed: () => (++listings === 2 ? gate : undefined) })
+  const shown = nextQuestion()
+  const first = send($, 'one')
+  await shown
+  listings = 0
+  const second = send($, 'two', { to: 'web', agentId: 'a1' })
+  while (listings < 2) await Promise.resolve()
+  reply(DONT_ALL)
+  await first
+  release()
+  expect((await second).reason).toContain('chose not to send it')
+  expect([asked.length, went.length]).toEqual([1, 0])
+})
+
+test('with no turn running, an answer for this turn is for that message alone', async ($: Engine, on: On) => {
+  const { answers, asked } = await peers($, on, { files: { ...runs(8, 'web', 'web'), ...runs(9, 'ops', 'ops') }, stored: { 'session:web': record(), 'session:ops': record() }, agents: [{ id: 'a1', name: 'one' }] })
+  await $.turn.complete(turn)
+  answers.push(SEND_ALL, DONT_ALL, SEND)
+  expect(await send($, 'one', { agentId: 'a1' })).toEqual({ isDelivered: true })
+  expect((await send($, 'two', { agentId: 'a1', to: 'web' })).isDelivered).toBe(false)
+  expect(await send($, 'three', { agentId: 'a1', to: 'ops' })).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(3)
+})
+
+test("what the person types mid-turn lifts Don't send any this turn", async ($: Engine, on: On) => {
+  const { answers, asked } = await peers($, on)
+  answers.push(DONT_ALL)
+  await send($)
+  await submit($, 'composer', { turnId: 't1' })
+  answers.push(SEND)
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(asked).toHaveLength(2)
+})
+
+test("Don't send holds though the session has warmed since; only a reply to it goes", async ($: Engine, on: On) => {
+  const { answers, went, elsewhere, asked } = await peers($, on)
+  answers.push(DONT)
+  await send($)
+  elsewhere('session:api', record({ lastWarm: 0 }))
+  expect((await send($)).reason).toBe(REFUSED)
+  expect([went, asked.length]).toEqual([[], 1])
+  await $.prompt.submit({ text: `<cross-session-message from="uds:${SOCKET}" from-name="api-worker">\nhi`, origin: { kind: 'peer-send-message' }, turnId: 't1' } as never)
+  expect(await send($)).toEqual({ isDelivered: true })
 })
 
 test('an answer that holds for the turn closes the questions behind it, each settled the same way', async ($: Engine, on: On) => {
@@ -235,7 +326,9 @@ test('an answer that holds for the turn closes the questions behind it, each set
 })
 
 test('a question open as the conversation is cleared is closed, and its message not sent', async ($: Engine, on: On) => {
-  const { nextQuestion, went, answers, asked } = await peers($, on)
+  const { nextQuestion, went, answers, asked } = await peers($, on, { files: runs(8, 'web', 'web'), stored: { 'session:web': record() } })
+  answers.push(DONT)
+  await send($, 'hi', { to: 'web' })
   const shown = nextQuestion()
   const held = send($)
   await shown
@@ -243,18 +336,20 @@ test('a question open as the conversation is cleared is closed, and its message 
   expect((await held).isDelivered).toBe(false)
   await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
   await $.turn.start({ text: 'go', turnId: 't2' })
-  answers.push(SEND)
+  answers.push(SEND, SEND)
   expect(await send($)).toEqual({ isDelivered: true }) // nothing said in the conversation before holds here
-  expect([asked.length, went.length]).toEqual([2, 1])
+  expect(await send($, 'hi', { to: 'web' })).toEqual({ isDelivered: true })
+  expect([asked.length, went.length]).toEqual([4, 2])
 })
 
 test('with no one to ask, as under claude -p, it is as unanswered, and says so', async ($: Engine, on: On) => {
-  const { answers, went } = await peers($, on, { isStartLeft: true })
+  const { answers, went, store } = await peers($, on, { isStartLeft: true })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: false })
   await $.turn.start({ text: 'go', turnId: 't1' })
   answers.push({ deny: 'no tool named "AskUserQuestion" in this session' })
   expect((await send($)).reason).toBe(NO_ANSWER.replace("The user was asked whether to send it and didn't answer.", 'There was no one to ask in this session.'))
   expect(went).toEqual([])
+  expect((store.get('session:s1') as { stats: Record<string, unknown> }).stats[dayKey(0)]).toMatchObject({ held: 0, blocked: 1 }) // no question was shown
 })
 
 // ---- the other choices
@@ -373,6 +468,8 @@ test("a plugin's code sends as it likes; a subagent's message to its main conver
   await send($, 'hi', { origin: { kind: 'plugin', plugin: 'other' } })
   await send($, 'done', { to: 'main', agentId: 'a1' })
   expect([asked, went.length]).toEqual([[], 2])
+  await cmd($, 'sending never')
+  expect((await send($, 'hi', { to: 'main' })).isDelivered).toBe(false) // from the main conversation, a session by that name
 })
 
 test("a recipient as SendMessage takes it: a name in any case, a listing's ref, an address", () => {
@@ -390,7 +487,13 @@ test('the sender of a message from another session is read off its envelope alon
 
 // ---- failures: a message goes until the cache there is found cold, and from then on isn't sent on an error
 
-test('a lookup that fails lets the message go; an error after the cache is found cold does not', async ($: Engine, on: On) => {
+test('a lookup that fails lets the message go', async ($: Engine, on: On) => {
+  const { went } = await peers($, on, { settings: { coldSend: 'never' }, agents: [null] }) // reading that listing throws
+  expect(await send($)).toEqual({ isDelivered: true })
+  expect(went).toHaveLength(1)
+})
+
+test('a store that refuses the count changes no answer', async ($: Engine, on: On) => {
   const { went, fillStore, refuseKey } = await peers($, on, { settings: { coldSend: 'never' } })
   refuseKey('session:s1') // the count of it can't be kept: the answer is the same
   expect((await send($)).reason).toBe(NEVER)
@@ -401,7 +504,7 @@ test('a lookup that fails lets the message go; an error after the cache is found
 
 test("an error once the cache there is found cold doesn't wake it: the message isn't sent", async ($: Engine, on: On) => {
   const { went } = await peers($, on, { agents: [{ id: 'a1', name: {} }] }) // a name that is no text: naming the subagent throws
-  expect((await send($, 'hi', { agentId: 'a1' })).reason).toStartWith(`${OPENING} There was no one to ask in this session. Don't resend it.`)
+  expect((await send($, 'hi', { agentId: 'a1' })).reason).toStartWith(`${OPENING} The user couldn't be asked about it. Don't resend it.`)
   expect(went).toEqual([])
 })
 
@@ -450,6 +553,21 @@ test('the record says a turn runs while one does, its folder, and the model chan
   expect(peer()).toMatchObject({ isModelNew: true })
   await $.turn.complete({ ...onSonnet, turnId: 't3' })
   expect(peer()).toMatchObject({ isModelNew: false })
+})
+
+test("just after /resume, the resumed conversation's record keeps its own figures, not those of the one left behind", async ($: Engine, on: On) => {
+  const world: World = { contextTokens: 9_000, stored: { 'session:s2': record({ root: HOME }) } }
+  const { store, clock } = await setup($, on, world)
+  await $.turn.complete(turn)
+  await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
+  await $.classic.SessionStart({ source: 'resume', session_id: 's2', seconds_since_last_response: 134 * 60, context_tokens: 184_000, prompt_cache_likely_expired: true, estimated_cache_write_usd: 0.01 } as never)
+  const tokens = () => (store.get('session:s2') as { peer: { tokens: number } }).peer.tokens
+  expect(tokens()).toBe(184_000) // Claude Code still gives the 9k
+  await cmd($, 'on') // a change that writes the record
+  expect(tokens()).toBe(184_000)
+  world.contextTokens = 185_000
+  await clock.advance(1000)
+  expect(tokens()).toBe(185_000)
 })
 
 test('a message from another session that did wake this one is told with its sender; quiet with agent messages off', async ($: Engine, on: On) => {
@@ -502,6 +620,9 @@ test("Claude's own switch of this session's guard covers what is typed here, not
   expect(wakes()).toBe(false)
   await cmd($, 'guard off')
   expect(wakes()).toBe(true)
+  await call($, 'set', { session: { coldGuard: true } })
+  expect(wakes()).toBe(true)
+  expect(await cmd($, 'guard')).toStartWith('Cold guard on (this session) · agent messages off, with Cold guard · ')
   await cmd($, 'guard reset')
   expect(wakes()).toBe(false)
 })

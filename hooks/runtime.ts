@@ -6,6 +6,7 @@ import type { SessionPromptCache } from 'claude-code'
 import type { BeatSettings, Days, Saved, Ttl } from '../types'
 import { DEFAULTS } from './settings'
 import type { Value } from './settings'
+import type { Receiver } from './peers'
 
 /** A timer or clock the engine runs for us: `$.clock.after` or `$.clock.every`. */
 export type Clock = { cancel: () => void }
@@ -17,7 +18,7 @@ export type ResumeHint = { id: string | undefined; secondsSince: number | undefi
  * The cold guard's question while it's open: its text, which the AskUserQuestion hook knows it by, and how to close it
  * unanswered, with the reason the ask then rejects with; `afkMs`, once Claude Code's auto-continue closed it, its timeout.
  */
-export type Asking = { text: string; close: ((reason: string) => void) | null; afkMs: number | null }
+export type Asking = { text: string; close: ((reason: string) => void) | null; afkMs: number | null; arm: () => void } // `arm` begins its wait
 
 export const fresh: Saved = {
   enabled: false, keepUntil: null, lastReal: null, lastWarm: null, lastRead: null, lastWrote: null, nextAt: null, beats: 0, row: null, small: null,
@@ -113,18 +114,22 @@ export type Runtime = {
   fullReads: Set<string> // the loops (`main`, or a subagent's id) whose copy of `state` is whole: a narrow read of any other is widened
   asking: Asking | null
   // messages between sessions (peers.ts, coldsend.ts)
+  isUsageLate: boolean // just after /resume, Claude Code's figures are still the conversation left behind's
   peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
   isInteractive: boolean // someone can be at this session: not, a question no one was shown is no dismissal
   heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
-  coldAsks: ColdAsk[] // the questions open about messages to cold sessions, the one on show first: Claude Code shows one at a time
-  coldNo: Map<string, string> // the sessions the person chose not to send to, by id, with what they typed: until they write here again
+  coldAsks: ColdAsk[] // the questions open about messages to cold sessions: Claude Code shows one at a time
+  coldNo: Map<string, Refused> // the sessions the person chose not to send to, by id: until they write here again
   coldTurn: 'send' | 'drop' | null // their answer for the rest of this turn
   isColdUnanswered: boolean // such a question ran out: later ones go the same way unasked, until they write here again
   woken: Map<string, number> // the cold sessions a message was delivered to, by id, and when: their caches are being read
 }
 
-/** A question about a message to the cold session `to`: its wait runs from `arm`, called once it's the one on show. */
-export type ColdAsk = Asking & { to: string; arm: () => void }
+/** A question about a message to the cold session `to`. */
+export type ColdAsk = Asking & { to: string }
+
+/** What the person refused to send to: that session as it was found then, and what they typed on the question. */
+export type Refused = { note: string; r: Receiver }
 
 /** What a record adds for other sessions to judge this one's cache by, beside when it was last read. */
 export type PeerFacts = { ttl: Ttl | 'unknown'; expiresAt: number | null; isModelNew: boolean; tokens: number | null }
@@ -142,7 +147,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
-  peer: null, isInteractive: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
+  isUsageLate: false, peer: null, isInteractive: true, heardFrom: new Set(), coldAsks: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()

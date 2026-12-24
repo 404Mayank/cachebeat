@@ -169,6 +169,7 @@ export async function restoreConversation($: EngineInterface, id: string | null,
     ...fresh, paused: RESUMED, seenTtl: kept?.ttl ?? rt.s.seenTtl, heldSince: rt.s.heldSince,
     ...(kept ? { enabled: kept.enabled && !isOver, keepUntil: isOver ? null : kept.keepUntil, beats: kept.beats, guard: kept.guard ?? null, mine: kept.mine ?? {}, stats: daysOf(kept.stats) } : { enabled: rt.cfg.defaultOn }),
   }
+  rt.peer = kept?.peer ?? null
   if (kept?.warm != null) warmFrom(kept.warm)
   // its last request, as the process before saw it: the resume hint counts from its answer, later than the cache does
   if (kept?.turnAt != null) {

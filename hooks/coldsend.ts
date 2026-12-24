@@ -25,10 +25,13 @@ export const DONT_ALL = "Don't send any this turn"
 
 // why this module closed its own question: the ask's rejection carries it, so none is taken for the person's Esc
 const TIMED_OUT = 'unanswered: cachebeat closed the question'
+const NOT_SEEN = 'never shown: cachebeat closed the question'
 const SETTLED = 'answered by an earlier question: cachebeat closed this one'
 
-/** The longest a message is held on a five-minute cache: the agent's own cache ages while it waits for the answer. */
+/** The longest a question stays on show on a five-minute cache: the agent's own cache ages while it waits for the answer. */
 const HELD_5M = 4 * MIN
+/** How long a question may stand unseen behind another dialog before the message is given up. */
+const UNSEEN = 10 * MIN
 
 /** How much of a message the question shows. */
 const SHOWN = 80
@@ -69,11 +72,12 @@ export function notSent(to: string, r: Pick<Receiver, 'view' | 'tokens'>, why: W
   return `${opening} ${NO_ANSWER[why.how]} ${why.isAgents ? decide : `Don't resend it${isSub ? '' : ' unless the user asks'}. C${carryOn}`}`
 }
 
-/** How a message came to have no answer: its question ran out, an earlier one did, or there was nobody to ask (`claude -p`). */
+/** How a message came to have no answer: its question ran out, an earlier one did, there was nobody to ask (`claude -p`), or the question failed or was never shown. */
 const NO_ANSWER = {
   asked: "The user was asked whether to send it and didn't answer.",
   earlier: "The user didn't answer when asked about an earlier message, so wasn't asked about this one.",
   nobody: 'There was no one to ask in this session.',
+  unseen: "The user couldn't be asked about it.",
 }
 
 /** What the person is asked: who the message is for, how cold it is there, what sending costs, how it starts, and what no answer does. */
@@ -93,12 +97,13 @@ export const sending = () => {
 export function heardFromPerson() {
   rt.coldNo.clear()
   rt.isColdUnanswered = false
+  if (rt.coldTurn === 'drop') rt.coldTurn = null
 }
 
 /** What the person has already settled about the session `id`, this turn or since they last wrote; undefined when nothing. */
 const settled = (id: string): Decision | undefined => {
-  const note = rt.coldNo.get(id)
-  if (note !== undefined) return { why: { is: 'refused', note } }
+  const refused = rt.coldNo.get(id)
+  if (refused) return { why: { is: 'refused', note: refused.note } }
   return rt.coldTurn === 'drop' ? { why: { is: 'refused', note: '' } } : rt.coldTurn === 'send' ? { how: null } : undefined
 }
 
@@ -110,57 +115,71 @@ async function nameOf($: EngineInterface, agentId: string | undefined) {
   return name ? `Claude's subagent "${oneLine(name, 60)}"` : 'A subagent of Claude'
 }
 
-/**
- * Asks the person about a message, held meanwhile. Resolves `once` for this message alone, `settled` where their answer
- * holds for more (kept, and read through `settled`), `unanswered`, `nobody` where no one could be asked, or `again` when
- * an earlier question's answer closed this one, or `left` when the turn or the conversation was left with it open.
- */
-async function askPerson($: EngineInterface, text: string, r: Receiver, agentId: string | undefined, signal: AbortSignal): Promise<'once' | 'settled' | 'unanswered' | 'nobody' | 'again' | 'left'> {
+/** What came of a question: `answered` where their answer is kept, and read through `settled`; `again` when an earlier question's answer covers this one, or woke the session. */
+type Came = 'once' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
+
+/** Whether an earlier answer, or silence, or a message delivered since, leaves nothing to ask about the session `id`. */
+const isOvertaken = (id: string) => rt.isColdUnanswered || settled(id) !== undefined || rt.woken.has(id)
+
+/** Asks the person about a message, held meanwhile. The question's wait runs from when it is drawn (`arm`, guard.ts). */
+async function askPerson($: EngineInterface, text: string, r: Receiver, agentId: string | undefined, signal: AbortSignal): Promise<Came> {
   const { coldSendWait, coldSendUnanswered } = sending()
   // a subagent's cache lives five minutes, whatever the main conversation's does
   const isShort = agentId !== undefined || (rt.isTtlKnown && rt.ttl === '5m')
   const wait = isShort ? Math.min(coldSendWait * MIN, HELD_5M) : coldSendWait * MIN
-  let timer: { cancel: () => void } | undefined
+  const from = await nameOf($, agentId)
+  if (isOvertaken(r.id)) return 'again'
+  let shown: { cancel: () => void } | undefined
   const open: ColdAsk = {
-    text: question(await nameOf($, agentId), text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id,
-    arm: () => (timer ??= $.clock.after(wait, () => open.close?.(TIMED_OUT))),
+    text: question(from, text, r, wait, coldSendUnanswered), close: null, afkMs: null, to: r.id,
+    arm: () => {
+      unseen.cancel()
+      shown ??= $.clock.after(wait, () => open.close?.(TIMED_OUT))
+    },
   }
-  await countDay($, { held: 1 })
-  await save($)
+  const unseen = $.clock.after(UNSEEN, () => open.close?.(NOT_SEEN))
+  rt.coldAsks.push(open)
+  let isAsked = true
   try {
-    rt.coldAsks.push(open)
-    if (rt.coldAsks[0] === open) open.arm()
     const answer = await $.ui.ask(open.text, { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' })
     if (signal.aborted) return 'left'
-    if (answer === SEND) return 'once'
+    // a background subagent's question can be answered with no turn running, when "this turn" is this message alone
+    if (answer === SEND || (answer === SEND_ALL && !rt.busy)) return 'once'
     if (answer === SEND_ALL) rt.coldTurn = 'send'
-    else if (answer === DONT_ALL) rt.coldTurn = 'drop'
-    else rt.coldNo.set(r.id, answer === DONT ? '' : answer.trim()) // or words typed under the dialog's own last row
-    return 'settled'
+    else if (answer === DONT_ALL && rt.busy) rt.coldTurn = 'drop'
+    else rt.coldNo.set(r.id, { note: answer === DONT || answer === DONT_ALL ? '' : answer.trim(), r }) // or words typed under the dialog's own last row
+    return 'answered'
   } catch (err) {
     const why = String(err)
     if (why.includes(SETTLED)) return 'again'
     if (why.includes(LEFT_BEHIND) || signal.aborted) return 'left'
+    if (why.includes(NOT_SEEN)) return 'unseen'
     if (why.includes(TIMED_OUT) || open.afkMs !== null) {
       rt.isColdUnanswered = true
       return 'unanswered'
     }
     // the dialog never came up (`claude -p` has none), or came up where there is no one: nobody chose anything
-    if (open.close === null || !rt.isInteractive) return 'nobody'
-    rt.coldNo.set(r.id, '') // Esc
-    return 'settled'
+    if (open.close === null || !rt.isInteractive) {
+      isAsked = false
+      return 'nobody'
+    }
+    rt.coldNo.set(r.id, { note: '', r }) // Esc
+    return 'answered'
   } finally {
-    timer?.cancel()
+    unseen.cancel()
+    shown?.cancel()
     rt.coldAsks = rt.coldAsks.filter(ask => ask !== open)
+    if (isAsked) {
+      await countDay($, { held: 1 })
+      await save($)
+    }
   }
 }
 
-/** After a question closed: those behind it that its answer covers, or whose session it woke, close too; the next one's wait begins. */
+/** After a question closed: those behind it that its answer covers close too, and a typed message's behind them all begins its wait. */
 function passOn() {
-  for (const ask of rt.coldAsks) {
-    if (rt.isColdUnanswered || settled(ask.to) || rt.woken.has(ask.to)) ask.close?.(SETTLED)
-  }
-  rt.coldAsks[0]?.arm()
+  for (const ask of rt.coldAsks) if (isOvertaken(ask.to)) ask.close?.(SETTLED)
+  if (!rt.coldAsks.length) rt.asking?.arm()
 }
 
 /** A message to a cold session goes, `how` saying it wasn't the person who sent it on (null when it was), or doesn't, and why. */
@@ -175,14 +194,16 @@ async function decide($: EngineInterface, text: string, r: Receiver, isMarked: b
   if (coldSend === 'never') return { why: { is: 'never' } }
   if (coldSend === 'decide') return isMarked ? byAgent : { why: { is: 'decide' } }
   const noAnswer = (how: keyof typeof NO_ANSWER): Decision =>
-    coldSendUnanswered === 'send' ? { how: how === 'nobody' ? ', with no one to ask' : ', unanswered' }
+    coldSendUnanswered === 'send' && how !== 'unseen' ? { how: how === 'nobody' ? ', with no one to ask' : ', unanswered' }
       : coldSendUnanswered === 'decide' && isMarked ? byAgent
       : { why: { is: 'unanswered', how, isAgents: coldSendUnanswered === 'decide' } }
   if (rt.isColdUnanswered) return noAnswer('earlier')
   const came = await askPerson($, text, r, agentId, signal)
-  return came === 'once' ? { how: null } : came === 'settled' ? settled(r.id)! : came === 'again' ? null
-    : came === 'left' ? { why: { is: 'unanswered', how: 'asked', isAgents: false } } // no one reads it: the turn is over
-    : noAnswer(came === 'nobody' ? 'nobody' : 'asked')
+  if (came === 'once') return { how: null }
+  if (came === 'answered') return settled(r.id)!
+  if (came === 'again') return null
+  if (came === 'left') return { why: { is: 'unanswered', how: 'asked', isAgents: false } } // no one reads it: the turn is over
+  return noAnswer(came === 'unanswered' ? 'asked' : came)
 }
 
 /** The messages found to be for a cold session and not yet decided, by what tells one from another: one whose hook fails isn't sent. */
@@ -203,7 +224,7 @@ export function coldSendHooks(on: On) {
     // fails open until the cache there is found cold, and from then on closed: an error here must not wake it
     try {
       while (!decision) {
-        r = await coldReceiver($, e.to)
+        r = await coldReceiver($, e.to, e.agentId !== undefined)
         if (!r) {
           judged.delete(keyOf(e))
           return next(message)
@@ -231,6 +252,6 @@ export function coldSendHooks(on: On) {
     const r = judged.get(keyOf(e))
     judged.delete(keyOf(e))
     if (next.called || !r) return next(e)
-    return { isDelivered: false, reason: notSent(e.to, r, { is: 'unanswered', how: 'nobody', isAgents: false }, e.agentId !== undefined) }
+    return { isDelivered: false, reason: notSent(e.to, r, { is: 'unanswered', how: 'unseen', isAgents: false }, e.agentId !== undefined) }
   })
 }

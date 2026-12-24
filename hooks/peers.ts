@@ -25,6 +25,7 @@ const WAKING = 5 * MIN
  * leaves the last one.
  */
 export async function notePeer($: EngineInterface) {
+  if (rt.isUsageLate) return
   // nothing cached here: no one can wake it to a cost, and a session never used keeps no record
   if (rt.s.lastWarm === null) {
     rt.peer = null
@@ -109,13 +110,15 @@ export type Receiver = { id: string; name: string; view: CacheView; tokens: numb
 /**
  * The session `to` names, when a message would wake its cold cache; null when the message should just go: warm or
  * unguarded (`coldView`), being answered (`rt.heardFrom`), just woken from here, or not a session found running here with
- * a record. An agent of this session's own by that name is no session.
+ * a record. One the person refused is given as they saw it, warm since or not. An agent of this session's own by that name is no session.
  */
-export async function coldReceiver($: EngineInterface, to: string): Promise<Receiver | null> {
-  if (to.trim() === 'main') return null // a subagent's message to its own main conversation
+export async function coldReceiver($: EngineInterface, to: string, isSub: boolean): Promise<Receiver | null> {
+  if (isSub && to.trim() === 'main') return null // a subagent's message to its own main conversation
   let session = named(await runningSessions($), to)
   if (!session || session.id === rt.conv) return null
   if (session.address && rt.heardFrom.has(session.address)) return null // a reply: that session waits for it
+  const refused = rt.coldNo.get(session.id)
+  if (refused) return refused.r
   const now = await $.clock.now()
   const wokenAt = rt.woken.get(session.id)
   if (wokenAt !== undefined && now - wokenAt < WAKING) return null

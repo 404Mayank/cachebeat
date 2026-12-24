@@ -238,13 +238,24 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   const answers: Answer[] = []
   const waiting: ((a: Answer) => void)[] = [] // the questions held open, in the order asked
   let isAsked: (() => void) | null = null
+  // Claude Code draws one dialog at a time: a question held open is drawn at once, or, after `hideNext()`, stands behind another until `draw(nth)`
+  const dialogs: unknown[][] = []
+  let isHidden = false
+  const draw = async (nth: number) => {
+    const ui = await $.ui.mount({ plugin: 'cachebeat', surface: 'terminal', component: 'AskUserQuestion', requestId: `ask${nth}`, props: { tool: 'AskUserQuestion', questions: dialogs[nth]! } } as never)
+    await ui.unmount()
+  }
   on('tool.call', { tool: 'AskUserQuestion' }, async (_$, e) => {
     const q = e.questions[0]!.question
     asked.push(q)
     offered.push((e.questions[0]!.options as { label: string }[]).map(o => o.label))
     questions.push(q.replace(/^cachebeat: /, '').replace(/ Unanswered, [^.]*\.(?= Send it\?$)/, '')) // the deadline, a clock time, is read through `asked`
+    const isOpen = !answers.length
+    if (isOpen) dialogs.push(e.questions as unknown[])
+    if (isOpen && !isHidden) await draw(dialogs.length - 1)
+    isHidden = false
     isAsked?.()
-    const a = answers.length ? answers.shift()! : await new Promise<Answer>(r => waiting.push(r))
+    const a = isOpen ? await new Promise<Answer>(r => waiting.push(r)) : answers.shift()!
     if (typeof a !== 'string' && 'deny' in a) return { deny: a.deny }
     if (typeof a !== 'string') {
       const typed = a.typed === undefined ? {} : { [q]: a.typed }
@@ -260,7 +271,7 @@ export const setup = async ($: Engine, on: On, world: World = {}) => {
   const start = () => $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   if (!world.isStartLeft) await start()
   return {
-    start, questions, asked, offered, answers, sent, fills, reply: (a: Answer, nth = waiting.length - 1) => waiting[nth]?.(a),
+    start, draw, hideNext: () => (isHidden = true), questions, asked, offered, answers, sent, fills, reply: (a: Answer, nth = waiting.length - 1) => waiting[nth]?.(a),
     nextQuestion: () => new Promise<void>(r => (isAsked = r)), breakUsage: () => (isUsageBroken = true), unbind: () => (isUnbound = true), fixUsage: () => (isUsageBroken = false),
     // resolves once the read is parked
     holdGet: (key: string, until: Promise<void>, nth = 1) => new Promise<void>(parked => getsHeld.set(key, { nth, until, parked })),

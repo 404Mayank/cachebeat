@@ -122,7 +122,7 @@ export function lifecycleHooks(on: On) {
       await $.command.register({
         name: 'cachebeat',
         description: 'Keep the prompt cache warm while idle',
-        argumentHint: '[on|off|<time, like 2h>|now|guard on|off|stats|global …|local …|settings]',
+        argumentHint: '[on|off|<time, like 2h>|now|guard …|sending …|stats|global …|local …|settings]',
         immediate: true,
       })
       await $.tool.register(STATE)
@@ -180,7 +180,12 @@ export function lifecycleHooks(on: On) {
         rt.isResumeUnsaid = false
         await restoreConversation($, id)
         seedFromResume(hint)
+        rt.isUsageLate = true // for under a second: its record keeps what it said of its cache until then
         await schedule($)
+        $.clock.after(SETTLE, () => {
+          rt.isUsageLate = false
+          fireAndForget($, notePeer($).then(() => save($)), 'resume')
+        })
         // the resumed conversation is drawn once this hook settles: a line logged before that is drawn over
         $.clock.after(SETTLE, () => fireAndForget($, sayResumed($), 'resume line', 'transcript'))
       } else if (rt.isRestored) await takeHint($, hint)

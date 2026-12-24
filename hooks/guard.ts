@@ -96,15 +96,16 @@ async function noteColdSend($: EngineInterface, how: string, isSaid = true) {
 
 /** Asks the cold guard's question; resolves the answer, or null when it was dismissed, closed unanswered, or couldn't be asked. */
 async function askCold($: EngineInterface, text: string, options: string[], wait: 'drop' | number) {
-  const open: Asking = { text, close: null, afkMs: null }
-  rt.asking = open
+  // past the wait, the AskUserQuestion hook closes the dialog, and the ask rejects with the timer's own reason
+  // under don't send, a ceiling: the question closes and the message is dropped, so the messages queued behind it go on
   let timer: { cancel: () => void } | undefined
+  const arm = () => (timer ??= $.clock.after(wait === 'drop' ? DROP_AFTER : wait * MIN, () => open.close?.(wait === 'drop' ? LEFT_OPEN : TIMED_OUT)))
+  const open: Asking = { text, close: null, afkMs: null, arm }
+  rt.asking = open
   try {
     await countDay($, { held: 1 })
     await save($)
-    // past the wait, the AskUserQuestion hook closes the dialog, and the ask rejects with the timer's own reason
-    // under don't send, a ceiling: the question closes and the message is dropped, so the messages queued behind it go on
-    timer = $.clock.after(wait === 'drop' ? DROP_AFTER : wait * MIN, () => open.close?.(wait === 'drop' ? LEFT_OPEN : TIMED_OUT))
+    if (!rt.coldAsks.length) arm() // else behind a question about an agent's message: from when it's drawn, or that one closes
     let answer: string | null = null
     let closed: Closed = null
     let afkAfter: number | null = null
@@ -132,7 +133,8 @@ export function guardHooks(on: On) {
   on('prompt.submit', async ($, e, next) => {
     if (ASKED_ORIGINS.includes(e.origin.kind)) heardFromPerson()
     // a message from another session, read by the turn it joins or starts: until that turn ends, one back is a reply
-    const sender = e.origin.kind === 'peer' ? senderOf(e.text) : null
+    const isPeer = e.origin.kind === 'peer' || e.origin.kind === 'peer-send-message'
+    const sender = isPeer ? senderOf(e.text) : null
     if (sender?.address) rt.heardFrom.add(sender.address)
     // mid-turn, the turn's own requests read the cache anyway
     if (e.turnId !== undefined || rt.busy) return next(e)
@@ -165,7 +167,7 @@ export function guardHooks(on: On) {
     if (!ASKED_ORIGINS.includes(e.origin.kind)) {
       // another session's message is that session's to ask about, before it leaves (coldsend.ts); said here unless the
       // person has it that such messages just go
-      const isLet = e.origin.kind === 'peer' && !{ ...rt.cfg, ...rt.s.mine }.coldGuardAgents
+      const isLet = isPeer && !{ ...rt.cfg, ...rt.s.mine }.coldGuardAgents
       await noteColdSend($, sender?.name ? ` by "${sender.name}"` : '', !isLet)
       return next(e)
     }
@@ -223,6 +225,13 @@ export function guardHooks(on: On) {
       return r
     })
     return Promise.race([shown, closed])
+  })
+
+  // a question's wait runs from when it is drawn: it can stand behind another of Claude Code's dialogs, one at a time, unseen
+  on('ui.render', { component: 'AskUserQuestion' }, (_$, e, next) => {
+    const text = (e.props.questions[0] as { question?: unknown } | undefined)?.question
+    for (const ask of [rt.asking, ...rt.coldAsks]) if (ask?.text === text) ask?.arm()
+    return next(e)
   })
 
   // Claude Code asks at a /model switch of its own when the cache is warm and the switch is the person's: observed only,
