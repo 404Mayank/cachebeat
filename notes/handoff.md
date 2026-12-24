@@ -8,9 +8,9 @@
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
 
-## 0.13.0 built, waiting for the user's yes (2026-12-24): the cold guard for messages between sessions
+## 0.13.0 shipped (2026-12-24): the cold guard for messages between sessions
 
-- **State:** built on `dev-0.13.0`, with a draft PR from `v0.13.0` into `main`. The user said "don't publish it. Ask me first": no merge, tag or release before that.
+- **Released:** [PR #25](https://github.com/404Mayank/cachebeat/pull/25), `main` fast-forwarded to `8b49c20`, CI tagged `cachebeat--v0.13.0` (781 tests on 2.1.357 and latest). `dev` fast-forwarded to `dev-0.13.0`, then `main` merged in. Release notes are CI's generated ones. Not rerun with real models: the last wording pass (the card's texts, `tellTheUser`, the two chat sizes).
 - **What:** `session.send` in the sending session asks (default), leaves it to the agent, never sends or always sends, when the receiver's cache is cold. How it flows is in [architecture.md](architecture.md), "The cold guard between sessions"; what the probes found is in [mods-gotchas.md](mods-gotchas.md), "Messages between sessions". The user settled the design and every agent-facing text ("Yes, build it"). Agent texts are statements, never "I", with session names in double quotes and square brackets only for `[cachebeat]` and `[send cold]`.
 - **Checked:** 781 tests, the new code mutation-checked, `tsc`, and live in tmux on 2.1.358 against a stand-in API: every setting, each answer, both fallbacks and send, Claude Code's auto-continue, `claude -p`, subagents, a question hidden behind the model's own, replies after five minutes (to an idle and to a busy session), a killed receiver (and one killed and resumed), `/resume` within a session, a runtime folder whose path the envelope encodes. Three rounds of Opus review and a re-review of the fixes after each; their points are fixed but for those below.
 - **Tried with real models** (Opus, Sonnet, Haiku) on the user's laptop, the card included (`11f18e3`, nine checks). From that run: the card's words were redone (from what to what, by the menu's names), the tool tells `coldGuardTokens` ("chats from") from `skipSmallTokens`, and what Claude must pass on when it turns Cold guard off comes first in the answer, as `tellTheUser`.
