@@ -1,4 +1,4 @@
-# Handoff: 0.13.0 built, not shipped (2026-12-24)
+# Handoff: 0.13.1 shipped (2026-12-25)
 
 > Temporary handoff for the next agent: what's open and how the work is run. Not project documentation. Rewrite it at the next wrap-up, and delete it once the open items are done or moved.
 
@@ -7,6 +7,18 @@
 - [plan-0.10.0.md](plan-0.10.0.md) holds 0.10.0's design and every decision; [plan-demo-gif.md](plan-demo-gif.md) the demo GIF's.
 - [mods-gotchas.md](mods-gotchas.md) holds what took time to find out.
 - [README.md](README.md) covers branches and releases.
+
+## 0.13.1 shipped (2026-12-25): sessions that share a name
+
+- **Released:** [PR #27](https://github.com/404Mayank/cachebeat/pull/27), three commits off `main` (`632cc16` built it, `e8509b4` fixed its review's findings, `3bb2733` is README only). `main` fast-forwarded to `3bb2733`, CI tagged `cachebeat--v0.13.1` (833 tests on 2.1.357 and latest), then `main` merged into `dev`. Release notes are CI's generated ones. Floor unchanged (2.1.357).
+- **What:** an agent's message to one of several sessions of a name (`api [2d6352]`) went with no check, even on never send. How it is guarded now, and the user's rule for a ref nobody recorded, are in [architecture.md](architecture.md), "The cold guard between sessions", 2; what was found is in [mods-gotchas.md](mods-gotchas.md), "Messages between sessions".
+- **Checked:** 833 tests, each new condition mutation-checked, `tsc`, and live in tmux on 2.1.358 with Haiku and `FORCE_PROMPT_CACHING_5M=1`, 0.13.0 as the control: recorded and unrecorded refs, ask and never send, one of the two warm, two terminals, one of them killed, `/clear`, `/resume`, a hook that refuses `ListAgents`. The plan and the diff each had an Opus critique.
+- **Files can't be checked live on 2.1.358:** no session is offered SendFile, `--tools SendFile` included, and a plugin's `$.tool.call` answers `no tool named "SendFile" in this session`. Only the unit tests cover the guard on files. Try again when Claude Code offers the tool.
+- **Not checked live, the user's call (2026-12-25):** "leave it out and mention it in the README", on a message to a cloud session. A session on another computer wasn't checked either. The unit tests cover both. To check: a small cloud session of the same name as two cold local ones, one message to its ref, then archive it.
+- **Known, not fixed:** with exactly one session of the name here, a message to the `[ref]` of one in the cloud or on another computer is judged as the local one's, so it can be held (`aimed` checks `ListAgents`' rows only where several are found here). The README's Limits says so.
+- **Not settled:** whether an enable or a worker respawn that keeps the module's state drops its timers. If so, `learnRef`'s retries end there, and the session goes without its ref.
+- **README, the user's rule for it (2026-12-25):** keep it short, and no line saying that shared names go unchecked.
+- **Open:** [PR #26](https://github.com/404Mayank/cachebeat/pull/26) (README gaps of 0.13.0) is cut from `8b49c20`, so it needs `main` merged in, and a version bump to reach users.
 
 ## 0.13.0 shipped (2026-12-24): the cold guard for messages between sessions
 
@@ -49,7 +61,7 @@
 - **What:** a used-up usage limit, or a rate-limited beat, makes beats wait instead of turning beating off for good ([mods-gotchas.md](mods-gotchas.md), "Usage limits"). Floor raised to Claude Code 2.1.355.
 - **Checked:** the suite, types, a mutation of each fix, and live in tmux against a local stand-in for the API, with 0.12.2 as the control. Not checked against a real limit running out.
 - **Open, for the user:** a beat at the limit's reset, when that falls before the cache lapses. It would save the cache in that case alone (10 minutes of each hour on auto).
-- **Tests that fail on a busy or non-UTC machine, not from this change:** two that step through 3 minutes of animation frames pass 5s under load (`the beat line goes after a blank line…`, `by default the beat line keeps a blank line…`; both pass run alone), and `every form of the command typed over a running turn…` expects UTC clock times.
+- **Tests that fail on a busy machine, not from this change:** two that step through 3 minutes of animation frames pass 5s under load (`the beat line goes after a blank line…`, `by default the beat line keeps a blank line…`; both pass run alone).
 
 ## 0.12.1 shipped (2026-12-12)
 
