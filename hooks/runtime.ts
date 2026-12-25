@@ -6,7 +6,7 @@ import type { SessionPromptCache } from 'claude-code'
 import type { BeatSettings, Days, Saved, Ttl } from '../types'
 import { DEFAULTS } from './settings'
 import type { Theirs, Value } from './settings'
-import type { Receiver } from './peers'
+import type { Receiver, Target } from './peers'
 
 /** A timer or clock the engine runs for us: `$.clock.after` or `$.clock.every`. */
 export type Clock = { cancel: () => void }
@@ -117,6 +117,9 @@ export type Runtime = {
   // messages between sessions (peers.ts, coldsend.ts)
   isUsageLate: boolean // just after /resume, Claude Code's figures are still the conversation left behind's
   peer: PeerFacts | null // what other sessions judge this one's cache by, as last worked out between turns: kept in its record
+  ref: string | null // what Claude Code tells this process from another of its name by, once known: the same through /clear, /rename and /resume
+  refAsks: number // the times it was asked for: from the first, `learnRef` asks again by itself
+  lastRef: string // the ref, its conversation and the day as last written, so a save writes only what changed
   hasSurface: boolean // something here draws, so a question is heard as it shows; a run of the SDK's has nothing
   heardFrom: Set<string> // the addresses of the sessions whose messages the running turn read: a message back to one is a reply
   held: HeldAsk[] // the questions open about messages to cold sessions and settings: Claude Code shows one at a time
@@ -129,7 +132,7 @@ export type Runtime = {
 }
 
 /** A question about a message to the cold session `to`, or, with none, about a setting Claude would loosen (loosen.ts). */
-export type HeldAsk = Asking & { to: string | null; isShown: boolean }
+export type HeldAsk = Asking & { to: Target | null; isShown: boolean }
 
 /** What the person refused to send to: that session as it was found then, and what they typed on the question. */
 export type Refused = { note: string; r: Receiver }
@@ -150,7 +153,7 @@ export const newRuntime = (): Runtime => ({
   conv: null, convs: 0, lastKept: '', keeping: Promise.resolve(), isStoreFull: false, others: null, resumeHint: null, isRestored: false,
   isResumeUnsaid: false, offNote: null, lastCarried: '', parked: null, handedTo: null,
   isStarted: false, fullReads: new Set(), asking: null,
-  isUsageLate: false, peer: null, hasSurface: true, heardFrom: new Set(), held: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, loosenNo: new Map(), isLoosenUnanswered: false, woken: new Map(),
+  isUsageLate: false, peer: null, ref: null, refAsks: 0, lastRef: '', hasSurface: true, heardFrom: new Set(), held: [], coldNo: new Map(), coldTurn: null, isColdUnanswered: false, loosenNo: new Map(), isLoosenUnanswered: false, woken: new Map(),
 })
 
 export const rt: Runtime = newRuntime()

@@ -164,6 +164,127 @@ test('a conversation\'s record is written when its on/off, keep-alive time or be
   expect(store.get('session:s1')).toMatchObject({ enabled: false, keepUntil: null, beats: 1 })
 })
 
+/** Answers Claude Code's list of sessions, with the refs given in turn (null: a list without one), the last again after; counts the calls. */
+const lists = (on: On, ...refs: (string | null)[]) => {
+  const asked: number[] = []
+  on('tool.call', { tool: 'ListAgents' }, () => {
+    const ref = refs[Math.min(asked.push(1), refs.length) - 1]!
+    return { result: { listing: ref === null ? 'No other sessions.' : `This session is api [${ref}] — the name other sessions use to message it.\n\nPeer sessions (1):\n  api [ffffff]` } } as never
+  })
+  return asked
+}
+const REF = 'ref:2d6352'
+
+test("the store says which conversation a session's ref means, once its cache is worth guarding, and follows it through /clear and /resume", async ($: Engine, on: On) => {
+  const asked = lists(on, '2d6352')
+  const { store } = await setup($, on, { stored: { 'session:s2': { ...on2, warm: 0 } } })
+  await cmd($, 'on')
+  expect(asked).toEqual([])
+  await $.turn.complete(turn)
+  expect(store.get(REF)).toEqual({ v: 1, at: 0, id: 's1' })
+  await $.session.end({ reason: 'clear', sessionId: 's1', resume: { id: 's1' } })
+  await $.classic.SessionStart({ source: 'clear', session_id: 's3' } as never)
+  expect(store.get(REF)).toEqual({ v: 1, at: 0, id: 's3' }) // before a turn there: a message to it is not one to the conversation left behind
+  await $.session.end({ reason: 'resume', sessionId: 's3', resume: { id: 's3' } })
+  await $.classic.SessionStart(hintOf(60, 's2'))
+  expect(store.get(REF)).toEqual({ v: 1, at: 0, id: 's2' })
+  expect(asked).toHaveLength(1)
+})
+
+test('a ref listed only after the turn has ended is kept all the same, and asked for once meanwhile', async ($: Engine, on: On) => {
+  let answer!: () => void
+  const listing = new Promise<void>(r => (answer = r))
+  let asked = 0
+  on('tool.call', { tool: 'ListAgents' }, async () => {
+    asked++
+    await listing
+    return { result: { listing: 'This session is api [2d6352] — the name other sessions use to message it.' } } as never
+  })
+  const { store, clock } = await setup($, on)
+  await $.turn.complete(turn)
+  await cmd($, 'on')
+  await cmd($, 'off')
+  expect([store.has(REF), asked]).toEqual([false, 1])
+  answer()
+  await clock.advance(1)
+  expect([store.get(REF), asked]).toEqual([{ v: 1, at: 0, id: 's1' }, 1])
+})
+
+test('a ref is written when what it means changes, and once a day besides, so that a pruning brings no lasting end to it', async ($: Engine, on: On) => {
+  lists(on, '2d6352')
+  const { store, clock } = await setup($, on)
+  await $.turn.complete(turn)
+  store.delete(REF)
+  await $.turn.complete(turn)
+  expect(store.has(REF)).toBe(false) // not at every save
+  await clock.advance(DAY)
+  await $.turn.complete(turn)
+  expect(store.get(REF)).toEqual({ v: 1, at: DAY, id: 's1' })
+})
+
+test("a resume hint that names another conversation than the one restored takes this session's ref to it", async ($: Engine, on: On) => {
+  lists(on, '2d6352')
+  const { store, clock } = await setup($, on, { chat: CHAT, stored: { 'session:s1': { ...on2, warm: 0 } } })
+  await clock.advance(1)
+  expect(store.get(REF)).toMatchObject({ id: 's1' })
+  await $.classic.SessionStart(hintOf(60, 's2', 'fork'))
+  expect(store.get(REF)).toMatchObject({ id: 's2' })
+})
+
+test('a session whose ref a list does not say asks again by itself, 30 seconds and two minutes on, then says it goes without', async ($: Engine, on: On) => {
+  const asked = lists(on, null, null, null, '2d6352')
+  const { store, clock, refLogs } = await setup($, on)
+  for (let i = 0; i < 5; i++) await $.turn.complete(turn)
+  expect(asked).toHaveLength(1)
+  await clock.advance(30_000 - 1)
+  expect(asked).toHaveLength(1)
+  await clock.advance(1)
+  expect(asked).toHaveLength(2)
+  await clock.advance(2 * M - 1)
+  expect([asked.length, refLogs]).toEqual([2, []])
+  await clock.advance(1)
+  expect(refLogs).toEqual(["no ref of this session's own after 3 tries, so others can't tell it from one of its name: the list doesn't say it"])
+  await clock.advance(10 * M)
+  await $.turn.complete(turn)
+  expect([asked.length, store.has(REF), refLogs.length]).toEqual([3, false, 1])
+})
+
+test('a ref learned at a second try is kept, and asked for no more', async ($: Engine, on: On) => {
+  const asked = lists(on, null, '2d6352')
+  const { store, clock, refLogs } = await setup($, on)
+  await $.turn.complete(turn)
+  await clock.advance(30_000)
+  expect(store.get(REF)).toMatchObject({ id: 's1' })
+  await clock.advance(10 * M)
+  await $.turn.complete(turn)
+  expect([asked.length, refLogs]).toEqual([2, []])
+})
+
+for (const [name, answer, why] of [
+  ['refused by a hook', () => ({ deny: 'not here' }), 'not here'],
+  ['failing', () => { throw new Error('no list') }, 'no implementation for tool.call'], // how the kit says a call threw
+] as const) {
+  test(`going without its ref, a session says why: the list ${name}`, async ($: Engine, on: On) => {
+    on('tool.call', { tool: 'ListAgents' }, answer as never)
+    const { clock, refLogs } = await setup($, on)
+    await $.turn.complete(turn)
+    await clock.advance(3 * M)
+    expect(refLogs).toHaveLength(1)
+    expect(refLogs[0]).toContain(why)
+  })
+}
+
+test('a ref the store refused is written at the next save', async ($: Engine, on: On) => {
+  lists(on, '2d6352')
+  const { store, refuseKey } = await setup($, on)
+  refuseKey(REF)
+  await $.turn.complete(turn)
+  expect(store.has(REF)).toBe(false)
+  refuseKey(REF, false)
+  await $.turn.complete(turn)
+  expect(store.get(REF)).toEqual({ v: 1, at: 0, id: 's1' })
+})
+
 test("a /clear whose end runs past Claude Code's bound still keeps the new conversation's record, from zero", async ($: Engine, on: On) => {
   // a hook further down the end runs long: Claude Code cuts it at its bound and starts the new conversation meanwhile
   let open!: () => void
@@ -265,9 +386,9 @@ test('a beat on its way across /resume is set aside: the resumed conversation ke
 test('records not written for 30 days are dropped as a session starts', async ($: Engine, on: On) => {
   const { store } = await setup($, on, {
     settings: { interval: 3 },
-    stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY }, 'session:junk': 'x', customs: { interval: 7 } },
+    stored: { 'session:old': { ...on2, at: -31 * DAY }, 'session:recent': { ...on2, at: -29 * DAY }, 'session:junk': 'x', customs: { interval: 7 }, 'ref:a1': { v: 1, at: -31 * DAY, id: 'recent' }, 'ref:b2': { v: 1, at: -29 * DAY, id: 'recent' }, 'ref:c3': 'x' },
   })
-  expect([...store.keys()].filter(k => k !== 'settings' && k !== 'introduced').sort()).toEqual(['customs', 'prunedAt', 'session:recent'])
+  expect([...store.keys()].filter(k => k !== 'settings' && k !== 'introduced').sort()).toEqual(['customs', 'prunedAt', 'ref:b2', 'session:recent'])
 })
 
 test('a store too full for any write still has its old records pruned, and the session starts', async ($: Engine, on: On) => {
