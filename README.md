@@ -286,7 +286,7 @@ A folder is where the session started, or where `/cd` or a worktree move took it
 - Turning **Cold guard** off asks nothing, since it then covers only the messages you type: agents' messages are still checked, and the menu says `off for your messages`.
 - What you change yourself, in the menu or by typing `/cachebeat`, never asks. An agent that runs those commands can't loosen anything with them, but one that can edit any file could edit cachebeat's own.
 
-What the guard between sessions doesn't cover: messages to a session on another machine, or to one without cachebeat or with an older version; what a plugin's own code sends; an agent that opens the conversation itself (`claude --resume` in a shell); and one waking an older subagent of its own.
+What the guard between sessions doesn't cover: messages to a session on another machine or in the cloud (one that shares its name with a cold session here can be held as if it were for that one), or to one without cachebeat or with an older version; what a plugin's own code sends; an agent that opens the conversation itself (`claude --resume` in a shell); and one waking an older subagent of its own.
 
 With **Skip small chats** on, cachebeat tells you up front when a chat is under your minimum, once in the log and in the turn line: `♡ beats skip · this chat is 38k tokens, under your 50k minimum`. It starts beating as soon as the chat grows past the minimum.
 
