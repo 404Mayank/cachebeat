@@ -88,6 +88,9 @@ export function plain(address: string) {
   }
 }
 
+// Session files keep the original spacing. Claude Code folds whitespace when listing and matching names.
+const sessionName = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase()
+
 /**
  * A recipient as the SendMessage tool takes it: a session's name, in any case, perhaps with the ` [ref]` a listing gives
  * it, or its address (`uds:<socket>`, or the socket's path alone).
@@ -96,8 +99,9 @@ export function isTo(to: string, session: { name: string; address: string }) {
   const said = to.trim()
   const address = said.replace(/^uds:/, '')
   if (address !== said || /^(?:\/|\\\\|[a-z]:\\)/i.test(said)) return session.address !== '' && plain(session.address) === plain(address)
-  const name = session.name.trim().toLowerCase()
-  return name !== '' && (said.toLowerCase() === name || said.replace(/\s*\[[0-9a-f]+\]$/i, '').toLowerCase() === name)
+  const name = sessionName(session.name)
+  const target = sessionName(said)
+  return name !== '' && (target === name || target.replace(/\s*\[[0-9a-f]+\]$/i, '') === name)
 }
 
 /** The running sessions `to` could mean, this one aside: one by that very name before one that a listing's ref on it would leave. */
@@ -108,7 +112,7 @@ const named = (sessions: Running[] | null, to: string) => {
   return exact.length ? exact : found
 }
 
-const isNamed = (to: string, session: { name: string }) => session.name.trim().toLowerCase() === to.trim().toLowerCase()
+const isNamed = (to: string, session: { name: string }) => sessionName(session.name) === sessionName(to)
 
 /**
  * Whom a message is for: the conversations it could reach, and what an answer about it is kept by: the conversation's id,
@@ -156,9 +160,9 @@ async function freshSessions($: EngineInterface) {
 function isListedHere(listed: Listed, to: string) {
   const sections: unknown[] = Array.isArray(listed?.sections) ? listed.sections : []
   const rows = sections.flatMap((s): unknown[] => (isObject(s) && Array.isArray(s.rows) ? s.rows : []))
-  const [, name, ref] = /^(.*?)\s*\[(\w+)\]$/.exec(to.trim()) ?? []
+  const [, name, ref] = /^(.*?)\s*\[(\w+)\]$/s.exec(to.trim()) ?? []
   return rows.some(r => isObject(r) && r.ref === ref && (r.type === 'interactive' || r.type === 'bg')
-    && typeof r.name === 'string' && r.name.trim().toLowerCase() === name?.toLowerCase())
+    && typeof r.name === 'string' && name !== undefined && sessionName(r.name) === sessionName(name))
 }
 
 /** The address a message from another session says it came from, in the envelope Claude Code puts around it; and that session's name. */

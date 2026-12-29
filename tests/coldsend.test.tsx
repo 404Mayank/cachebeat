@@ -690,6 +690,31 @@ const A1 = { to: 'api-worker [a1]' }
 const guessed = (reason: string) => reason.replaceAll('"api-worker"', '"api-worker [a1]"')
   .replace("that session's prompt cache went cold and", "cachebeat can't tell which of 2 sessions it is for, each had a cold prompt cache, and").replace('184k tokens', '90k to 184k tokens')
 
+test('a cold session with repeated spaces is guarded by its listed name, including files and refs', async ($: Engine, on: On) => {
+  const { went } = await peers($, on, { settings: { coldSend: 'never' }, live: { name: 'api  worker' } })
+  for (const to of ['api worker', 'API   worker [a1]', 'api\tworker', 'api\u00a0worker']) {
+    expect((await send($, 'hi', { to })).isDelivered).toBe(false)
+    expect(await file($, { to })).toContain('blocked')
+  }
+  expect(went).toHaveLength(0)
+})
+
+test('an unknown local ref still matches the listing when spacing differs across shared names', async ($: Engine, on: On) => {
+  await peers($, on, unknowns({
+    settings: { coldSend: 'never' }, live: { name: 'api  worker' },
+    files: runs(8, 'web', 'api worker'), rows: [row('api worker', 'a1')],
+  }))
+  expect((await send($, 'hi', { to: 'api   worker [a1]' })).reason).toContain('2 sessions')
+})
+
+test('fold spaces in names only, keeping word boundaries and socket paths distinct', () => {
+  const session = { name: 'api worker', address: '/tmp/api  worker.sock' }
+  expect(isTo('api  worker', session)).toBe(true)
+  expect(isTo('apiworker', session)).toBe(false)
+  expect(isTo('uds:/tmp/api worker.sock', session)).toBe(false)
+  expect(isTo('uds:/tmp/api%20%20worker.sock', session)).toBe(true)
+})
+
 test('with an unknown ref and every session of the name cold, never send blocks it and the question says what is known', async ($: Engine, on: On) => {
   const { answers, asked, went, listings } = await peers($, on, unknowns())
   answers.push(DONT)
