@@ -779,6 +779,31 @@ test("Don't send holds for the ref it was said of, one of them warm since or not
   expect((await send($, 'hi', A1)).reason).toBe(guessed(REFUSED))
 })
 
+for (const to of [A1.to, 'uds:/tmp/cc-socks/7.sock']) {
+  test(`a refusal still holds via ${to} after the ref becomes known and the session warms`, async ($: Engine, on: On) => {
+    const { answers, asked, store } = await peers($, on, unknowns())
+    answers.push(DONT)
+    expect((await send($, 'hi', A1)).isDelivered).toBe(false)
+    store.set('ref:a1', { v: 1, at: 0, id: 'api' })
+    store.set('session:api', record({}, { warm: 0 }))
+    expect((await send($, 'again', { to })).isDelivered).toBe(false)
+    expect(asked).toHaveLength(1)
+  })
+
+  test(`a wake still counts via ${to} after the ref becomes known, for five minutes only`, async ($: Engine, on: On) => {
+    const { answers, asked, store, clock } = await peers($, on, unknowns())
+    answers.push(SEND, DONT, DONT)
+    expect((await send($, 'hi', A1)).isDelivered).toBe(true)
+    store.set('ref:a1', { v: 1, at: 0, id: 'api' })
+    expect((await send($, 'again', { to })).isDelivered).toBe(true)
+    expect(asked).toHaveLength(1)
+    expect((await send($, 'other', { to: 'uds:/tmp/cc-socks/8.sock' })).isDelivered).toBe(false)
+    await clock.advance(5 * M)
+    expect((await send($, 'later', { to })).isDelivered).toBe(false)
+    expect(asked).toHaveLength(3)
+  })
+}
+
 test('one refused by its address and warm since counts as warm where a ref could mean it', async ($: Engine, on: On) => {
   const { answers, store } = await peers($, on, unknowns())
   answers.push(DONT)

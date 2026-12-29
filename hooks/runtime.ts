@@ -128,7 +128,7 @@ export type Runtime = {
   isColdUnanswered: boolean // such a question ran out: later ones go the same way unasked, until they write here again
   loosenNo: Map<string, string> // the changes to the guard the person didn't allow, by the card's words, and what they typed: until they write here again
   isLoosenUnanswered: boolean // such a card ran out: later ones aren't shown until then
-  woken: Map<string, number> // the cold sessions a message was delivered to, by id, and when: their caches are being read
+  woken: Map<string, { at: number; among: Receiver['among'] }> // the cold sessions a message was delivered to, by id, and when: their caches are being read
 }
 
 /** A question about a message to the cold session `to`, or, with none, about a setting Claude would loosen (loosen.ts). */
