@@ -751,3 +751,7 @@ How `/cachebeat 2h` came out, and what differs from the plan. Nothing here was r
 ## A session learns its ref after a cold send
 
 A question about several possible recipients records the answer under `ref:<ref>`. Once the recipient records that ref, the same send resolves to a conversation id. A retry by socket has no ref in its address. Check the earlier answers and recent deliveries whose original candidates included that id, and apply one only if the stored ref now resolves to it. A refusal still holds after the recipient warms. A delivery covers only the original five minutes.
+
+## Whitespace in peer names (Claude Code 2.1.358)
+
+With a local stand-in API driving SendMessage, `-n 'api  worker'` kept both spaces in the running session's JSON. ListAgents showed one. One, two or three spaces, a tab and a nonbreaking space all reached it, including a spaced name followed by a ref. Starting another session with the single-space spelling gave it a suffix. With a seeded cold record and Never send, 0.13.2 let a different spacing through in either direction. Fold whitespace on both sides of name comparisons, including literal names ending in brackets and names in ListAgents rows. Leave socket paths and ref case alone.
