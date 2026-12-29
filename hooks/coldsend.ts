@@ -236,7 +236,7 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
     }
     judged.delete(keyOf(m))
     const { id, name, view, among } = r!
-    rt.woken.set(id, await $.clock.now()) // before it goes: a file's own message, sent beneath it, is not asked about again
+    rt.woken.set(id, { at: await $.clock.now(), among }) // before it goes: a file's own message, sent beneath it, is not asked about again
     let isSent = false
     try {
       const sent = await send()

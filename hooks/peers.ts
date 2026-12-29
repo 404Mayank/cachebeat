@@ -210,6 +210,24 @@ async function coldAt($: EngineInterface, id: string, isIdle: boolean, now: numb
   return coldView(kept, await agentSettingsIn($, kept.peer.root), isIdle, now, behind)
 }
 
+/** An answer about an unresolved ref follows the conversation once known, even on a retry by socket.
+ * Only consult refs that could have meant this conversation when the question was asked. */
+async function earlierRefs($: EngineInterface, id: string, now: number) {
+  const refs = new Set<string>()
+  for (const [key, wake] of rt.woken) {
+    if (now - wake.at >= WAKING) rt.woken.delete(key)
+    else if (wake.among?.ids.includes(id)) refs.add(key)
+  }
+  for (const [key, refusal] of rt.coldNo) {
+    if (refusal.r.among?.ids.includes(id)) refs.add(key)
+  }
+  const matches: string[] = []
+  for (const key of refs) {
+    if (await idOf($, key.slice('ref:'.length)) === id) matches.push(key)
+  }
+  return matches
+}
+
 /**
  * The session `to` names, when a message would wake its cold cache; null when the message should just go: warm or
  * unguarded (`coldView`), being answered (`rt.heardFrom`), just woken from here, or not a session found running here with
@@ -232,12 +250,15 @@ export async function coldReceiver($: EngineInterface, to: string, isSub: boolea
   if (open.some(s => s.address && rt.heardFrom.has(plain(s.address)))) return null // a reply: that session waits for it
   const spelled = to.trim()
   if ((await $.agent.list().catch(() => [])).some(a => a.id === spelled || a.name === spelled || a.teammateId === spelled)) return null
-  const refused = rt.coldNo.get(aim.key)
-  if (refused) return refused.r
   const now = await $.clock.now()
-  for (const key of new Set([aim.key, ...aim.ids])) {
-    const wokenAt = rt.woken.get(key)
-    if (wokenAt !== undefined && now - wokenAt < WAKING) return null
+  const earlier = aim.key.startsWith('ref:') ? [] : await earlierRefs($, aim.key, now)
+  for (const key of [aim.key, ...earlier]) {
+    const refused = rt.coldNo.get(key)
+    if (refused) return refused.r
+  }
+  for (const key of new Set([aim.key, ...aim.ids, ...earlier])) {
+    const wake = rt.woken.get(key)
+    if (wake && now - wake.at < WAKING) return null
     rt.woken.delete(key)
   }
   if (aim.isElsewhere) return null

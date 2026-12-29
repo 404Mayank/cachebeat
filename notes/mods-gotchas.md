@@ -747,3 +747,7 @@ How `/cachebeat 2h` came out, and what differs from the plan. Nothing here was r
   - **What works:** a mask image from the frame's geometry (`Margin`, `BorderRadius`), `alphamerge`, then `palettegen … reserve_transparent=1` and `paletteuse … alpha_threshold=128`.
   - **ImageMagick is needed after ffmpeg:** once there's alpha, ffmpeg's GIF encoder writes whole frames (3 MB), and `magick -coalesce -layers Optimize` brings it back (render memory: above).
 - **`palettegen stats_mode=diff` greys a small static colour:** the orange turn line came out `#7b7e85`. Use `stats_mode=full`. `single` keeps it too, but at 3.8 MB.
+
+## A session learns its ref after a cold send
+
+A question about several possible recipients records the answer under `ref:<ref>`. Once the recipient records that ref, the same send resolves to a conversation id. A retry by socket has no ref in its address. Check the earlier answers and recent deliveries whose original candidates included that id, and apply one only if the stored ref now resolves to it. A refusal still holds after the recipient warms. A delivery covers only the original five minutes.
