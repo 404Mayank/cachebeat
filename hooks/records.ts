@@ -25,6 +25,7 @@ export async function save($: EngineInterface) {
   fireAndForget($, update($, saved, () => copy), 'save')
   fireAndForget($, carry($), 'carry')
   await keepRecord($)
+  if (rt.conv !== null) await keepRef($, rt.conv)
 }
 
 /**
@@ -120,6 +121,27 @@ export async function keepRecord($: EngineInterface) {
 }
 
 /**
+ * Says in the store which conversation this session's ref now means, for a sender that has the ref alone (`idOf`). Kept
+ * by the ref and not in the conversation's record, which two terminals can share and a session leaves behind on /clear.
+ */
+async function keepRef($: EngineInterface, id: string) {
+  const at = await $.clock.now()
+  const { ref } = rt
+  const now = `${ref} ${id} ${Math.floor(at / DAY)}` // once a day at least: it is dropped 30 days on, as a record is
+  if (ref === null || rt.conv !== id || now === rt.lastRef) return
+  rt.lastRef = now
+  const writing = rt.keeping.then(async () => storeSet($, `ref:${ref}`, { v: 1, at, id }))
+  rt.keeping = writing.catch(() => undefined)
+  await writing.catch(() => (rt.lastRef = '')) // tried again at the next save: until then a sender reads the ref as unknown, or as before
+}
+
+/** The conversation the session a ref means holds, as that session last said; null when it never did. */
+export async function idOf($: EngineInterface, ref: string) {
+  const kept = await $.store.get(`ref:${ref}`)
+  return isObject(kept) && typeof kept.id === 'string' ? kept.id : null
+}
+
+/**
  * Writes `key`, and once more after dropping the records past 30 days if the store refused it: a store over its size
  * limit, or a lock not got in time. A second refusal rejects.
  */
@@ -133,7 +155,7 @@ export async function storeSet($: EngineInterface, key: string, value: unknown) 
 }
 
 /**
- * Drops the records of conversations not written for 30 days, at most once a day (each read goes through the store's
+ * Drops the records of conversations, and the refs of sessions, not written for 30 days, at most once a day (each read goes through the store's
  * whole file), or now when `isForced` (a write was refused). Deletes first and stamps `prunedAt` last: a full store
  * refuses the stamp, never the deletes that make room. It never throws: it runs at the end of a session's start.
  */
@@ -145,7 +167,7 @@ export async function pruneRecords($: EngineInterface, isForced = false) {
       if (typeof last === 'number' && now - last < DAY) return
     }
     for (const key of await $.store.keys()) {
-      if (!key.startsWith('session:')) continue
+      if (!key.startsWith('session:') && !key.startsWith('ref:')) continue
       const value = await $.store.get(key)
       if (!isObject(value) || typeof value.at !== 'number' || now - value.at > KEEP_DAYS * DAY) await $.store.delete(key)
     }
@@ -271,6 +293,7 @@ export async function takeHint($: EngineInterface, hint: ResumeHint) {
   keepAs(hint.id)
   rt.lastKept = ''
   await keepRecord($)
+  await keepRef($, hint.id)
 }
 
 /**

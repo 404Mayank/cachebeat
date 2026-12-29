@@ -5,6 +5,7 @@ import type { On } from 'claude-code'
 import { cells, slotText, slotWidths, variant, VARIANTS } from '../hooks/animations'
 import { IDLE } from '../hooks/scheduler'
 import { DEFAULTS, glyphs, lookOf, normalize, spans } from '../hooks/settings'
+import { clockText } from '../hooks/text'
 import { BAND, bandTexts, BEAT, BLAST, call, cmd, cmdEchoed, draw, HINT, M, move, OPUS, row, set, SETTINGS_PANE, setup, stateNow, step, stored, SWITCH, TICK, turn, usage, WORKING } from './harness'
 
 test('the heart rides the hint row as its dim tail: still while waiting, beating once armed', async ($: Engine, on: On) => {
@@ -134,7 +135,7 @@ test('every form of the command typed over a running turn toasts its reply, a mi
   for (const form of forms) replies.push((await cmdEchoed($, form))!)
   expect(toasts).toEqual(replies.map(r => `cachebeat: ${r}`))
   expect(replies).toContain('didn\'t understand "banana" · /cachebeat help lists the commands')
-  expect(replies).toContain('30m → this session: on until 12:30 AM (30m), every 50m idle; counts from when the request on its way was sent') // what it understood first
+  expect(replies).toContain(`30m → this session: on until ${clockText(30 * M, 0)} (30m), every 50m idle; counts from when the request on its way was sent`) // what it understood first
 })
 
 test('the settings command typed over a running turn toasts nothing: the pane it opens holds toasts until it closes', async ($: Engine, on: On) => {

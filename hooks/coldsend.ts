@@ -11,7 +11,7 @@ import type { Came } from './asks'
 import { tell } from './alerts'
 import { syncSettings } from './config'
 import { coldReceiver } from './peers'
-import type { Receiver } from './peers'
+import type { Receiver, Target } from './peers'
 import { countDay, save } from './records'
 import { coldText } from './warmth'
 
@@ -50,11 +50,18 @@ export type Why =
   | { is: 'decide' } // it is the agent's to decide
   | { is: 'unanswered'; how: keyof typeof NO_ANSWER; isAgents: boolean } // no answer, and whether it is the agent's to decide then
 
+/** About how much waking the session caches again: from the least to the most where it could be one of several. */
+const sizeOf = (r: Pick<Receiver, 'tokens' | 'among'>) => {
+  const [least, most] = [tokens(r.tokens), tokens(r.among?.most ?? r.tokens)]
+  return `about ${least === most ? least : `${least} to ${most}`} tokens`
+}
+
 /** The answer to a SendMessage whose message wasn't delivered to `to`. `isSub`: a subagent sent it, which has only its result to tell the person by. */
-export function notSent(to: string, r: Pick<Receiver, 'view' | 'tokens'>, why: Why, isSub: boolean) {
+export function notSent(to: string, r: Pick<Receiver, 'view' | 'tokens' | 'among'>, why: Why, isSub: boolean) {
   const name = `"${to.trim()}"`
-  const cold = r.view.coldBecause === 'model' ? "that session's model changed, so none of its chat is cached," : "that session's prompt cache went cold"
-  const opening = `[cachebeat] This message to ${name} was blocked and not delivered, because ${cold} and sending would re-cache about ${tokens(r.tokens)} tokens.`
+  const cold = r.among ? `cachebeat can't tell which of ${r.among.ids.length} sessions it is for, each had a cold prompt cache,`
+    : r.view.coldBecause === 'model' ? "that session's model changed, so none of its chat is cached," : "that session's prompt cache went cold"
+  const opening = `[cachebeat] This message to ${name} was blocked and not delivered, because ${cold} and sending would re-cache ${sizeOf(r)}.`
   const stop = `Don't resend it or reach ${name} another way.`
   const carryOn = `ontinue without it, and ${isSub ? 'say in your result that' : 'tell the user'} it wasn't delivered and what it said.`
   const decide = `Send it anyway only if the user asked you to send it, something will break if ${name} doesn't know yet, or your work can't continue without its answer. To do that, resend the full message starting with ${MARK}. Otherwise, c${carryOn}`
@@ -75,9 +82,10 @@ const NO_ANSWER = {
 
 /** What the person is asked: who the message is for, how cold it is there, what sending costs, how it starts, and what no answer does. */
 export function question(from: string, text: string, r: Receiver, wait: number, unanswered: 'drop' | 'decide' | 'send') {
-  const cold = r.view.coldBecause === 'model' ? "whose model changed, so none of its chat is cached" : `whose prompt cache went cold ${floored(r.view.coldFor!)} ago`
+  const cold = r.among ? `which could be for any of ${r.among.ids.length} sessions, each with a cold prompt cache`
+    : r.view.coldBecause === 'model' ? "whose model changed, so none of its chat is cached" : `whose prompt cache went cold ${floored(r.view.coldFor!)} ago`
   const then = { drop: "it isn't sent", decide: 'the agent decides', send: "it's sent" }[unanswered]
-  return `cachebeat: ${from} wants to send a message to "${r.name}", ${cold}. Sending it re-caches about ${tokens(r.tokens)} tokens. It starts: "${oneLine(text, SHOWN)}". If you don't answer within ${fmt(wait)}, ${then}. Send it?`
+  return `cachebeat: ${from} wants to send a message to "${r.name}", ${cold}. Sending it re-caches ${sizeOf(r)}. It starts: "${oneLine(text, SHOWN)}". If you don't answer within ${fmt(wait)}, ${then}. Send it?`
 }
 
 /** The settings of these messages here: what the person set for this session, over the settings'. */
@@ -115,8 +123,8 @@ async function nameOf($: EngineInterface, agentId: string | undefined) {
 /** What came of a question: `refused` where it was not to send any this turn; `answered` where their answer is kept, and read through `settled`; `again` when an earlier question's answer covers this one, or woke the session. */
 type Outcome = 'once' | 'refused' | 'answered' | 'again' | 'unanswered' | 'nobody' | 'unseen' | 'left'
 
-/** Whether an earlier answer, or silence, or a message delivered since, leaves nothing to ask about the session `id`. */
-const isOvertaken = (id: string) => rt.isColdUnanswered || settled(id) !== undefined || rt.woken.has(id)
+/** Whether an earlier answer, or silence, or a message delivered since, leaves nothing to ask about `r`, or about one of those it could be. */
+const isOvertaken = (r: Target) => rt.isColdUnanswered || settled(r.id) !== undefined || [r.id, ...(r.among?.ids ?? [])].some(id => rt.woken.has(id))
 
 /** Asks the person about a message, held meanwhile. */
 async function askPerson($: EngineInterface, text: string, r: Receiver, agentId: string | undefined, signal: AbortSignal): Promise<Outcome> {
@@ -125,8 +133,8 @@ async function askPerson($: EngineInterface, text: string, r: Receiver, agentId:
   const isShort = agentId !== undefined || (rt.isTtlKnown && rt.ttl === '5m')
   const wait = isShort ? Math.min(coldSendWait * MIN, HELD_5M) : coldSendWait * MIN
   const from = await nameOf($, agentId)
-  if (isOvertaken(r.id)) return 'again'
-  const came = await holdQuestion($, question(from, text, r, wait, coldSendUnanswered), { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' }, wait, r.id, signal)
+  if (isOvertaken(r)) return 'again'
+  const came = await holdQuestion($, question(from, text, r, wait, coldSendUnanswered), { options: [SEND, SEND_ALL, DONT, DONT_ALL], header: 'Cold send' }, wait, r, signal)
   const outcome = outcomeOf(came, r)
   if (came.isShown) {
     await countDay($, { held: 1 })
@@ -227,13 +235,13 @@ async function guarded<T>($: EngineInterface, m: Outgoing, signal: AbortSignal, 
       return refuse(notSent(m.to, r!, decision.why, m.agentId !== undefined))
     }
     judged.delete(keyOf(m))
-    const { id, name, view, tokens: size } = r!
+    const { id, name, view, among } = r!
     rt.woken.set(id, await $.clock.now()) // before it goes: a file's own message, sent beneath it, is not asked about again
     let isSent = false
     try {
       const sent = await send()
       isSent = isDelivered(sent)
-      if (isSent && decision.how !== null) tell($, `sent to "${name}" on a cold cache${decision.how}: ${coldText(view)}, about ${tokens(size)} tokens cached again there`)
+      if (isSent && decision.how !== null) tell($, `sent to "${name}" on a cold cache${decision.how}: ${among ? `one of ${among.ids.length} sessions` : coldText(view)}, ${sizeOf(r!)} cached again there`)
       return sent
     } finally {
       if (!isSent) rt.woken.delete(id)

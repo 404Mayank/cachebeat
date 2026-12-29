@@ -3,6 +3,7 @@
 // behind another. The hooks in guard.ts on `AskUserQuestion` give each its `close` and call its `arm`.
 import type { EngineInterface } from 'claude-code'
 import { LEFT_BEHIND, MIN, rt } from './runtime'
+import type { Target } from './peers'
 import type { HeldAsk } from './runtime'
 
 // why cachebeat closed its own question: the ask's rejection carries it, so none is taken for the person's Esc
@@ -23,7 +24,7 @@ const UNSEEN = 10 * MIN
 export type Came = { answer: string } | { none: 'esc' | 'unanswered' | 'unseen' | 'nobody' | 'settled' | 'left' }
 
 /** Asks the person; `to` is the session a held message is for, null for no message. `isShown` in the answer: whether it was on show at all. */
-export async function holdQuestion($: EngineInterface, text: string, ask: { options: string[]; header: string }, wait: number, to: string | null, signal: AbortSignal): Promise<Came & { isShown: boolean }> {
+export async function holdQuestion($: EngineInterface, text: string, ask: { options: string[]; header: string }, wait: number, to: Target | null, signal: AbortSignal): Promise<Came & { isShown: boolean }> {
   let timer: { cancel: () => void }
   const begin = () => {
     timer.cancel()
